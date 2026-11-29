@@ -29,8 +29,8 @@ jobs:
         with: {dotnet-version: '8.0.x'}
       - run: npm ci
       - run: npx playwright install --with-deps chromium
-      - name: Verify native form row pitches and editable table borders
-        run: npx playwright test tests/hwp-initial-entry-rows.spec.ts tests/hwp-centered-borders.spec.ts --reporter=line --workers=1
+      - name: Verify the measured grid and native form borders
+        run: npx playwright test tests/hwp-initial-entry-rows.spec.ts tests/hwp-centered-borders.spec.ts tests/hwp-measured-grid.spec.ts --reporter=line --workers=1
       - name: Validate all generated DOCX files
         shell: pwsh
         run: |
@@ -60,7 +60,7 @@ jobs:
       - run: node node_modules/electron/install.js
       - name: Check the exact renderer source tree
         shell: pwsh
-        run: if ((git rev-parse HEAD:src) -ne '84384ecb3ac3a0f04c29f7cfcbac97d3909e42c1') {throw 'Unexpected renderer'}
+        run: if ((git rev-parse HEAD:src) -ne '20a2d9db8a4a575708a603c2adab193872e5ba6d') {throw 'Unexpected renderer'}
       - run: npm run package:win:dir
       - name: Print the verified public originals, then save and reopen each DOCX twice
         shell: pwsh
@@ -68,14 +68,14 @@ jobs:
           $env:WORD_STUDIO_EXECUTABLE = (Resolve-Path 'release/windows/Word Studio/Word Studio.exe').Path
           $env:WINDOWS_NATIVE_DOCX_DIR = "$env:RUNNER_TEMP/actual-drawings"
           $folder = "$env:RUNNER_TEMP/original-form"
-          python scripts/windows-qa/fetch-public-inputs.py public $folder --ids law-register
+          python scripts/windows-qa/fetch-public-inputs.py public $folder --ids law-register,law-operation
           if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
           $env:WINDOWS_PUBLIC_QA_INVENTORY = "$folder/inventory.json"
           $inventory = @(Get-Content $env:WINDOWS_PUBLIC_QA_INVENTORY -Raw | ConvertFrom-Json)
-          if ($inventory.Count -ne 1 -or -not $inventory[0].verified) {throw 'Missing byte-pinned input'}
+          if ($inventory.Count -ne 2 -or @($inventory | Where-Object { -not $_.verified }).Count -ne 0) {throw 'Missing byte-pinned input'}
           node scripts/windows-qa/native-export-pdf-stages.cjs
           if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
-          dotnet run --project scripts/word-openxml-validator -- $env:WINDOWS_NATIVE_DOCX_DIR 2 *> "$env:RUNNER_TEMP/native-sdk.log"
+          dotnet run --project scripts/word-openxml-validator -- $env:WINDOWS_NATIVE_DOCX_DIR 4 *> "$env:RUNNER_TEMP/native-sdk.log"
           $status = $LASTEXITCODE
-          Write-Host "Windows actual app Open XML validation, 2 files, exit $status"
+          Write-Host "Windows actual app Open XML validation, 4 files, exit $status"
           exit $status

@@ -30,7 +30,7 @@ import { stageHwpFurniture } from './export-furniture';
 import { stageHwpPictures } from './export-pictures';
 import { hwpBookmark, hwpExplicitTabStops, hwpTabAttribute, stageHwpTextNavigation } from './text-navigation';
 import { measuredGridAttribute } from '../hwp-measured-grid';
-import { hwpTableGrid, measuredHwpColumns } from './table-grid';
+import { hwpTableGrid, measuredHwpColumns, widthsPreserveSoftWrap } from './table-grid';
 import { sourceCentersContinuedBorders, sourceCentersMultilineRowBorders, sourceCentersTableBorders } from './source-centered-table-borders';
 import { sourceAlignedHeaderEnds, sourceContinuedRowReserve, sourceEmptyMergeCuts, sourceFirstTableOverhang, sourceIntactTopRow, sourceTableContinuation } from './source-table-continuation';
 import { hwpIntactRowAttribute, type HwpIntactRow } from '../hwp-intact-row';
@@ -104,7 +104,7 @@ const px = (value: number) => Math.round(value / 75 * 100) / 100;
 const cssStyle = (tag: string, css: string) => tag.includes('style="') ? tag.replace(/style="([^"]*)"/, (_, old) => `style="${old};${css}"`) : tag.replace(/>$/, ` style="${css}">`);
 
 
-function tableGeometry(doc: HwpDocument, section: number, para: number, control: number, html: string, pitches: Map<string, number>, splitCellLines: Map<string, HwpPaintedLine[]>, nextPageBreak: boolean, tabs?: (cell: number, paragraph: number) => string, hwpxFontSpace?: readonly boolean[], rasterFills?: Readonly<Record<number, HwpCellRasterPicture>>): string {
+function tableGeometry(doc: HwpDocument, section: number, para: number, control: number, paragraphControls: Control[], html: string, pitches: Map<string, number>, splitCellLines: Map<string, HwpPaintedLine[]>, nextPageBreak: boolean, tabs?: (cell: number, paragraph: number) => string, hwpxFontSpace?: readonly boolean[], rasterFills?: Readonly<Record<number, HwpCellRasterPicture>>): string {
   const dims = JSON.parse(doc.getTableDimensions(section, para, control));
   if (dims.cellCount > 50000 || dims.colCount > 1000 || dims.rowCount > 10000) throw new Error('편집할 표의 셀 수가 너무 많습니다.');
   const tableProperties = JSON.parse(doc.getTableProperties(section, para, control));
@@ -1139,14 +1139,31 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
   const physicalColumns = !tableProperties.cellSpacing && measuredHwpColumns(cells, dims.colCount, tableProperties.tableWidth, pageBoxes);
   // A fractional column correction can move a word across an existing
   // soft wrap even when the new cell edge exactly matches the source.
-  // Apply the measured grid to simple, single-line cell stories first.
+  // In overlapping merged grids, admit a soft wrap only when native
+  // advances place its next character outside both proposed widths.
   const simpleStories = physicalColumns && cells.every(cell => {
     try {
       const count = doc.getCellParagraphCount(section, para, control, cell.index);
       for (let index = 0; index < count; index++) {
         const path = JSON.stringify([{ controlIndex: control, cellIndex: cell.index, cellParaIndex: index }]);
         const metrics = JSON.parse(doc.getParagraphLineMetrics(section, para, path));
-        if (metrics.controlCount !== 0 || metrics.lines?.length !== 1) return false;
+        if (metrics.controlCount !== 0 || !metrics.lines?.length) return false;
+        if (metrics.lines.length > 1) {
+          if (!nativeGrid || !metrics.stored || cell.textDirection || cellPages.get(cell.index)?.size !== 1) return false;
+          const props = JSON.parse(doc.getCellParaPropertiesAt(section, para, control, cell.index, index));
+          if (props.marginLeft || props.marginRight || props.indent || props.headType !== 'None' ||
+              props.tabStops?.length || !['left','center','right'].includes(props.alignment)) return false;
+          const page = cellPages.get(cell.index)!.values().next().value!;
+          const runs = readCellPaint(page).filter(run => run.secIdx === section && run.parentParaIdx === para &&
+            run.cellPath?.length === 1 && run.cellPath[0].controlIndex === control &&
+            run.cellPath[0].cellIndex === cell.index && run.cellPath[0].cellParaIndex === index);
+          const padding = (cell.paddingLeft + cell.paddingRight) / 75;
+          const oldWidth = columns.slice(cell.col, cell.col + cell.colSpan).reduce((n, w) => n + Math.max(1, Math.round(w)), 0);
+          const newWidth = physicalColumns.slice(cell.col, cell.col + cell.colSpan).reduce((n, w) => n + w, 0);
+          if (!widthsPreserveSoftWrap(doc.getTextInCellByPath(section, para, path, 0, 0xffffffff),
+              metrics.lines, runs, oldWidth - padding, newWidth - padding, sourceCellBoundsTolerance)) return false;
+          continue;
+        }
         const lines = splitCellLines.get([section, para, control, cell.index, index].join(':'));
         if (lines?.length === 1) continue;
         if (lines?.length || doc.getTextInCellByPath(section, para, path, 0, 0xffffffff).trim()) return false;
@@ -1158,8 +1175,21 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
   });
   const gridPage = simpleStories ? JSON.parse(doc.getPageInfo(pageBoxes[0].pageIndex)) : undefined;
   const bodyWidth = gridPage?.columns?.length === 1 ? Number(gridPage.columns[0].width) : 0;
-  const measured = physicalColumns && bodyWidth > 0 && pageBoxes.every(b => b.x >= 0 && b.x + b.w <= gridPage.width + .1)
+  let measured = physicalColumns && bodyWidth > 0 && pageBoxes.every(b => b.x >= 0 && b.x + b.w <= gridPage.width + .1)
     ? Math.round(tableProperties.tableWidth / 5) + ' ' + Math.round(bodyWidth * 15) : undefined;
+  if (measured && nativeGrid && pageBoxes.every(box => box.pageIndex === pageBoxes[0].pageIndex) &&
+      doc.getTextRange(section, para, 0, 0xffffffff) === '') {
+    const metrics = JSON.parse(doc.getParagraphLineMetrics(section, para, '[]'));
+    const cursor = JSON.parse(doc.getCursorRect(section, para, 0));
+    const firstIndex = cells.find(cell => cell.row === 0 && cell.col === 0)?.index;
+    const first = pageBoxes.find(box => box.cellIdx === firstIndex);
+    const origin = Math.round((cursor.x - gridPage.bodyLeft) * 15);
+    const onlyTable = paragraphControls.every(c => c.controlIndex === control || c.ctrlId === 'secd' || c.ctrlId === 'cold');
+    if (onlyTable && metrics.stored && metrics.lines?.length === 1 && metrics.controlCount === paragraphControls.length &&
+        metrics.tables?.length === 1 && metrics.tables[0].index === control && metrics.tables[0].inline &&
+        first && cursor.pageIndex === first.pageIndex && Math.abs(cursor.x - first.x) <= sourceCellBoundsTolerance &&
+        origin >= 0 && origin <= Math.round(bodyWidth * 15)) measured += ' ' + origin;
+  }
   let result = html.replace(/<\/?(?:table|tr|td|p)\b[^>]*>/g, (tag, offset: number) => {
     if (/^<table\b/.test(tag)) {
       if (++depth !== 1) return tag;
@@ -2356,7 +2386,7 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
           const hasNextPageBreak = !hasColumns && paragraphControls.length === 1 &&
             !doc.getTextRange(section, para, 0, 0xffffffff).trim() &&
             metadata?.paragraphs[`${section}:${para + 1}`]?.pageBreak === true;
-          controlHtml = tableGeometry(doc, section, para, c.controlIndex, controlHtml, pitches, splitCellLines, hasNextPageBreak,
+          controlHtml = tableGeometry(doc, section, para, c.controlIndex, paragraphControls, controlHtml, pitches, splitCellLines, hasNextPageBreak,
             (cell, p) => hwpTabAttribute(equationMetadata().get(`${section}:${para}/t${ordinal}/c${cell}/p${p}`)?.tabStops), metadata?.hwpxCellFontSpace, metadata?.hwpxCellRasterFills);
           if (relatedTableLayout && c === paragraphControls[0])
             controlHtml = controlHtml.replace(/^<table\b/, `<table ${hwpRelatedTableLayoutAttribute}="${escape(relatedTableLayout)}"`);

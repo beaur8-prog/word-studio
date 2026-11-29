@@ -259,6 +259,14 @@ export class StudioTableView extends TableView {
     if (this.node.attrs.wordTableWidthAuto === true) this.table.dataset.wordTableWidthAuto = 'true'; else delete this.table.dataset.wordTableWidthAuto;
     const layout = this.node.attrs.wordTableLayout;
     if (layout === 'fixed' || layout === 'autofit') this.table.dataset.wordTableLayout = layout; else delete this.table.dataset.wordTableLayout;
+    const { hwpMeasuredGrid, hwpNativeGrid } = this.node.attrs;
+    if (validMeasuredGrid(hwpMeasuredGrid) && hwpMeasuredGrid.split(' ').length === 3 && parseHwpNativeGrid(hwpNativeGrid)) {
+      this.table.setAttribute(measuredGridAttribute, hwpMeasuredGrid);
+      this.table.setAttribute(hwpNativeGridAttribute, hwpNativeGrid);
+    } else {
+      this.table.removeAttribute(measuredGridAttribute);
+      this.table.removeAttribute(hwpNativeGridAttribute);
+    }
     const anchor = tableAnchor(this.node.attrs.tableAnchor);
     if (cellTablePosition(this.node.attrs.cellTablePosition)) this.table.dataset.cellTablePosition = this.node.attrs.cellTablePosition;
     else delete this.table.dataset.cellTablePosition;

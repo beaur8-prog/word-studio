@@ -1174,6 +1174,7 @@ table[data-hwp-centered-borders-active="true"] > :is(thead, tbody) > tr > :is(td
 .print-page[data-page="1"] .print-content > table[data-hwp-centered-borders="initialFormRows"]:first-child {
   margin-top: var(--hwp-first-table-top, 0px);
 }
+table[data-hwp-grid-origin-active] { translate: var(--hwp-grid-origin-shift) 0; }
 .print-content table { width: 100%; }
 .print-header, .print-footer { position: absolute; color: #737c86; font: 9pt 'Malgun Gothic', sans-serif; white-space: pre-wrap; overflow: hidden; }
 .print-footer { display: flex; justify-content: space-between; gap: 20px; }

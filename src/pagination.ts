@@ -1,3 +1,4 @@
+import { alignHwpMeasuredGrid } from './hwp-measured-grid';
 import { layoutWordAutoFitTables } from './word-table-autofit';
 import { canMeasureMergedFragments } from './editor-merged-fragments';
 import { canSplitProtectedMergedRows, protectedTablePlacement } from './table-fragments';
@@ -230,6 +231,7 @@ export const Pagination = Extension.create({
             // silent even when column fragments have moved inside the sheet.
             layoutWordAutoFitTables(view.dom);
             layoutEditorHwpCenteredBorders(view.dom, centeredBorderStyle);
+            view.dom.querySelectorAll<HTMLTableElement>('table[data-hwp-measured-grid],table[data-hwp-grid-origin-active]').forEach(alignHwpMeasuredGrid);
             layoutTableAnchors(view.dom); layoutColumns(view.dom); layoutTableAnchors(view.dom);
             view.dom.classList.add('pagination-measuring-cells');
             try {

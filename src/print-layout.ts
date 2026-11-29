@@ -1,3 +1,4 @@
+import { alignHwpMeasuredGrid } from './hwp-measured-grid';
 import { layoutCheckpoint } from './editor-layout-task';
 import { sourceFootnoteEndBottom } from './print-hwp-note-terminal';
 import { hwpNestedCellFaceAttribute } from './hwp-nested-table-layout';
@@ -450,6 +451,7 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
     content.append(table);
     layoutWordAutoFitTables(content, true);
     layoutHwpCenteredTableBorders(table, wordLayout.paintHwpCellLines !== false);
+    alignHwpMeasuredGrid(table);
     layoutShortHwpCellWidths(table);
     layoutMixedHwpCellRuns(table);
     if (wordLayout.paintHwpCellLines !== false) {
