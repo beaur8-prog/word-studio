@@ -13,6 +13,17 @@ module.exports = async function compareEditorGrid(page, baselineFile, mode, outp
     function walk(node, pos, table) {
       if (node.type.name === 'table') {
         table = { pos, marker: node.attrs.hwpMeasuredGrid ?? null, cells: [] };
+        const occupied = [];
+        table.columns = {};
+        node.forEach((row, rowOffset, r) => {
+          let col = 0;
+          row.forEach((cell, cellOffset) => {
+            while ((occupied[col] ?? 0) > r) col++;
+            table.columns[pos + 2 + rowOffset + cellOffset] = col;
+            for (let j = 0; j < cell.attrs.colspan; j++) occupied[col + j] = r + cell.attrs.rowspan;
+            col += cell.attrs.colspan;
+          });
+        });
         tables.push(table);
       }
       if (['tableCell','tableHeader'].includes(node.type.name)) {
@@ -32,8 +43,10 @@ module.exports = async function compareEditorGrid(page, baselineFile, mode, outp
         const old = baseline[index];
         if (table.pos !== old.pos || table.cells.length !== old.cells.length) throw Error('Table identity changed');
         const apply = mode === 'all' || mode === String(index);
+        const [target, part] = mode.split(':');
+        const selected = target === String(index);
         let modified = table.marker !== old.marker;
-        if (modified && apply) tr.setNodeMarkup(table.pos, null, {...state.doc.nodeAt(table.pos).attrs, hwpMeasuredGrid:old.marker});
+        if (modified && (apply || selected && part === 'marker')) tr.setNodeMarkup(table.pos, null, {...state.doc.nodeAt(table.pos).attrs, hwpMeasuredGrid:old.marker});
         table.cells.forEach((cell,i) => {
           const prior = old.cells[i];
           if (prior.pos !== cell.pos || prior.kind !== cell.kind || prior.colspan !== cell.colspan || prior.rowspan !== cell.rowspan)
@@ -41,6 +54,13 @@ module.exports = async function compareEditorGrid(page, baselineFile, mode, outp
           if (JSON.stringify(prior.widths) === JSON.stringify(cell.widths)) return;
           modified = true;
           if (apply) tr.setNodeMarkup(cell.pos, null, {...state.doc.nodeAt(cell.pos).attrs, colwidth:prior.widths});
+          if (!apply && selected && /^\d+$/.test(part) && cell.widths && prior.widths) {
+            const offset = Number(part) - table.columns[cell.pos];
+            if (offset < 0 || offset >= cell.widths.length || cell.widths[offset] === prior.widths[offset]) return;
+            const widths = [...cell.widths];
+            widths[offset] = prior.widths[offset];
+            tr.setNodeMarkup(cell.pos, null, {...state.doc.nodeAt(cell.pos).attrs, colwidth:widths});
+          }
         });
         if (modified) changed.push(index);
       });

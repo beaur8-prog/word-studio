@@ -45,11 +45,22 @@ jobs:
             $env:WINDOWS_FORM_GRID_CHANGED = "$env:RUNNER_TEMP/differing.json"
             function Measure-Form([string]$mode) {
               $env:WINDOWS_COMPARE_FORM_GRID = $mode
-              $env:WINDOWS_NATIVE_PRINT_GEOMETRY = "$env:RUNNER_TEMP/geometry-$rev-$mode.json"
+              $env:WINDOWS_NATIVE_PRINT_GEOMETRY = "$env:RUNNER_TEMP/geometry-$rev-$($mode.Replace(':','-')).json"
               Write-Host "FORM_RENDERER $rev $mode"
               node scripts/windows-qa/native-export-pdf-stages.cjs
               if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
               $pages = @(Get-Content $env:WINDOWS_NATIVE_PRINT_GEOMETRY -Raw | ConvertFrom-Json)
+              $ps = @($pages | ForEach-Object { $_.paragraphs } | ForEach-Object { $_ })
+              if ($mode -eq 'baseline') {
+                $ps | ConvertTo-Json -Depth 6 | Set-Content "$env:RUNNER_TEMP/base-paragraphs.json"
+              } else {
+                $old = @(Get-Content "$env:RUNNER_TEMP/base-paragraphs.json" -Raw | ConvertFrom-Json)
+                for ($i = 0; $i -lt [Math]::Min($ps.Count,$old.Count); $i++) {
+                  if ($old[$i].key -eq $ps[$i].key -and $old[$i].lines -ne $ps[$i].lines) {
+                    Write-Host "FORM_CHANGED_BANDS $mode $i $($old[$i].lines) $($ps[$i].lines)"
+                  }
+                }
+              }
               foreach ($p in $pages) {
                 Write-Host "FORM_PAGE $rev $mode $($p.index) paragraphs=$($p.paragraphs.Count) runs=$($p.ink.Count)"
               }
@@ -59,8 +70,7 @@ jobs:
             } else {
               Measure-Form 'before'
               $indices = @(Get-Content $env:WINDOWS_FORM_GRID_CHANGED -Raw | ConvertFrom-Json)
-              if ($indices.Count -eq 0) {throw 'Grid values identical across versions'}
-              if ($indices.Count -gt 1) {Measure-Form 'all'}
-              foreach ($index in $indices) {Measure-Form ([string]$index)}
+              if ($indices -notcontains 1) {throw 'Expected the isolated grid in the paired captures'}
+              foreach ($part in @('marker','0','1','2','3')) {Measure-Form "1:$part"}
             }
           }
