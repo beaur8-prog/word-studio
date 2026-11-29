@@ -637,7 +637,7 @@ function sameColumnBounds(a: ColumnBounds, b: ColumnBounds, tolerance: number) {
     Math.abs(a.room - b.room) <= tolerance && Math.abs(a.width - b.width) <= tolerance &&
     Math.abs(a.height - b.height) <= tolerance;
 }
-const key = new PluginKey('hwpBodyLineMetrics');
+export const hwpBodyLineMetricsKey = new PluginKey('hwpBodyLineMetrics');
 export const HwpBodyLineMetrics = Extension.create({
   name: 'hwpBodyLineMetrics',
   addGlobalAttributes: () => [{ types: ['paragraph', 'heading'], attributes: {
@@ -652,9 +652,9 @@ export const HwpBodyLineMetrics = Extension.create({
     },
   } }],
   addProseMirrorPlugins: () => [new Plugin({
-    key,
+    key: hwpBodyLineMetricsKey,
     state: { init: () => DecorationSet.empty, apply: (tr, old) => {
-      const explicit = tr.getMeta(key); if (explicit) return explicit;
+      const explicit = tr.getMeta(hwpBodyLineMetricsKey); if (explicit) return explicit;
       const mapped = old.map(tr.mapping, tr.doc);
       if (!tr.docChanged) return mapped;
       // Restore natural room as soon as this paragraph's content or formatting
@@ -662,7 +662,7 @@ export const HwpBodyLineMetrics = Extension.create({
       return mapped.remove(mapped.find().filter(decoration => decoration.spec.mixedPitchNode &&
         tr.doc.nodeAt(decoration.from) !== decoration.spec.mixedPitchNode));
     } },
-    props: { decorations: state => key.getState(state) },
+    props: { decorations: state => hwpBodyLineMetricsKey.getState(state) },
     view(view) {
       let frame = 0, signature = '', lastDocument = view.state.doc;
       let sourceColumns = new WeakMap<ModelNode, CachedColumn>();
@@ -761,7 +761,7 @@ export const HwpBodyLineMetrics = Extension.create({
           const next = values.join(',');
           if (signature !== next || lastDocument !== view.state.doc) {
             signature = next; lastDocument = view.state.doc;
-            view.dispatch(view.state.tr.setMeta(key, DecorationSet.create(view.state.doc, decorations)).setMeta('addToHistory', false));
+            view.dispatch(view.state.tr.setMeta(hwpBodyLineMetricsKey, DecorationSet.create(view.state.doc, decorations)).setMeta('addToHistory', false));
           }
         });
       };

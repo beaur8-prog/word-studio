@@ -1,3 +1,4 @@
+import { sourceColumnRuns } from './source-column-runs';
 import type { HwpCenteredBorderMode } from '../hwp-table-border-mode';
 import { hwpCellDiagonals } from './cell-diagonals';
 import { hwpNativeGrid, hwpNativeGridAttribute } from '../hwp-native-grid';
@@ -1653,6 +1654,7 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
   const splitCellLines = new Map<string, HwpPaintedLine[]>();
   const bodyLines = new Map<string, HwpPaintedLine[]>();
   const pitches = sourceLinePitches(doc, splitCellLines, bodyLines);
+  const columnRunWidths = sourceColumnRuns(doc);
   let equations: ReturnType<typeof cellContents> | undefined;
   let parts: ReturnType<typeof serializedParts> | undefined;
   const serialized = () => {
@@ -2140,6 +2142,12 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
       const whole = range(0, 0xffffffff);
       let open = whole.match(/^<p\b[^>]*>/)?.[0] ?? '<p style="">';
       const painted = bodyLines.get(wrapKey), bodyX = wrapX ?? pitches.get(`leading-x:${wrapKey}`);
+      if (columnCount === 2 && !noteStory && !positions.length && wrapPage !== undefined && painted?.length === 1 &&
+          !pitches.has(`cross-page:${wrapKey}`) && properties.alignment === 'justify' && properties.indent < 0 &&
+          !properties.marginRight && properties.headType === 'None' && !open.includes(hwpSourceWrapAttribute)) {
+        const proof = columnRunWidths(wrapPage, section, para, doc.getTextRange(section, para, 0, textLength), properties.indent);
+        if (proof) open = open.replace(/>$/, ` ${hwpSourceWrapAttribute}="${escape(JSON.stringify(proof))}">`);
+      }
       const tailRightMargin = (() => {
         if (!recordBodyWidth || !properties.marginRight || properties.marginLeft || painted?.length !== 2 ||
             wrapPage === undefined || pitches.get(`page:${section}:${para + 1}`) !== wrapPage + 1 ||

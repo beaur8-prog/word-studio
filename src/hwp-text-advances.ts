@@ -1,3 +1,4 @@
+import { validHwpColumnRuns, type HwpColumnRuns } from './hwp-column-runs';
 import { floatingTextBox, type HwpFloatingTextBox } from './hwp-floating-textbox';
 import { noteTerminal, type HwpNoteTerminal } from './hwp-note-terminal';
 
@@ -34,6 +35,7 @@ export type HwpSourceWrap = { fingerprint: string; ends: number[]; origin?: HwpS
   bodyWidth?: number; columnWidth?: number; columnPitches?: [number, number]; scaleRun?: HwpSourceScaleRun; nestedHanging?: HwpNestedHangingScale; singleCellLine?: true; singleHeaderLine?: true;
   scaledCellLine?: HwpScaledCellLine; splitCell?: true; singleBodyFallback?: true; columnCellHeight?: number;
   columnCellPitch?: number; columnCellStories?: number; expandedRowHeight?: number; expandedRowLine?: { hanging: number; pitch: number; scale: number }; authoredBodyLines?: HwpAuthoredBodyLines;
+  authoredColumnRuns?: HwpColumnRuns;
   authoredNativeLine?: HwpAuthoredNativeLine;
   authoredTailInk?: HwpTailInk;
   authoredPageHead?: HwpAuthoredPageHead;
@@ -70,6 +72,11 @@ export function parseHwpSourceWrap(value: unknown): HwpSourceWrap | undefined {
         Array.isArray(source.ends) && source.ends.length > 0 && source.ends.length <= 80 &&
         source.ends.every((end: unknown, index: number) => Number.isInteger(end) &&
           Number(end) > (index ? source.ends[index - 1] : 0) && Number(end) <= 20000)) {
+      if (source.authoredColumnRuns !== undefined) {
+        if (Object.keys(source).length !== 3 || source.ends.length !== 1 || value.length > 800 ||
+            !validHwpColumnRuns(source.authoredColumnRuns)) return;
+        return { fingerprint: source.fingerprint, ends: source.ends, authoredColumnRuns: source.authoredColumnRuns };
+      }
       const { origin, cellWidth, bodyWidth, columnWidth, columnPitches, scaleRun, nestedHanging, singleCellLine, singleHeaderLine, scaledCellLine, splitCell,
         columnCellHeight, columnCellPitch, columnCellStories, expandedRowHeight, expandedRowLine, singleBodyFallback, authoredBodyLines, authoredNativeLine, authoredTailInk, authoredPageHead, authoredCellFace,
         forcedBodyEnd, inlineTextBox, cellWidthFallback } = source;

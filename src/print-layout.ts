@@ -1,3 +1,4 @@
+import { fitHwpColumnRuns } from './hwp-column-run-layout';
 import { alignHwpMeasuredGrid } from './hwp-measured-grid';
 import { layoutCheckpoint } from './editor-layout-task';
 import { sourceFootnoteEndBottom } from './print-hwp-note-terminal';
@@ -795,7 +796,9 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
         return;
       }
       if (Number(element.dataset.columnCount) === 1) { for (const child of [...element.children]) yield* append(child as HTMLElement); return; }
-      content.append(element); if (fits()) return;
+      content.append(element);
+      if (!wordLayout.hwpNativeExport) fitHwpColumnRuns(element);
+      if (fits()) return;
       // Split at block boundaries first. Character-only ranges lose the
       // position of empty paragraphs, pictures and forced column breaks.
       const children = [...element.children] as HTMLElement[];

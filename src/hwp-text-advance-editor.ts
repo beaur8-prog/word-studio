@@ -1,3 +1,5 @@
+import { hwpBodyLineMetricsKey } from './hwp-body-line-metrics';
+import { measureHwpColumnRuns } from './hwp-column-run-layout';
 import { Extension } from '@tiptap/core';
 import type { Node as ModelNode } from '@tiptap/pm/model';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
@@ -22,7 +24,7 @@ type EditorAdvanceProbe = {
   paragraph: HTMLElement; node: ModelNode; start: number; width: number; height: number;
   marginRight: number; signature: string; lang: string;
   styles: readonly (readonly [typeof measuredStyles[number], string])[];
-  mixed: boolean; allowance?: number; widthAdjustment?: HwpCellWidthAdjustment;
+  mixed: boolean; column?: boolean; allowance?: number; widthAdjustment?: HwpCellWidthAdjustment;
 };
 const probesPerBatch = 64;
 const abandonedProbe = Symbol();
@@ -85,7 +87,9 @@ async function editorAdvances(view: EditorView, cache: WeakMap<ModelNode, Cached
     const short = shortHwpCellWidthParagraph(actual);
     const mixed = actual.hasAttribute('data-hwp-source-wrap') &&
       mixedHwpCellRunParagraph(actual, scale ??= documentScale(stack ?? view.dom));
-    if (!short && !mixed && !hwpSourceAdvanceParagraph(actual)) return;
+    const column = actual.dataset.hwpSourceWrap?.includes('"authoredColumnRuns"') === true &&
+      actual.parentElement?.dataset.columnCount === '2' && !actual.closest('li,td,th,[data-document-textbox],[data-document-note]');
+    if (!column && !short && !mixed && !hwpSourceAdvanceParagraph(actual)) return;
     const css = getComputedStyle(actual);
     const activeWidth = Number(actual.getAttribute(sourceWidthDecoration)) || 0;
     const marginRight = (parseFloat(css.marginRight) || 0) + activeWidth;
@@ -94,7 +98,7 @@ async function editorAdvances(view: EditorView, cache: WeakMap<ModelNode, Cached
     if (!(width > 0 && height > 0)) return;
     const lang = actual.closest<HTMLElement>('[lang]')?.lang || '';
     let allowance: number | undefined, widthAdjustment: HwpCellWidthAdjustment | undefined;
-    if (actual.hasAttribute('data-hwp-source-wrap')) {
+    if (!column && actual.hasAttribute('data-hwp-source-wrap')) {
       scale ??= documentScale(stack ?? view.dom);
       if (actual.parentElement instanceof HTMLTableCellElement) widthAdjustment = sourceCellWidthAdjustment(actual, scale, activeWidth);
       let paper;
@@ -120,12 +124,15 @@ async function editorAdvances(view: EditorView, cache: WeakMap<ModelNode, Cached
       append(node, pos + 1, { runs: [], baseHeight: height, widthDelta: activeWidth }, marginRight);
       return;
     }
-    const signature = [lang, mixed, height, width, widthAdjustment?.delta ?? 0, allowance || 0,
+    // Restoring text may restore the terminal-space mark one frame later.
+    // It selects a different fallback font, even when the model is unchanged.
+    const columnTail = column && actual.querySelector('[data-hwp-column-tail]') !== null;
+    const signature = [lang, mixed, column ? columnTail : height, width, widthAdjustment?.delta ?? 0, allowance || 0,
       ...measuredStyles.slice(1).map(property => css[property])].join('|');
     const previous = cache.get(node);
     if (previous?.signature === signature) { append(node, pos + 1, previous.plan, marginRight); return; }
     probes.push({ paragraph: actual, node, start: pos + 1, width, height, marginRight, signature, lang,
-      styles: measuredStyles.map(property => [property, css[property]] as const), mixed, allowance, widthAdjustment });
+      styles: measuredStyles.map(property => [property, css[property]] as const), mixed, column, allowance, widthAdjustment });
   });
   // The editor probes are independent, absolutely positioned paragraphs. They
   // can be measured in bounded batches without changing their context or the
@@ -158,7 +165,23 @@ async function editorAdvances(view: EditorView, cache: WeakMap<ModelNode, Cached
     if (!addresses.size) continue;
     document.body.append(host);
     try {
-      for (const [probe, { node, width, height, signature }] of addresses) {
+      for (const [probe, { node, start, width, height, signature, column }] of addresses) {
+        if (column) {
+          const tracking = measureHwpColumnRuns(probe);
+          let from = 0;
+          const runs = tracking ? Array.from(probe.children).map((span, i) => {
+            const to = from + (span.textContent ?? '').length;
+            const run = { from, to, style: `letter-spacing:${tracking[i]}px` };
+            from = to;
+            return run;
+          }) : [];
+          const plan = { runs };
+          cache.set(node, { signature, width, plan });
+          append(node, start, plan, 0);
+          addresses.delete(probe);
+          probe.remove();
+          continue;
+        }
         const css = getComputedStyle(probe);
         if ((!mixedRuns.has(probe) && Math.abs(parseFloat(css.height) - height) > 1 / 64) ||
             Math.abs(parseFloat(css.width) - width) > 1 / 64) {
@@ -231,7 +254,7 @@ export const HwpSourceAdvanceEditor = Extension.create({
         const source = paragraph.attrs.hwpSourceWrap;
         const reference = parseHwpSourceWrap(source);
         if (!reference || !reference.cellWidth && !reference.bodyWidth && !reference.origin &&
-            reference.columnWidth === undefined && !reference.authoredBodyLines) return false;
+            reference.columnWidth === undefined && !reference.authoredBodyLines && !reference.authoredColumnRuns) return false;
         const original = previous.doc.nodeAt(oldPositions.map(position, -1));
         if (original?.type === paragraph.type && original.attrs.hwpSourceWrap === source &&
           original.textContent === paragraph.textContent && !original.eq(paragraph)) {
@@ -283,7 +306,10 @@ export const HwpSourceAdvanceEditor = Extension.create({
       document.addEventListener(editorLayoutResume, update);
       update();
       return {
-        update(next, previous) { if (next.state.doc !== previous.doc) update(); },
+        update(next, previous) {
+          if (next.state.doc !== previous.doc || hwpBodyLineMetricsKey.getState(next.state) !== hwpBodyLineMetricsKey.getState(previous) &&
+              next.dom.querySelector('p[data-hwp-source-wrap*="authoredColumnRuns"]')) update();
+        },
         destroy() {
           destroyed = true;
           cancelAnimationFrame(frame);
