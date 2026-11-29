@@ -1,5 +1,6 @@
 import { isHwpInlineBorderMode } from './hwp-table-border-mode';
 import { activeHwpLatinFont, hwpLatinFontAttribute } from './hwp-latin-font';
+import { measuredGridAttribute, validMeasuredGrid } from './hwp-measured-grid';
 import { hwpNativeGridAttribute, parseHwpNativeGrid } from './hwp-native-grid';
 import { hwpRelatedTableLayoutAttribute, parseHwpRelatedTableLayout } from './hwp-related-table-layout';
 import { hwpNestedTableLayoutAttribute, parseHwpNestedTableLayout } from './hwp-nested-table-layout';
@@ -184,6 +185,13 @@ export const ImportedFormat = Extension.create({
         hwpKeptTablePage: { default: null,
           parseHTML: (el: HTMLElement) => hwpKeptTablePage(el.dataset.hwpKeptTablePage) ?? null,
           renderHTML: (a: Record<string, unknown>) => hwpKeptTablePage(a.hwpKeptTablePage) ? { 'data-hwp-kept-table-page': a.hwpKeptTablePage } : {} },
+        hwpMeasuredGrid: { default: null,
+          parseHTML: (el: HTMLElement) => {
+            const value = el.getAttribute(measuredGridAttribute);
+            return validMeasuredGrid(value) ? value : null;
+          },
+          renderHTML: (a: Record<string, unknown>) => validMeasuredGrid(a.hwpMeasuredGrid)
+            ? { [measuredGridAttribute]: a.hwpMeasuredGrid } : {} },
         hwpNativeGrid: { default: null,
           parseHTML: (el: HTMLElement) => {
             const value = el.getAttribute(hwpNativeGridAttribute);

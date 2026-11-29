@@ -113,7 +113,10 @@ module.exports.measureSourceLine = async function measureSourceLine(page) {
     const fontNode = marks[0] ?? p;
     fontNode.setAttribute('data-qa-return-label', '1');
     const cs = getComputedStyle(cell), style = getComputedStyle(fontNode);
-    return {glyphs:physical.length, bands:new Set(physical.map(g => Math.round(g.y*4))).size,
+    const edge = cell.getBoundingClientRect();
+    const outer = JSON.parse(p.dataset.hwpSourceWrap || '{}').cellWidth?.outer;
+    return {glyphs:physical.length, sourceOuter:outer, allCaretBoxesInCell:physical.every(g => g.x >= edge.left/zoom - .02 && g.right <= edge.right/zoom + .02),
+      bands:new Set(physical.map(g => Math.round(g.y*4))).size,
       outer:cell.getBoundingClientRect().width/zoom, paragraph:p.getBoundingClientRect().width/zoom,
       padLeft:cs.paddingLeft,padRight:cs.paddingRight,borderLeft:cs.borderLeftWidth,borderRight:cs.borderRightWidth,
       advance, size:style.fontSize, spacing:style.letterSpacing};
@@ -126,4 +129,5 @@ module.exports.measureSourceLine = async function measureSourceLine(page) {
     const {fonts} = await cdp.send('CSS.getPlatformFontsForNode',{nodeId});
     console.log('FORM_LINE_METRICS ' + JSON.stringify({...metrics, faces:fonts.map(f => [f.familyName,f.glyphCount])}));
   } finally { await cdp.detach(); }
+  return metrics;
 };

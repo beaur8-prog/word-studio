@@ -13,6 +13,14 @@ module.exports = async function compareContentRows(page, item, generation) {
         text: c.textContent.replace(/\s/gu, ''), height: c.getBoundingClientRect().height / zoom,
       })));
     }));
+  if (item.id === '05-return-form' && process.env.WINDOWS_CHECK_FRACTIONAL_CAPTION === '1') {
+    const line = await require('./compare-editor-grid.cjs').measureSourceLine(page);
+    const exactWidth = Math.abs(line.outer - line.sourceOuter) <= .1;
+    const sheetCount = await page.locator('.print-layout.preview .print-page').count();
+    console.log('WINDOWS_FRACTIONAL_CAPTION ' + JSON.stringify({ generation, exactWidth, sheetCount, bands:line.bands, allCaretBoxesInCell:line.allCaretBoxesInCell }));
+    if (!exactWidth || sheetCount !== 1 || line.bands !== 1 || !line.allCaretBoxesInCell)
+      throw Error('Source caption, width, or pagination changed');
+  }
   const expected = item.id === '01-employment-contract' ? 1 : 0;
   if (targets.length !== expected) throw Error('Unexpected number of content-sized grids');
   const root = dirname(require.resolve('@rhwp/core'));

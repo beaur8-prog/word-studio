@@ -335,6 +335,7 @@ export function editorHwpSingleCellLine(p: HTMLElement, scale: number): number |
  * at the unchanged measured column width. Changing the print copy leaves
  * all literal whitespace and the editable model in their original order. */
 const nativeSingleCellSpace = 'data-print-native-cell-whitespace';
+const nativeSingleCellIndent = 'data-print-native-cell-indent';
 
 export function layoutHwpSingleCellLines(table: HTMLTableElement, measureForNative = false) {
   const candidates = table.querySelectorAll<HTMLParagraphElement>(`td > p[${hwpSourceWrapAttribute}*="singleCellLine"],th > p[${hwpSourceWrapAttribute}*="singleHeaderLine"]`);
@@ -346,15 +347,29 @@ export function layoutHwpSingleCellLines(table: HTMLTableElement, measureForNati
     const { cell, box, bounds, inline } = candidate;
     const previous = inline.map(node => node.style.whiteSpace);
     inline.forEach(node => { node.style.whiteSpace = 'pre'; });
+    const previousIndent = p.style.textIndent;
     const fresh = p.getBoundingClientRect(), cellBox = cell.getBoundingClientRect();
+    range.selectNodeContents(p);
+    const advance = range.getBoundingClientRect();
+    // A centered line wider than its content box can be start-aligned by
+    // Chromium. Apply the editor's centering rule before testing actual ink.
+    let centered = false;
+    if ((advance.left < cellBox.left || advance.right > cellBox.right) &&
+        advance.width <= cellBox.width && getComputedStyle(p).textAlign === 'center' &&
+        !horizontalInkFits(p, range, cellBox)) {
+      p.style.textIndent = `${(fresh.left + fresh.right - advance.left - advance.right) / 2}px`;
+      centered = true;
+    }
     range.selectNodeContents(p);
     const glyphs = [...range.getClientRects()].filter(rect => rect.width > 0 && rect.height > 0);
     if (fresh.width !== box.width || fresh.height >= box.height || cellBox.width !== bounds.width ||
         paragraphLineOffsets(p).length || !glyphs.length ||
         glyphs.some(rect => rect.top < cellBox.top - .5 || rect.bottom > cellBox.bottom + .5) ||
         !horizontalInkFits(p, range, cellBox)) {
+      if (centered) p.style.textIndent = previousIndent;
       inline.forEach((node, index) => { node.style.whiteSpace = previous[index]; });
     } else if (measureForNative) {
+      if (centered) p.setAttribute(nativeSingleCellIndent, previousIndent);
       inline.forEach((node, index) => node.setAttribute(nativeSingleCellSpace, previous[index]));
     }
   }
@@ -362,6 +377,10 @@ export function layoutHwpSingleCellLines(table: HTMLTableElement, measureForNati
 
 /** Restore source whitespace styling before detaching the editable native body. */
 export function clearHwpSingleCellLineProjection(root: Element) {
+  for (const node of root.querySelectorAll<HTMLElement>(`[${nativeSingleCellIndent}]`)) {
+    node.style.textIndent = node.getAttribute(nativeSingleCellIndent) ?? '';
+    node.removeAttribute(nativeSingleCellIndent);
+  }
   for (const node of root.querySelectorAll<HTMLElement>(`[${nativeSingleCellSpace}]`)) {
     node.style.whiteSpace = node.getAttribute(nativeSingleCellSpace) ?? '';
     node.removeAttribute(nativeSingleCellSpace);
