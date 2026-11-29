@@ -29,7 +29,7 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - name: Verify fractional width preservation, caption layout and edit invalidation
-        run: npx playwright test tests/hwp-single-source-cell-line.spec.ts tests/hwp-measured-grid.spec.ts --reporter=line --workers=1
+        run: npx playwright test tests/hwp-single-source-cell-line.spec.ts tests/hwp-measured-grid.spec.ts tests/hwp-native-merged-grid-width.spec.ts --reporter=line --workers=1
       - name: Validate all generated DOCX files
         shell: pwsh
         run: |
