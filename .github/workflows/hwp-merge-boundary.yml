@@ -37,7 +37,7 @@ jobs:
           foreach ($version in @('baseline','current')) {
             $env:QA_VERSION = $version
             $revision = if ($version -eq 'baseline') { '71aa903840e787678978d60c63ab2604c467629c' } else { $env:GITHUB_SHA }
-            $expected = if ($version -eq 'baseline') { '7d892fbfec1aa8c94c8d441ca5bcb20e077f4989' } else { '7a41df1cce2388942199a2d34f92f3476785e7d8' }
+            $expected = if ($version -eq 'baseline') { '7d892fbfec1aa8c94c8d441ca5bcb20e077f4989' } else { '197b3e1d0c432758e3bad9ba96a0bdc324db0429' }
             git restore --source=$revision --staged --worktree src
             if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
             $tree = git write-tree

@@ -4,6 +4,8 @@ import { Plugin, PluginKey } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { characterScaleProperty, parseCharacterScale } from './character-scale';
 
+import { hwpWrapFingerprint, normalizeHwpWrapText, parseHwpSourceWrap } from './hwp-text-advances';
+
 const inlineTags = new Set(['SPAN', 'STRONG', 'B', 'EM', 'I', 'U', 'S', 'DEL', 'MARK']);
 const inlineMarks = new Set(['textStyle', 'bold', 'italic', 'underline', 'strike', 'highlight']);
 const excludedCharacter = /[\t\r\n\p{Bidi_Control}\u0590-\u08ff\ufb1d-\ufeff]/u;
@@ -58,6 +60,15 @@ export function authoredCellParagraphScale(paragraph: HTMLParagraphElement, pres
   return uniformScale(scales);
 }
 
+function sourceHangingStyle(value: unknown, text: string, width: number, indent: number | null, scale: number | null) {
+  const proof = parseHwpSourceWrap(value);
+  const line = proof?.scaledCellLine;
+  if (!line?.hanging || !proof?.cellWidth || !indent || scale !== line.scale ||
+      Math.abs(indent - line.hanging) > .1 || !Number.isFinite(width) || Math.abs(width - proof.cellWidth.outer) > .75 ||
+      normalizeHwpWrapText(text).length !== proof.ends[0] || hwpWrapFingerprint(text) !== proof.fingerprint) return;
+  return cellCharacterScaleDimensions(scale, indent);
+}
+
 function hasExplicitGrid(table: HTMLTableElement) {
   const columns = [...table.querySelectorAll<HTMLTableColElement>(':scope > colgroup > col')];
   return columns.length > 0 && columns.every(column =>
@@ -69,7 +80,7 @@ export function layoutCellCharacterScale(root: HTMLElement) {
   // autofit. A different cell's span does not change this cell's column.
   for (const cell of root.querySelectorAll<HTMLTableCellElement>('td')) {
     if (!cell.closest('tr') || cell.rowSpan !== 1 || !cell.children.length ||
-        !cell.firstElementChild?.querySelector(`span[style*="${characterScaleProperty}"]`) ||
+        !cell.querySelector(`span[style*="${characterScaleProperty}"]`) ||
         ![...cell.children].every(child => child instanceof HTMLParagraphElement)) continue;
     const table = cell.closest('table');
     if (!table || table.dataset.wordTableWidthAuto === 'true') continue;
@@ -85,6 +96,14 @@ export function layoutCellCharacterScale(root: HTMLElement) {
       if (parseFloat(left) && !left.endsWith('px')) return null;
       return hangingIndent(parseFloat(left) || 0, style.marginRight, style.textIndent);
     });
+    if (!owner && paragraphs.length > 1) {
+      paragraphs.forEach((p, i) => {
+        if (!p.dataset.hwpSourceWrap?.includes('"scaledCellLine"')) return;
+        const style = sourceHangingStyle(p.dataset.hwpSourceWrap, p.textContent || '', Number(cell.getAttribute('colwidth')),
+          indents[i], authoredCellParagraphScale(p));
+        if (style) p.style.cssText += ';' + style;
+      });
+    }
     if (indents.some(indent => indent === null)) continue;
     const hanging = indents.find(indent => indent) || 0;
     if (hanging && (owner || paragraphs.length !== 1 || !hasExplicitGrid(table))) continue;
@@ -134,6 +153,17 @@ function cellDecorations(doc: ProseMirrorNode) {
         !cell.content.content.every(paragraph => paragraph.type.name === 'paragraph')) return;
       const indents = cell.content.content.map(({ attrs }) =>
         hangingIndent(attrs.indent, attrs.rightIndent || '', attrs.firstLineIndent || ''));
+      if (!nested && cell.childCount > 1) {
+        cell.forEach((p, innerOffset, i) => {
+          if (!p.attrs.hwpSourceWrap?.includes('"scaledCellLine"')) return;
+          const style = sourceHangingStyle(p.attrs.hwpSourceWrap, p.textContent, Number(cell.attrs.colwidth?.[0]),
+            indents[i], nodeScale(p));
+          if (style) {
+            const from = position + offset + innerOffset + 2;
+            decorations.push(Decoration.node(from, from + p.nodeSize, { style }));
+          }
+        });
+      }
       if (indents.some(indent => indent === null)) return;
       const hanging = indents.find(indent => indent) || 0;
       if (hanging && (nested || cell.childCount !== 1 || !hasExplicitModelGrid(table))) return;

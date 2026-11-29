@@ -22,7 +22,7 @@ export type HwpSourceOrigin = { page: number; x: number; y: number };
 export type HwpSourceCellWidth = { outer: number; text: number };
 export type HwpSourceScaleRun = { start: number; scale: number; width: number; size: number; font: string };
 export type HwpNestedHangingScale = { scale: number; hanging: number; size: number };
-export type HwpScaledCellLine = { scale: number; size: number; rowHeight: number };
+export type HwpScaledCellLine = { scale: number; size: number; rowHeight: number; hanging?: number };
 export type HwpCellWidthFallback = { scale: number; hanging: number; size: number; pitch: number; hardBreak?: true;
   intactRow?: { height: number; columns: number; textWidth?: number; paragraphs?: 2 } };
 export type HwpAuthoredBodyLines = { origin: HwpSourceOrigin; width: number; hanging: number; size: number; pitch: number };
@@ -165,7 +165,9 @@ export function parseHwpSourceWrap(value: unknown): HwpSourceWrap | undefined {
       if (scaledCellLine !== undefined && (!scaledCellLine || !cellWidth || scaleRun || nestedHanging || singleCellLine ||
           source.ends.length !== 1 || !Number.isInteger(scaledCellLine.scale) || scaledCellLine.scale < 50 || scaledCellLine.scale >= 100 ||
           !Number.isFinite(scaledCellLine.size) || scaledCellLine.size < 4 || scaledCellLine.size > 120 ||
-          !Number.isFinite(scaledCellLine.rowHeight) || scaledCellLine.rowHeight < scaledCellLine.size || scaledCellLine.rowHeight > 180)) return;
+          !Number.isFinite(scaledCellLine.rowHeight) || scaledCellLine.rowHeight < scaledCellLine.size || scaledCellLine.rowHeight > 180 ||
+          scaledCellLine.hanging !== undefined && (!Number.isFinite(scaledCellLine.hanging) ||
+            scaledCellLine.hanging <= 0 || scaledCellLine.hanging >= cellWidth.text))) return;
       if (splitCell !== undefined && (splitCell !== true || !cellWidth || origin || nestedHanging ||
           source.ends.length < 2)) return;
       if (source.splitRowEnd !== undefined && (source.splitRowEnd !== true || !splitCell)) return;
@@ -267,7 +269,7 @@ export function parseHwpSourceWrap(value: unknown): HwpSourceWrap | undefined {
         ...(singleCellLine && { singleCellLine: true as const }),
         ...(singleHeaderLine && { singleHeaderLine: true as const }),
         ...(scaledCellLine && { scaledCellLine: { scale: scaledCellLine.scale, size: scaledCellLine.size,
-          rowHeight: scaledCellLine.rowHeight } }),
+          rowHeight: scaledCellLine.rowHeight, ...(scaledCellLine.hanging !== undefined && { hanging: scaledCellLine.hanging }) } }),
         ...(origin && { origin: { page: origin.page, x: origin.x, y: origin.y } }),
         ...(authoredBodyLines && { authoredBodyLines: {
           origin: { page: authoredBodyLines.origin.page, x: authoredBodyLines.origin.x, y: authoredBodyLines.origin.y },

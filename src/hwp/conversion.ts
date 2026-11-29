@@ -36,7 +36,7 @@ import { sourceCentersContinuedBorders, sourceCentersMultilineRowBorders, source
 import { sourceAlignedHeaderEnds, sourceCellAfterGaps, sourceContinuedRowReserve, sourceEmptyMergeCuts, sourceFirstTableOverhang, sourceIntactMerge, sourceIntactTopRow, sourceMergedEdgeHeight, sourceTableContinuation, sourceUnsplitHeaderStarts } from './source-table-continuation';
 import { hwpIntactRowAttribute, type HwpIntactRow } from '../hwp-intact-row';
 import { sourceCenteredCellLabels, sourceCompactContinuedCell } from './source-centered-cell-labels';
-import { sourceCellCaptionLine, sourceScaledCellLine, type NativeCellInkRun } from './source-caption-cell-line';
+import { sourceCellCaptionLine, sourceScaledCellLine, sourceHangingCellLine, type NativeCellInkRun } from './source-caption-cell-line';
 import { sourceHwpCompactCellFace, type CompactCellFacePosition } from './source-cell-face';
 import { encodeHwpCellRasterFill, hwpCellRasterFillAttribute, type HwpCellRasterPicture } from '../hwp-cell-raster-fill';
 import { hwpCenteredCellLabelsAttribute } from '../hwp-centered-cell-labels';
@@ -641,6 +641,7 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
     }
   }
   const beforeByCell = new Map<number, number[]>();
+  const measuredMergePredecessors = new Map<number, typeof pageBoxes[number]>();
   if (declaredCellBreak && tableProperties.repeatHeader && !tableProperties.hasCaption && tableProperties.restrictInPage &&
       !tableProperties.allowOverlap && !tableProperties.cellSpacing && tableProperties.textWrap === 'TopAndBottom') {
     for (const owner of cells.filter(cell => cell.rowSpan > 1 && cell.row > 0 && !cell.isHeader)) {
@@ -666,7 +667,10 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
           const pair = [cellsByRow.get(owner.row) ?? [], cellsByRow.get(owner.row+1) ?? []];
           const proof = sourceIntactMerge(doc, [section,para,control], owner, pair, boxesByRow, rows[owner.row],
             dims.colCount, group.pageIndex, sourceBody(group.pageIndex), splitCellLines);
-          if (proof) intactTopRows.set(owner.row,proof);
+          if (proof) {
+            intactTopRows.set(owner.row,proof);
+            if (cell.colSpan === 1) measuredMergePredecessors.set(cell.index, box);
+          }
           break;
         }
       }
@@ -1604,6 +1608,13 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
               outer - px(c.paddingLeft + c.paddingRight), line[0], paintedPages.get(page)!);
             if (reference) tag = tag.replace(/>$/, ` ${hwpSourceWrapAttribute}="${escape(JSON.stringify(reference))}">`);
           }
+        }
+        const predecessor = measuredMergePredecessors.get(index);
+        if (predecessor && !tag.includes(hwpSourceWrapAttribute) && properties.alignment === 'left' &&
+            properties.indent < 0 && !properties.marginLeft && !properties.marginRight && text.includes(characterScaleProperty)) {
+          const proof = sourceHangingCellLine(doc, section, para, control, index, cellParagraph - 1, predecessor,
+            px(c.paddingLeft), px(c.paddingRight), -properties.indent, readCellPaint(predecessor.pageIndex));
+          if (proof) tag = tag.replace(/>$/, ` ${hwpSourceWrapAttribute}="${escape(JSON.stringify(proof))}">`);
         }
         if (!tag.includes(hwpSourceWrapAttribute) && outer && !header && char.fontFamily === hwpScaledCellFace &&
             text.includes(characterScaleProperty) && dims.rowCount === 1 && dims.cellCount === dims.colCount &&

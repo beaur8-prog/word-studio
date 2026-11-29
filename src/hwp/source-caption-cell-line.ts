@@ -45,6 +45,48 @@ export function sourceScaledCellLine(doc: HwpDocument, section: number, paragrap
     scaledCellLine: { scale, size, rowHeight } };
 }
 
+/** A hanging line immediately before a merged page break can fit only
+ * at its authored compression. Verify the full native line and both edges. */
+export function sourceHangingCellLine(doc: HwpDocument, section: number, paragraph: number, control: number,
+  cell: number, index: number, box: CellBox, left: number, right: number, hanging: number,
+  painted: readonly NativeCellInkRun[]): HwpSourceWrap | undefined {
+  const address = JSON.stringify([{controlIndex: control, cellIndex: cell, cellParaIndex: index}]);
+  const text = doc.getTextInCellByPath(section, paragraph, address, 0, 0xffffffff);
+  const length = normalizeHwpWrapText(text).length;
+  const width = box.w - left - right, tolerance = sourceCellBoundsTolerance;
+  if (length < 2 || length > 40 || !(hanging > 0 && hanging < width && box.h <= 180)) return;
+  const metric = JSON.parse(doc.getParagraphLineMetrics(section, paragraph, address));
+  const line = metric.lines?.[0];
+  if (!metric.stored || metric.controlCount || metric.lines?.length !== 1 || line.textStart !== 0 ||
+      !(line.textHeight >= 4 && line.textHeight <= 120) || Math.abs(line.width - width) > tolerance) return;
+  const shapes = JSON.parse(doc.getCharShapeRunsInCellByPath(section, paragraph, address, 0, text.length));
+  if (!shapes.length) return;
+  let scale: number | undefined;
+  for (const shape of shapes) {
+    const props = JSON.parse(doc.getCellCharPropertiesAtByPath(section, paragraph, address, shape.startOffset));
+    const ratio = props.ratios?.[0];
+    if (!Number.isInteger(ratio) || ratio < 50 || ratio >= 100 || props.ratios?.length !== 7 ||
+        !props.ratios.every((v: number) => v === ratio) || scale !== undefined && scale !== ratio ||
+        Math.abs(props.fontSize / 75 - line.textHeight) > tolerance) return;
+    scale = ratio;
+  }
+  const runs = painted.filter(run => run.secIdx === section && run.parentParaIdx === paragraph &&
+    run.cellPath?.length === 1 && run.cellPath[0].controlIndex === control && run.cellPath[0].cellIndex === cell &&
+    run.cellPath[0].cellParaIndex === index && run.text);
+  if (!scale || !runs.length || runs.map(run => run.text).join('') !== text) return;
+  let end = box.x + left;
+  for (const run of runs) {
+    if (!(run.w > 0 && run.h > 0) || Math.abs(run.x - end) > tolerance ||
+        Math.abs(run.y - runs[0].y) > tolerance || run.y < box.y - tolerance ||
+        run.y + run.h > box.y + box.h + tolerance) return;
+    end = run.x + run.w;
+  }
+  const ink = end - box.x - left;
+  if (ink > width + tolerance || ink * 100 / scale <= width) return;
+  return { fingerprint: hwpWrapFingerprint(text), ends: [length], cellWidth: {outer: box.w, text: width},
+    scaledCellLine: {scale, size: line.textHeight, rowHeight: box.h, hanging} };
+}
+
 export function sourceCellCaptionLine(doc: HwpDocument, section: number, paragraph: number, control: number, cell: number,
   box: CellBox, leftPadding: number, rightPadding: number, painted: readonly NativeCellInkRun[], repeatedHeader = false): HwpSourceWrap | undefined {
   if (![box.x, box.y, box.w, box.h, leftPadding, rightPadding].every(Number.isFinite)) return;
