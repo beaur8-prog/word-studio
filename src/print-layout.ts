@@ -523,8 +523,9 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
       if (continuation && next.dataset.tableAnchor) {
         const anchor = tableAnchor(next.dataset.tableAnchor);
         if (anchor?.reference === 'paragraph') {
-          next.dataset.tableAnchor = JSON.stringify({ ...anchor, y: 0 });
-          next.style.marginTop = '0px';
+          const y = headers.length ? hwpTableTopGap(table.dataset.hwpTableTopGap, anchor) ?? 0 : 0;
+          next.dataset.tableAnchor = JSON.stringify({ ...anchor, y });
+          next.style.marginTop = `${y}px`;
           if (wordLayout.hwpNativeExport && !anchor.wrap &&
               (anchor.horizontal === 'margin' || next.dataset.hwpCenteredBorders === 'continuation'))
             next.setAttribute('data-print-native-continued-table', '');

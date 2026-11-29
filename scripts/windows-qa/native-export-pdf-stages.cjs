@@ -121,7 +121,7 @@ async function saveTwoDocxAndReopen(app, page, item, directory, selectStage) {
     }
     await page.locator('.busy-indicator').waitFor({state: 'hidden', timeout: 180000});
     await page.evaluate(() => document.fonts.ready);
-    if (process.env.WINDOWS_PAIRED_HWP_STARTS || process.env.WINDOWS_CHECK_ADJACENT_GRIDS === '1' || process.env.WINDOWS_CHECK_COLUMN_RUNS === '1' || process.env.WINDOWS_CHECK_CONTENT_ROWS === '1' || process.env.WINDOWS_CHECK_NESTED_TERMINAL === '1' || process.env.WINDOWS_CHECK_INITIAL_FORM === '1') {
+    if (process.env.WINDOWS_PAIRED_HWP_STARTS || process.env.WINDOWS_CHECK_ADJACENT_GRIDS === '1' || process.env.WINDOWS_CHECK_COLUMN_RUNS === '1' || process.env.WINDOWS_CHECK_CONTENT_ROWS === '1' || process.env.WINDOWS_CHECK_NESTED_TERMINAL === '1' || process.env.WINDOWS_CHECK_INITIAL_FORM === '1' || process.env.WINDOWS_CHECK_REPEATED_HEADER === '1') {
       selectStage('reopened-preview-menu-' + generation);
       await page.getByRole('button', { name:'보기', exact:true }).click();
       await page.getByRole('button', { name:'인쇄 미리보기', exact:true }).click();
@@ -132,6 +132,7 @@ async function saveTwoDocxAndReopen(app, page, item, directory, selectStage) {
       else if (process.env.WINDOWS_CHECK_ADJACENT_GRIDS === '1') await require('./verify-adjacent-grids.cjs')(page, item, generation);
       else if (process.env.WINDOWS_CHECK_COLUMN_RUNS === '1') await require('./verify-column-run-lines.cjs')(page, item, generation);
       else if (process.env.WINDOWS_CHECK_NESTED_TERMINAL === '1') await require('./verify-nested-terminal.cjs')(page, item, generation);
+      else if (process.env.WINDOWS_CHECK_REPEATED_HEADER === '1') await require('./verify-repeated-header.cjs')(page, item, generation);
       else if (process.env.WINDOWS_CHECK_INITIAL_FORM === '1') await require('./verify-first-form.cjs')(page, item, generation);
       else await require('./verify-content-row-heights.cjs')(page, item, generation);
       await page.locator('.print-preview-controls').getByRole('button', { name:'편집으로 돌아가기', exact:true }).click();
@@ -552,6 +553,7 @@ async function main() {
       if (process.env.WINDOWS_NATIVE_DOCX_DIR && process.env.WINDOWS_NATIVE_DOCX_AFTER_PRINT !== '1') {
         if (process.env.WINDOWS_PAIRED_HWP_STARTS) {
           stage = 'original-preview-menu';
+          await page.getByRole('button', { name:'보기', exact:true }).click();
           await page.getByRole('button', { name:'인쇄 미리보기', exact:true }).click();
           stage = 'original-preview-ready';
           await page.locator('.print-layout.preview .print-page').first().waitFor({timeout: 240000});
@@ -646,6 +648,10 @@ async function main() {
       if (process.env.WINDOWS_CHECK_NESTED_TERMINAL === '1') {
         if (pages !== readerPages || pages !== previewPages) throw Error('Source/PDF pagination differs');
         await require('./verify-nested-terminal.cjs')(page, item, 0);
+      }
+      if (process.env.WINDOWS_CHECK_REPEATED_HEADER === '1') {
+        if (pages !== readerPages || pages !== previewPages) throw Error('Source/PDF pagination differs');
+        await require('./verify-repeated-header.cjs')(page, item, 0);
       }
       if (process.env.WINDOWS_CHECK_INITIAL_FORM === '1') {
         if (pages !== readerPages || pages !== previewPages) throw Error('Source/PDF pagination differs');

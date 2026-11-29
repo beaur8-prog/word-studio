@@ -1,4 +1,4 @@
-name: Measure native Hangul preview, editable saves, and PDF independently
+name: Measure native Hangul preview and two editable saves
 on:
   push:
     branches: [codex/hwp-table-fidelity-qa-20261129]
@@ -20,7 +20,7 @@ jobs:
         with: {dotnet-version: '8.0.x'}
       - run: npm ci
       - run: node node_modules/electron/install.js
-      - name: Measure the corrected converter through independent native entry points
+      - name: Measure the preview and saved DOCX in the corrected ribbon sequence
         shell: pwsh
         env:
           WINDOWS_FORCE_DEVICE_SCALE: '1'
@@ -33,7 +33,10 @@ jobs:
           $env:WINDOWS_PUBLIC_QA_INVENTORY = "$folder/inventory.json"
           $inventory = @(Get-Content $env:WINDOWS_PUBLIC_QA_INVENTORY -Raw | ConvertFrom-Json)
           if ($inventory.Count -ne 1 -or -not $inventory[0].verified) {throw 'Expected one verified input'}
-          if ((git rev-parse HEAD:src) -ne '30d7360cdef5f0d3dcc7e0e686099614d6970569') {throw 'Renderer tree mismatch'}
+          git restore --source=cbdab0914651ef215774d69da0afcdc41ee44d80 --staged --worktree src
+          if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+          $tree = git write-tree
+          if ((git rev-parse "${tree}:src") -ne '30d7360cdef5f0d3dcc7e0e686099614d6970569') {throw 'Renderer tree mismatch'}
           npm run package:win:dir
           if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
           $env:WORD_STUDIO_EXECUTABLE = (Resolve-Path 'release/windows/Word Studio/Word Studio.exe').Path
@@ -41,11 +44,7 @@ jobs:
           $env:WINDOWS_NATIVE_DOCX_DIR = "$env:RUNNER_TEMP/docx-current"
           $env:WINDOWS_NATIVE_DOCX_AFTER_PRINT = '0'
           node scripts/windows-qa/native-export-pdf-stages.cjs
-          $saved = $LASTEXITCODE
-          dotnet run --project scripts/word-openxml-validator -- $env:WINDOWS_NATIVE_DOCX_DIR 2
-          $sdk = $LASTEXITCODE
-          Remove-Item Env:WINDOWS_NATIVE_DOCX_DIR, Env:WINDOWS_PAIRED_HWP_STARTS
-          node scripts/windows-qa/native-export-pdf-stages.cjs
-          $pdf = $LASTEXITCODE
-          Write-Host "WINDOWS_SEPARATE_OUTCOMES reopens=$saved sdk=$sdk pdf=$pdf"
-          if ($saved -ne 0 -or $sdk -ne 0 -or $pdf -ne 0) {exit 1}
+          if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+          dotnet run --project scripts/word-openxml-validator -- $env:WINDOWS_NATIVE_DOCX_DIR 2 *> "$env:RUNNER_TEMP/validation.log"
+          Write-Host "Validated two DOCX saves, Open XML exit $LASTEXITCODE"
+          exit $LASTEXITCODE

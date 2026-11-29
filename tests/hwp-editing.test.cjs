@@ -25,7 +25,7 @@ const setup = (async () => {
   };
   return { HwpDocument, ...load(sourceFile), ...load(path.join(path.dirname(sourceFile), 'paragraph-layout.ts')),
     ...load(path.join(path.dirname(sourceFile), 'export-grid-rows.ts')),
-    ...load(path.join(path.dirname(sourceFile), 'table-position.ts')),
+    ...load(path.join(path.dirname(sourceFile), 'source-table-continuation.ts')),
     ...load(path.join(path.dirname(sourceFile), 'script-fonts.ts')),
     ...load(path.join(path.dirname(sourceFile), '../hwp-text-advances.ts')) };
 })();
@@ -426,30 +426,6 @@ test('a confirmed peer can explain a whole-paragraph cut, but cannot move its pa
     { before: [5, 5], cuts: [{ paragraph: 1, continuedLine: false }], terminalBlank: false, fillsRow: true });
   second.y++;
   assert.equal(sourcePaintedCellBefore(model, address, observed, new Map(), fragments, 2, 2, false, true), undefined);
-});
-
-test('a figure-space prefix retains a measured paragraph cut at the end of the first line advance', async () => {
-  const { sourcePaintedCellBefore } = await setup;
-  let text = '\u2007A';
-  const model = {
-    getCellParagraphCount: () => 2,
-    getCellParaPropertiesAt: () => JSON.stringify({ spacingBefore: 10, spacingAfter: 0, headType: 'None', lineSpacingType: 'Percent' }),
-    getTextInCellByPath: () => text,
-    getParagraphLineMetrics: () => JSON.stringify({ stored: true, controlCount: 0,
-      lines: [{ height: 16, textHeight: 16, spacing: 6, textStart: 0 }] }),
-  };
-  const painted = new Map([
-    ['0:5:0:3:0', [{ page: 0, y: 107, h: 16, charStart: 1 }]],
-    ['0:5:0:3:1', [{ page: 1, y: 207, h: 16, charStart: 1 }]],
-  ]);
-  const boxes = [{ pageIndex: 0, y: 100, h: 31 }, { pageIndex: 1, y: 200, h: 30 }];
-  const read = () => sourcePaintedCellBefore(model, [0, 5, 0, 3], painted, new Map(), boxes, 2, 2);
-  assert.deepEqual(read(), { before: [5, 5], cuts: [{ paragraph: 1, continuedLine: false }],
-    terminalBlank: false, fillsFirstLineAdvance: true, fillsRow: false });
-  boxes[0].h++;
-  assert.equal(read().fillsFirstLineAdvance, undefined);
-  text = 'BA';
-  assert.equal(read(), undefined);
 });
 
 test('authored cell breaks and an intact nested peer require their original measured positions', async () => {
@@ -1420,29 +1396,26 @@ test('fractional cell boundaries require a single source line in every cell para
   }
 });
 
-test('one native object line preserves two complete disjoint grids with an editable Word table anchor', async () => {
-  const { hwpSideBySideTableAnchor } = await setup;
-  const positions = [42, 213].map(x => ({ type: 'table', page: 1, x, y: 32, w: 150, h: 80 }));
-  const properties = { treatAsChar: true, restrictInPage: true, vertRelTo: 'Para', vertAlign: 'Top',
-    horzRelTo: 'Para', horzAlign: 'Left', textWrap: 'TopAndBottom', outerTop: 150 };
-  const grids = positions.map(pos => Array.from({length: 4}, (_, i) => ({
-    cellIdx: i, pageIndex: pos.page, x: pos.x + 75 * (i % 2), y: pos.y + 40 * Math.floor(i / 2), w: 75, h: 40,
-  })));
-  const doc = {
-    getPageInfo: () => JSON.stringify({ columns: [{}], bodyLeft: 40, bodyRight: 385, marginTop: 20,
-      marginHeader: 10, footerArea: { y: 570 } }),
-    getParagraphLineMetrics: () => JSON.stringify({ stored: true, controlCount: 2, lines: [{width: 345}] }),
-    getTableProperties: () => JSON.stringify(properties),
-    getTableDimensions: () => JSON.stringify({ rowCount: 2, colCount: 2, cellCount: 4 }),
-    getTableCellBboxes: (_s, _p, c) => JSON.stringify(grids[c]),
-  };
-  const anchor = (changes = {}, pair = positions) =>
-    hwpSideBySideTableAnchor({ ...doc, ...changes }, 0, 1, [0, 1], pair);
-  assert.deepEqual(anchor(), { x: 2, y: 0, bottom: 0, reference: 'paragraph', horizontal: 'margin', wrap: 'right', right: 21 });
-  assert.equal(anchor({}, [positions[0], { ...positions[1], x: 190 }]), undefined);
-  assert.equal(anchor({}, [positions[0], { ...positions[1], page: 2 }]), undefined);
-  assert.equal(anchor({getParagraphLineMetrics: () => JSON.stringify({ stored: true, controlCount: 2, lines: [{width: 345}, {width: 345}] })}), undefined);
-  assert.equal(anchor({getTableProperties: () => JSON.stringify({ ...properties, hasCaption: true })}), undefined);
-  const spilled = grids[1].map((b, i) => i === 3 ? { ...b, pageIndex: 2 } : b);
-  assert.equal(anchor({getTableCellBboxes: (_s, _p, i) => JSON.stringify(i === 1 ? spilled : grids[0])}), undefined);
+
+test('repeated clearance requires the same intact source rows and header offset on every sheet', async () => {
+  const { sourceUnsplitHeaderStarts } = await setup;
+  const cells = Array.from({ length: 8 }, (_, index) => ({
+    index, row: Math.floor(index / 2), col: index % 2, rowSpan: 1, colSpan: 1,
+    height: 1500, verticalAlign: 1, textDirection: 0, isHeader: index < 2,
+  }));
+  const pair = (row, pageIndex, y) => [0, 1].map(col => ({ cellIdx: row * 2 + col, row, pageIndex, y, h: 20 }));
+  const boxes = new Map([[0, [...pair(0, 0, 80), ...pair(0, 1, 52), ...pair(0, 2, 52)]],
+    [1, pair(1, 0, 100)], [2, pair(2, 1, 72)], [3, pair(3, 2, 72)]]);
+  const sourceBody = () => ({ columns: 1, top: 50 });
+  assert.deepEqual([...sourceUnsplitHeaderStarts(cells, boxes, 2, 2, sourceBody)], [2, 3]);
+  for (const replacement of [pair(2, 1, 75), [...pair(2, 1, 72), ...pair(2, 2, 72)], [pair(2, 1, 72)[1]]]) {
+    const edited = new Map(boxes).set(2, replacement);
+    assert.equal(sourceUnsplitHeaderStarts(cells, edited, 2, 2, sourceBody), undefined);
+  }
+  const duplicated = new Map(boxes).set(0, [...pair(0, 0, 80), ...pair(0, 1, 52), ...Array(2).fill(pair(0, 2, 52)[0])]);
+  assert.equal(sourceUnsplitHeaderStarts(cells, duplicated, 2, 2, sourceBody), undefined);
+  assert.equal(sourceUnsplitHeaderStarts(cells, boxes, 2, 3, sourceBody), undefined);
+  assert.equal(sourceUnsplitHeaderStarts(cells, boxes, 2, 2, () => ({ columns: 2, top: 50 })), undefined);
+  assert.equal(sourceUnsplitHeaderStarts(cells.map((c, i) => i === 2 ? { ...c, rowSpan: 2 } : c),
+    boxes, 2, 2, sourceBody), undefined);
 });

@@ -4,7 +4,8 @@ export type AuthoredNativeTableFragment = { page: number; x: number; y: number; 
 export type TableAnchor = { x: number; y: number; bottom: number; reference?: 'paragraph'; horizontal?: 'margin'; horizontalAlign?: 'center'; overlay?: 'page-bottom' | 'paper-bottom'; wrap?: 'right'; right?: number; nativeFirstFragment?: AuthoredNativeTableFragment };
 export const paragraphTableNamespace = 'urn:wordstudio:paragraph-table:1';
 
-export function hwpTableTopGap(value: unknown): number | undefined {
+export function hwpTableTopGap(value: unknown, anchor?: TableAnchor): number | undefined {
+  if (anchor && (anchor.reference !== 'paragraph' || anchor.wrap)) return;
   if (typeof value !== 'string' && typeof value !== 'number') return;
   const gap = Number(value);
   return Number.isFinite(gap) && gap > 0 && gap <= 1000 ? gap : undefined;

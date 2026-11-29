@@ -33,7 +33,7 @@ import { hwpBookmark, hwpExplicitTabStops, hwpTabAttribute, stageHwpTextNavigati
 import { measuredGridAttribute } from '../hwp-measured-grid';
 import { hwpTableGrid, measuredHwpColumns, widthsPreserveSoftWrap } from './table-grid';
 import { sourceCentersContinuedBorders, sourceCentersMultilineRowBorders, sourceCentersTableBorders } from './source-centered-table-borders';
-import { sourceAlignedHeaderEnds, sourceContinuedRowReserve, sourceEmptyMergeCuts, sourceFirstTableOverhang, sourceIntactTopRow, sourceTableContinuation } from './source-table-continuation';
+import { sourceAlignedHeaderEnds, sourceContinuedRowReserve, sourceEmptyMergeCuts, sourceFirstTableOverhang, sourceIntactTopRow, sourceTableContinuation, sourceUnsplitHeaderStarts } from './source-table-continuation';
 import { hwpIntactRowAttribute, type HwpIntactRow } from '../hwp-intact-row';
 import { sourceCenteredCellLabels, sourceCompactContinuedCell } from './source-centered-cell-labels';
 import { sourceCellCaptionLine, sourceScaledCellLine, type NativeCellInkRun } from './source-caption-cell-line';
@@ -479,7 +479,14 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
   }
   // Remember an intact centered row placed immediately after a native page
   // break inside this table. CELL still permits splitting after an edit.
-  const intactCenteredRows = new Set<number>();
+  const anchoredOuterTop = hwpTableTopGap(px(Number(tableProperties.outerTop)));
+  const wholeRowStarts = anchoredOuterTop && declaredCellBreak && tableProperties.repeatHeader && !tableProperties.hasCaption &&
+    tableProperties.textWrap === 'TopAndBottom' && tableProperties.horzRelTo === 'Para' && tableProperties.horzAlign === 'Left' &&
+    tableProperties.vertRelTo === 'Para' && tableProperties.vertAlign === 'Top' && tableProperties.vertOffset === 0 &&
+    tableProperties.restrictInPage && !tableProperties.allowOverlap && tableProperties.cellSpacing === 0
+    ? sourceUnsplitHeaderStarts(cells, boxesByRow, dims.colCount, anchoredOuterTop, sourceBody) : undefined;
+  if (wholeRowStarts) repeatTop = anchoredOuterTop;
+  const intactCenteredRows = new Set<number>(wholeRowStarts);
   const headerBoxes = boxesByRow.get(0);
   if (declaredCellBreak && tableProperties.repeatHeader && !tableProperties.hasCaption &&
     cellsByRow.get(0)?.some(cell => cell.isHeader) && headerBoxes) {
