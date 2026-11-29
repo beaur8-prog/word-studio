@@ -43,6 +43,36 @@ function inlinePairPosition(doc: HwpDocument, section: number, paragraph: number
   return x >= 0 && x <= 32767 && y >= 0 && y <= 1440 ? `${x} ${y}` : undefined;
 }
 
+/** A final inline object can occupy the entire content area of its host
+ * cell. Both source edges then exclude the line's after-leading. */
+function fillsHostCell(doc: HwpDocument, section: number, paragraph: number, path: CellPath,
+  cellCount: number, lineHeight: number, outerTop: number, outerBottom: number): boolean {
+  const host = path.at(-2);
+  if (!host || host.cellParaIndex !== 0 || !(lineHeight > 0 && outerTop >= 0 && outerBottom >= 0)) return false;
+  const parent = JSON.stringify(path.slice(0, -1));
+  if (doc.getCellParagraphCountByPath(section, paragraph, parent) !== 1) return false;
+  type CellBox = SourceBox & { cellIdx: number };
+  let boxes: CellBox[], nested: CellBox[];
+  try {
+    boxes = JSON.parse(doc.getTableCellBboxesByPath(section, paragraph, parent));
+    nested = JSON.parse(doc.getTableCellBboxesByPath(section, paragraph, JSON.stringify(path)));
+  } catch {
+    // Some single-cell wrappers expose no painted boxes for their children.
+    return false;
+  }
+  const own = boxes.filter(box => box.cellIdx === host.cellIndex);
+  if (own.length !== 1) return false;
+  if (!nested.length || nested.length !== cellCount ||
+      new Set(nested.map(box => box.cellIdx)).size !== cellCount ||
+      nested.some(box => box.pageIndex !== own[0].pageIndex || !(box.w > 0 && box.h > 0))) return false;
+  const padding = JSON.parse(doc.getCellPropertiesByPath(section, paragraph, parent, host.cellIndex));
+  const start = Math.min(...nested.map(box => box.y)), end = Math.max(...nested.map(box => box.y + box.h));
+  // The source coordinates are rounded to tenths of a CSS pixel.
+  return Math.abs(start - outerTop - own[0].y - padding.paddingTop / 75) <= .16 &&
+    Math.abs(own[0].y + own[0].h - padding.paddingBottom / 75 - end - outerBottom) <= .16 &&
+    Math.abs(lineHeight - (end - start) - outerTop - outerBottom) <= .16;
+}
+
 /** The clipboard HTML carries nested text and padding but omits its grid.
  * Restore source widths and minimum row heights without clipping content or scaling text. */
 export function nestedTableGeometry(doc: HwpDocument, section: number, paragraph: number, path: CellPath, html: string, pitches: Map<string, number>, policy?: SerializedTablePolicy): string {
@@ -62,12 +92,16 @@ export function nestedTableGeometry(doc: HwpDocument, section: number, paragraph
   let spacing = Math.max(0, Number(table?.outerBottom) || 0);
   // A control-only inline table replaces its host line. Preserve that line's
   // trailing leading, rather than adding the editor's default 18px table gap.
-  if (table?.inline && metrics.controlCount === 1 && !doc.getTextInCellByPath(section, paragraph, parent, 0, 0xffffffff).trim()) {
+  const hostText = table?.inline && metrics.controlCount === 1
+    ? doc.getTextInCellByPath(section, paragraph, parent, 0, 0xffffffff) : undefined;
+  if (hostText !== undefined && !hostText.trim()) {
     const properties = JSON.parse(doc.getCellParaPropertiesAtByPath(section, paragraph, parent));
     const char = JSON.parse(doc.getCellCharPropertiesAtByPath(section, paragraph, parent, 0));
     const leading = metrics.lines[0]?.spacing ??
       (['Percent', 'SpaceOnly'].includes(properties.lineSpacingType) ? physicalLineHeight(properties, char) - Number(char.fontSize) / 75 : 0);
-    if (Number.isFinite(leading)) spacing += Math.max(0, leading);
+    if (Number.isFinite(leading) && leading > 0 && !(hostText.length === 0 && metrics.stored && metrics.lines.length === 1 &&
+        fillsHostCell(doc, section, paragraph, path, dims.cellCount, metrics.lines[0].height, table.outerTop, table.outerBottom)))
+      spacing += leading;
   }
   const declaredCellBreak = policy?.pageBreak === 'CELL' && policy.treatAsChar === false;
   const splittableRows = new Set<number>();
