@@ -1,3 +1,4 @@
+import { cellDiagonalAttributes } from './cell-diagonals';
 import { hwpCenteredCellLabelsAttribute, parseHwpCenteredCellLabels } from './hwp-centered-cell-labels';
 import { hwpCellRasterFillAttribute, hwpCellRasterPaintSource, parseHwpCellRasterFill } from './hwp-cell-raster-fill';
 import { Extension, type Editor } from '@tiptap/core';
@@ -47,7 +48,7 @@ export const CellAppearance = Extension.create({
         },
         renderHTML: (attrs: Record<string, unknown>) => parseHwpCenteredCellLabels(attrs.hwpCenteredCellLabels)
           ? { [hwpCenteredCellLabelsAttribute]: attrs.hwpCenteredCellLabels } : {} },
-    } }, { types: ['tableCell', 'tableHeader'], attributes: { wordCellWidthAuto: { default: null,
+    } }, { types: ['tableCell', 'tableHeader'], attributes: { ...cellDiagonalAttributes(), wordCellWidthAuto: { default: null,
       parseHTML: (el: HTMLElement) => el.dataset.wordCellWidthAuto === 'true' ? true : null,
       renderHTML: (a: Record<string, unknown>) => a.wordCellWidthAuto === true ? { 'data-word-cell-width-auto': 'true' } : {} }, cellSplit: { default: null, parseHTML: (el: HTMLElement) => el.dataset.cellSplit === 'allow' ? 'allow' : null,
       renderHTML: (a: Record<string, unknown>) => a.cellSplit === 'allow' ? { 'data-cell-split': 'allow' } : {} }, ...Object.fromEntries(

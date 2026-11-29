@@ -1,3 +1,4 @@
+import { cellDiagonals, parseCellDiagonal } from './cell-diagonals';
 import { hwpCenteredCellLabelsNamespace } from './hwp-centered-cell-labels';
 import { Table, TableCell, TableRow, type ITableOptions, type ITableCellOptions, type ITableRowOptions } from 'docx';
 import { paragraphTableNamespace, type TableAnchor } from './table-anchor';
@@ -9,7 +10,7 @@ export class PreservedTable extends Table {
     private readonly overlayPosition?: { x: number; y: number; width: number },
     private readonly topGap?: number, private readonly centeredBorders: boolean | 'inline' | 'continuation' = false, private readonly keptTablePage?: number,
     private readonly continuation?: string, private readonly nestedLayout?: string, private readonly relatedLayout?: string, private readonly inlineOuterTop?: number,
-    private readonly nativeGrid?: string, private readonly inlineOuterBottom?: number) { super(options); }
+    private readonly nativeGrid?: string, private readonly inlineOuterBottom?: number, private readonly measuredGrid?: string) { super(options); }
   prepForXml(context: Parameters<Table['prepForXml']>[0]) {
     const result = super.prepForXml(context);
     const children = result?.['w:tbl'];
@@ -37,7 +38,7 @@ export class PreservedTable extends Table {
         } }] }] }];
       }
     }
-    if ((this.anchor || this.topGap || this.centeredBorders || this.keptTablePage || this.continuation || this.nestedLayout || this.relatedLayout || this.inlineOuterTop !== undefined || this.inlineOuterBottom !== undefined || this.nativeGrid) && Array.isArray(children)) {
+    if ((this.anchor || this.topGap || this.centeredBorders || this.keptTablePage || this.continuation || this.nestedLayout || this.relatedLayout || this.inlineOuterTop !== undefined || this.inlineOuterBottom !== undefined || this.nativeGrid || this.measuredGrid) && Array.isArray(children)) {
       let attributes = children.find((entry: any) => entry && '_attr' in entry)?.['_attr'];
       if (!attributes) { attributes = {}; children.unshift({ _attr: attributes }); }
       const layout = { ...(this.anchor ? { 'ws:anchor': JSON.stringify(this.anchor) } : {}),
@@ -50,6 +51,7 @@ export class PreservedTable extends Table {
         ...(this.relatedLayout ? { 'ws:relatedLayout': this.relatedLayout } : {}),
         ...(this.inlineOuterTop !== undefined ? { 'ws:inlineOuterTop': String(this.inlineOuterTop) } : {}),
         ...(this.inlineOuterBottom !== undefined ? { 'ws:inlineOuterBottom': String(this.inlineOuterBottom) } : {}),
+        ...(this.measuredGrid ? { 'ws:measuredGrid': this.measuredGrid } : {}),
         ...(this.nativeGrid ? { 'ws:nativeGrid': this.nativeGrid } : {}) };
       Object.assign(attributes, { 'xmlns:ws': paragraphTableNamespace,
         'xmlns:mc': 'http://schemas.openxmlformats.org/markup-compatibility/2006',
@@ -92,7 +94,8 @@ export class PreservedTableRow extends TableRow {
 /** docx 9.x has no noWrap option. Extend its public XML serializer rather than
  * silently passing an ignored option or changing the table's column widths. */
 export class PreservedTableCell extends TableCell {
-  constructor(options: ITableCellOptions, private readonly noWrap: boolean, private readonly centeredLabels?: string) { super(options); }
+  constructor(options: ITableCellOptions, private readonly noWrap: boolean, private readonly centeredLabels?: string,
+    private readonly diagonals?: Record<string, unknown>) { super(options); }
   prepForXml(context: Parameters<TableCell['prepForXml']>[0]) {
     const result = super.prepForXml(context);
     if (this.noWrap && result) {
@@ -106,6 +109,14 @@ export class PreservedTableCell extends TableCell {
       }
     }
     const children = result?.['w:tc'];
+    if (this.diagonals && Array.isArray(children)) {
+      const props = children.find((entry: any) => entry && 'w:tcPr' in entry)?.['w:tcPr'];
+      const borders = Array.isArray(props) && props.find((entry: any) => entry && 'w:tcBorders' in entry)?.['w:tcBorders'];
+      if (Array.isArray(borders)) for (const {edge} of cellDiagonals) {
+        const line = parseCellDiagonal(this.diagonals[edge]);
+        if (line) borders.push({ ['w:' + edge]: { _attr: { 'w:val': 'single', 'w:sz': String(line.size), 'w:color': line.color } } });
+      }
+    }
     if (this.centeredLabels && Array.isArray(children)) {
       let attrs = children.find((entry: any) => entry && '_attr' in entry)?._attr;
       if (!attrs) { attrs = {}; children.unshift({ _attr: attrs }); }

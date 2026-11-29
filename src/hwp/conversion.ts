@@ -1,3 +1,4 @@
+import { hwpCellDiagonals } from './cell-diagonals';
 import { hwpNativeGrid, hwpNativeGridAttribute } from '../hwp-native-grid';
 import { restoreHwpExportTextBoxes, restoreNativeBoxPaint, type NativeBoxPaint, type HwpExportTextBox } from './export-textboxes';
 import { sourceFloatingNestedTextBox, sourceInlineTextBox } from './source-inline-textbox';
@@ -27,7 +28,8 @@ import { stageHwpSections } from './export-sections';
 import { stageHwpFurniture } from './export-furniture';
 import { stageHwpPictures } from './export-pictures';
 import { hwpBookmark, hwpExplicitTabStops, hwpTabAttribute, stageHwpTextNavigation } from './text-navigation';
-import { hwpTableGrid } from './table-grid';
+import { measuredGridAttribute } from '../hwp-measured-grid';
+import { hwpTableGrid, measuredHwpColumns } from './table-grid';
 import { sourceCentersContinuedBorders, sourceCentersMultilineRowBorders, sourceCentersTableBorders } from './source-centered-table-borders';
 import { sourceAlignedHeaderEnds, sourceContinuedRowReserve, sourceEmptyMergeCuts, sourceFirstTableOverhang, sourceIntactTopRow, sourceTableContinuation } from './source-table-continuation';
 import { hwpIntactRowAttribute, type HwpIntactRow } from '../hwp-intact-row';
@@ -1098,11 +1100,18 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
         metrics.tables.length === 1 && metrics.tables[0].inline === true;
     } catch { return false; }
   };
+  const diagonalAttributes = hwpCellDiagonals(doc, pageBoxes);
   const runRepairs: string[] = [];
   const nativeGrid = tableProperties.treatAsChar && hwpNativeGrid(tableProperties.tableWidth, columns, cells);
+  const physicalColumns = !tableProperties.cellSpacing && measuredHwpColumns(cells, dims.colCount, tableProperties.tableWidth, pageBoxes);
+  const gridPage = physicalColumns ? JSON.parse(doc.getPageInfo(pageBoxes[0].pageIndex)) : undefined;
+  const bodyWidth = gridPage?.columns?.length === 1 ? Number(gridPage.columns[0].width) : 0;
+  const measured = physicalColumns && bodyWidth > 0 && pageBoxes.every(b => b.x >= 0 && b.x + b.w <= gridPage.width + .1)
+    ? Math.round(tableProperties.tableWidth / 5) + ' ' + Math.round(bodyWidth * 15) : undefined;
   let result = html.replace(/<\/?(?:table|tr|td|p)\b[^>]*>/g, (tag, offset: number) => {
     if (/^<table\b/.test(tag)) {
       if (++depth !== 1) return tag;
+      if (measured) tag = tag.replace(/>$/, ` ${measuredGridAttribute}="${measured}">`);
       const firstPlacement = firstTableFragment ?? firstTableOverhang;
       if (firstPlacement)
         tag = tag.replace(/>$/, ` data-hwp-table-continuation="${escape(JSON.stringify(firstPlacement))}">`);
@@ -1509,7 +1518,8 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
     if (centered) tag = tag.replace(/>$/, ` ${hwpCenteredCellLabelsAttribute}="${centered}">`);
     const picture = cellRasterFills.get(c.index);
     if (picture) tag = tag.replace(/>$/, ` ${hwpCellRasterFillAttribute}="${picture}">`);
-    const width = columns.slice(c.col, c.col + c.colSpan).map(n => Math.max(1, Math.round(n)));
+    const width = measured && physicalColumns ? physicalColumns.slice(c.col, c.col + c.colSpan)
+      : columns.slice(c.col, c.col + c.colSpan).map(n => Math.max(1, Math.round(n)));
     const borders = hwpCellBorders(c);
     let noWrap = false;
     if (doc.getCellParagraphCount(section, para, control, c.index) === 1) {
@@ -1521,7 +1531,7 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
     if (header) tag = tag.includes('style="')
       ? tag.replace('style="', 'style="background-color:transparent;color:#000;font-weight:normal;')
       : style(tag, 'background-color:transparent;color:#000;font-weight:normal;');
-    return style(tag.replace(/^<td/, header ? '<th' : '<td').replace(/>$/, ` colwidth="${width.join(',')}">`), `width:${px(c.width)}px;height:${px(c.height)}px;padding:${px(c.paddingTop)}px ${px(c.paddingRight)}px ${px(c.paddingBottom)}px ${px(c.paddingLeft)}px;vertical-align:${['top', 'middle', 'bottom'][c.verticalAlign] ?? 'top'};${noWrap ? 'white-space:nowrap;' : ''}${borders}`);
+    return style(tag.replace(/^<td/, header ? '<th' : '<td').replace(/>$/, `${diagonalAttributes(c)} colwidth="${width.join(',')}">`), `width:${px(c.width)}px;height:${px(c.height)}px;padding:${px(c.paddingTop)}px ${px(c.paddingRight)}px ${px(c.paddingBottom)}px ${px(c.paddingLeft)}px;vertical-align:${['top', 'middle', 'bottom'][c.verticalAlign] ?? 'top'};${noWrap ? 'white-space:nowrap;' : ''}${borders}`);
   });
   if (nativeGrid) result = result.replace(/^<table\b/, `<table ${hwpNativeGridAttribute}="${nativeGrid}"`);
   return runRepairs.length ? result.replace(/(<p\b[^>]*?) data-hwp-run-repair="(\d+)"([^>]*>)[\s\S]*?(<\/p>)/g,

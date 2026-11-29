@@ -1,3 +1,4 @@
+import { cellDiagonals, parseCellDiagonal } from './cell-diagonals';
 import { paragraphTextAlignment } from './paragraph-text-alignment';
 import { isWordNumberingTabPosition, normalizeWordNumberingTabs } from './document-tabs';
 import type JSZip from 'jszip';
@@ -559,6 +560,11 @@ export function decorateCell(cell: HTMLElement, source: Element, tableLayers: (E
   const vertical = val(child(props, 'vAlign'));
   cell.style.verticalAlign = vertical === 'center' ? 'middle' : vertical === 'bottom' ? 'bottom' : 'top';
   const borders = child(props, 'tcBorders');
+  for (const {edge, attribute} of cellDiagonals) {
+    const line = child(borders, edge);
+    const value = val(line, 'sz') + ' ' + (val(line, 'color') || 'auto');
+    if (val(line) === 'single' && parseCellDiagonal(value)) cell.setAttribute(attribute, value);
+  }
   const margins = child(props, 'tcMar');
   for (const side of ['top', 'right', 'bottom', 'left']) {
     const edge = side === 'top' ? rowIndex === 0 : side === 'bottom' ? rowIndex + (Number(cell.getAttribute('rowspan')) || 1) >= rows.length : side === 'left' ? offset === 0 : offset + span(source) >= grid.length;

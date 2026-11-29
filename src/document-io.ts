@@ -1,4 +1,5 @@
 import { activeHwpLatinFont, hwpLatinFontNamespace } from './hwp-latin-font';
+import { measuredGridFits, validMeasuredGrid } from './hwp-measured-grid';
 import { parseHwpNativeGrid } from './hwp-native-grid';
 import { parseHwpRelatedTableLayout } from './hwp-related-table-layout';
 import { parseHwpNestedTableLayout } from './hwp-nested-table-layout';
@@ -385,6 +386,7 @@ export function validateDocument(input: unknown): StudioDocument {
     if (attrs?.cellTablePosition != null && (type !== 'table' || !cellTablePosition(attrs.cellTablePosition))) fail('셀 안의 표 위치가 올바르지 않습니다.');
     if (attrs?.hwpKeptTablePage != null && (type !== 'table' || typeof attrs.hwpKeptTablePage !== 'number' || !hwpKeptTablePage(attrs.hwpKeptTablePage)))
       fail('한글 인라인 표의 쪽 연속 정보가 올바르지 않습니다.');
+    if (attrs?.hwpMeasuredGrid != null && (type !== 'table' || !validMeasuredGrid(attrs.hwpMeasuredGrid))) fail('표의 원본 너비가 올바르지 않습니다.');
     if (attrs?.hwpNativeGrid != null && (type !== 'table' || !parseHwpNativeGrid(attrs.hwpNativeGrid)))
       fail('한글 표의 원본 열 너비가 올바르지 않습니다.');
     if (attrs?.hwpInlineTableTop != null && (type !== 'table' || typeof attrs.hwpInlineTableTop !== 'number' ||
@@ -1247,6 +1249,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
   const geometries = new Map<string, ImageGeometryRecord>();
   const [portraitWidth, portraitHeight] = paperSize(page);
   let currentLeftMargin = pageMargins(page).left * 96 / 25.4;
+  let rightMarginTwips = mmToTwip(pageMargins(page).right);
   let currentPaperBottom = (page.orientation === 'landscape' ? portraitWidth : portraitHeight) * 96 / 25.4;
   let currentBodyBottom = currentPaperBottom - pageMargins(page).bottom * 96 / 25.4;
   let contentWidth = mmToTwip(
@@ -1589,7 +1592,8 @@ export async function exportDocx(document: StudioDocument, { interactive = false
         for (let i = 0; i < columnWidths.length; i++)
           if (!columnWidths[i]) columnWidths[i] = fallback;
         const total = columnWidths.reduce((a, b) => a + b, 0);
-        if (total > width)
+        const measured = context.bodyTableOffsets && node.attrs?.wordTableWidthAuto !== true && total <= width + rightMarginTwips && measuredGridFits(node.attrs?.hwpMeasuredGrid, total, width) ? node.attrs!.hwpMeasuredGrid : undefined;
+        if (total > width && !measured)
           for (let i = 0; i < columnWidths.length; i++)
             columnWidths[i] = Math.max(
               1,
@@ -1688,7 +1692,8 @@ export async function exportDocx(document: StudioDocument, { interactive = false
                 })),
               }, cell.attrs?.whiteSpace === 'nowrap',
               cell.type === 'tableCell' && cell.attrs?.verticalAlign === 'middle' && span === 1 && (Number(cell.attrs?.rowspan) || 1) === 1 &&
-                parseHwpCenteredCellLabels(cell.attrs?.hwpCenteredCellLabels) ? cell.attrs?.hwpCenteredCellLabels : undefined),
+                parseHwpCenteredCellLabels(cell.attrs?.hwpCenteredCellLabels) ? cell.attrs?.hwpCenteredCellLabels : undefined,
+              cell.attrs?.tl2br || cell.attrs?.tr2bl ? cell.attrs : undefined),
             );
           }
           occupied = nextOccupied;
@@ -1767,7 +1772,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
             ? node.attrs?.hwpRelatedTableLayout : undefined,
           !anchor && !nestedPosition ? hwpInlineTableTop(node.attrs?.hwpInlineTableTop) : undefined,
           !anchor && !nestedPosition && parseHwpNativeGrid(node.attrs?.hwpNativeGrid) ? node.attrs?.hwpNativeGrid : undefined,
-          !anchor && !nestedPosition ? hwpInlineTableBottom(node.attrs?.hwpInlineTableBottom) : undefined);
+          !anchor && !nestedPosition ? hwpInlineTableBottom(node.attrs?.hwpInlineTableBottom) : undefined, measured);
         // Missing imported CSS uses the editor's 18px table gap. Furniture
         // and note tables have a zero default, passed through nested blocks.
         tableSpacing.set(table, anchor ? 0 : Math.max(0, cssPoints(node.attrs?.tableSpacing) ?? (context.tableGap ?? 18) * .75) * 4 / 3);
@@ -1827,6 +1832,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
   const [portraitWidth, portraitHeight] = paperSize(page);
   const margins = pageMargins(page);
   currentLeftMargin = margins.left * 96 / 25.4;
+  rightMarginTwips = mmToTwip(margins.right);
   currentPaperBottom = (page.orientation === 'landscape' ? portraitWidth : portraitHeight) * 96 / 25.4;
   currentBodyBottom = currentPaperBottom - margins.bottom * 96 / 25.4;
   const fullWidth = mmToTwip((page.orientation === 'landscape' ? portraitHeight : portraitWidth) - margins.left - margins.right);

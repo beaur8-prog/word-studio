@@ -1,4 +1,5 @@
 import { hwpLatinFontAttribute } from './hwp-latin-font';
+import { measuredGridAttribute } from './hwp-measured-grid';
 import { hwpNativeGridAttribute } from './hwp-native-grid';
 import { hwpInlineTableBottomAttribute, hwpInlineTableTopAttribute } from './table-anchor-data';
 import { hwpRelatedTableLayoutAttribute } from './hwp-related-table-layout';
@@ -109,10 +110,10 @@ export function sanitizeImportedHtml(source: string): {
       "data-word-auto-space-de", "data-word-auto-space-dn",
       "data-word-paragraph-style", "data-word-paragraph-style-name", "data-word-outline-level", "data-word-contextual-spacing", "data-word-keep-next", "data-word-keep-lines",
       "data-word-paragraph-bottom-border", "data-paragraph-border-box", wordReflectionAttribute, wordParagraphReflectionAttribute,
-      "data-word-table-layout", "data-word-table-width-auto", "data-word-cell-width-auto", "data-word-text-alignment",
+      "data-word-table-layout", "data-word-table-width-auto", "data-word-cell-width-auto", "data-cell-tl2br", "data-cell-tr2bl", "data-word-text-alignment",
       "data-exact-line-height",
       "data-hwp-cell-line", hwpCenteredCellLabelsAttribute, hwpCellRasterFillAttribute, hwpSourceSpacesAttribute, hwpSourceWrapAttribute,
-      "data-hwp-body-line", "data-hwp-inline-table-spaces", "data-hwp-grid-row", "data-hwp-row-continued", "data-hwp-row-reserve", "data-hwp-row-intact", hwpIntactRowAttribute, "data-hwp-kept-table-page", "data-hwp-table-continuation", hwpInlineTableTopAttribute, hwpInlineTableBottomAttribute, hwpNativeGridAttribute, hwpLatinFontAttribute,
+      "data-hwp-body-line", "data-hwp-inline-table-spaces", "data-hwp-grid-row", "data-hwp-row-continued", "data-hwp-row-reserve", "data-hwp-row-intact", hwpIntactRowAttribute, "data-hwp-kept-table-page", "data-hwp-table-continuation", hwpInlineTableTopAttribute, hwpInlineTableBottomAttribute, measuredGridAttribute, hwpNativeGridAttribute, hwpLatinFontAttribute,
       "data-word-row-rule", "data-word-row-split",
       "data-row-split", "data-cell-split",
       "data-word-overlap", hwpBoxedDigitAttribute,

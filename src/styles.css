@@ -896,6 +896,13 @@ table[data-hwp-centered-borders-active="true"] > :is(thead, tbody) > tr > :is(td
   text-align: left;
   color: #365471;
 }
+.tiptap :is(td,th):is([data-cell-tl2br],[data-cell-tr2bl])::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: var(--cell-tl2br, linear-gradient(transparent, transparent)), var(--cell-tr2bl, linear-gradient(transparent, transparent));
+}
 .tiptap td > p,
 .tiptap th > p {
   margin: 0;
