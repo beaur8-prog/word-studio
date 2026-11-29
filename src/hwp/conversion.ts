@@ -63,7 +63,7 @@ import { restoreNativeTableFragment } from './export-native-table-fragment';
 import { stageHwpTables } from './export-tables';
 import { tableCaptionDefinitions, renderTableCaptions, restoreTableCaptions } from './table-captions';
 import { hwpInlineTableBottom, hwpInlineTableBottomAttribute, hwpInlineTableTop, hwpInlineTableTopAttribute, hwpTableTopGap } from '../table-anchor-data';
-import { hwpMarginCenteredTableAnchor } from './table-position';
+import { hwpMarginCenteredTableAnchor, hwpSideBySideTableAnchor } from './table-position';
 import { elementRanges, topLevelHwpPasteBlocks } from './markup-ranges';
 import { stageHwpCharacterStyles } from './export-character-width';
 import { planHwpGridRows } from './export-grid-rows';
@@ -806,6 +806,14 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
               measured.some((profile, index) => {
                 const peer = measured[1 - index];
                 if (!profile?.fillsRow || !peer) return false;
+                // In a growing row, one cell can fill the first sheet through the
+                // end of its line spacing and its peer can fill the second sheet
+                // through the last glyph. Both restart at an intact paragraph.
+                if (repeatedPair && usedHeight > storedHeight + tolerance &&
+                    peer.fillsFirstLineAdvance && !profile.fillsFirstLineAdvance && !peer.fillsRow &&
+                    !profile.terminalBlank && !peer.terminalBlank &&
+                    [profile, peer].every(story => story.cuts.length === 1 &&
+                      !story.cuts[0].continuedLine && story.cuts[0].paragraph === 1)) return true;
                 if (measuredRepeatedFragments && firstCell.length === 3)
                   return !profile.cuts[0].continuedLine && profile.cuts[1].continuedLine &&
                     peer.cuts.length === 1 && peer.cuts[0].continuedLine && peer.terminalBlank;
@@ -2040,6 +2048,7 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
       const tableBackgrounds = new Map<number, { html: string; original: string }>(), backgroundControls = new Set<number>();
       const paragraphControls = byParagraph.get(globalPara) ?? [];
       let relatedTableLayout: string | undefined;
+      let sideBySideAnchor: ReturnType<typeof hwpSideBySideTableAnchor>;
       if (para > 0 && !noteStory && !hasColumns && !startsNewFlow && !stories &&
         paragraphControls.length === 2 && paragraphControls.every(c => c.ctrlId === 'tbl') &&
         !doc.getTextRange(section, para, 0, 0xffffffff).trim()) {
@@ -2050,6 +2059,9 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
           relatedTableLayout = sourceRelatedTableLayout(doc, section, para, previous[0].controlIndex,
             [paragraphControls[0].controlIndex, paragraphControls[1].controlIndex], [left, right], splitCellLines);
         }
+        if (!relatedTableLayout && left && right && /^ *$/.test(doc.getTextRange(section, para, 0, 0xffffffff)))
+          sideBySideAnchor = hwpSideBySideTableAnchor(doc, section, para,
+            [paragraphControls[0].controlIndex, paragraphControls[1].controlIndex], [left, right]);
       }
       for (const table of paragraphControls.filter(c => c.ctrlId === 'tbl')) {
         try {
@@ -2398,6 +2410,8 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
             (cell, p) => hwpTabAttribute(equationMetadata().get(`${section}:${para}/t${ordinal}/c${cell}/p${p}`)?.tabStops), metadata?.hwpxCellFontSpace, metadata?.hwpxCellRasterFills);
           if (relatedTableLayout && c === paragraphControls[0])
             controlHtml = controlHtml.replace(/^<table\b/, `<table ${hwpRelatedTableLayoutAttribute}="${escape(relatedTableLayout)}"`);
+          if (sideBySideAnchor && c === paragraphControls[0])
+            controlHtml = controlHtml.replace(/^<table\b/, `<table data-table-anchor="${escape(JSON.stringify(sideBySideAnchor))}"`);
           const background = tableBackgrounds.get(c.controlIndex);
           if (background) {
             const target = /(<t[dh]\b[^>]*>\s*<p\b[^>]*>)/;

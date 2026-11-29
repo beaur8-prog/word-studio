@@ -29,26 +29,17 @@ jobs:
         with: {dotnet-version: '8.0.x'}
       - run: npm ci
       - run: npx playwright install --with-deps chromium
-      - name: Verify two-column source text, editable width and DOCX preservation
-        run: npx playwright test tests/hwp-column-run-widths.spec.ts --reporter=line --workers=1
-      - name: Validate all generated DOCX files
-        shell: pwsh
-        run: |
-          $files = @(Get-ChildItem test-results -Filter '*.docx' -Recurse)
-          if ($files.Count -ne 2) { throw 'Missing saved test files' }
-          $directory = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/table-docx"
-          for ($i=0; $i -lt $files.Count; $i++) { Copy-Item -LiteralPath $files[$i].FullName -Destination (Join-Path $directory "textbox-save-$i.docx") }
-          dotnet run --project scripts/word-openxml-validator -- $directory.FullName $files.Count *> "$env:RUNNER_TEMP/table-sdk.log"
-          $status = $LASTEXITCODE
-          Write-Host "SDK validated files $($files.Count), exit $status"
-          exit $status
+      - name: Check the stored object line and split-table geometry
+        run: node --test --test-name-pattern="one native object line|whole-paragraph peers" tests/hwp-editing.test.cjs
+      - name: Verify standard floating-table edits and two DOCX generations
+        run: npx playwright test tests/table-wrap.spec.ts --reporter=line --workers=1
   packaged-windows:
     runs-on: windows-latest
     timeout-minutes: 60
     env:
       WINDOWS_FORCE_DEVICE_SCALE: '1'
       WINDOWS_NATIVE_DOCX_AFTER_PRINT: '1'
-      WINDOWS_CHECK_COLUMN_RUNS: '1'
+      WINDOWS_CHECK_ADJACENT_GRIDS: '1'
     steps:
       - uses: actions/checkout@v4
         with: {persist-credentials: false}
@@ -60,7 +51,7 @@ jobs:
       - run: node node_modules/electron/install.js
       - name: Check the exact renderer source tree
         shell: pwsh
-        run: if ((git rev-parse HEAD:src) -ne '8fe1a15ca69da7e3932f1f858f33944541262514') {throw 'Unexpected renderer'}
+        run: if ((git rev-parse HEAD:src) -ne '318b0fcb41d83968c4a39a212989137d9c793484') {throw 'Unexpected renderer'}
       - run: npm run package:win:dir
       - name: Print the verified public originals, then save and reopen each DOCX twice
         shell: pwsh
@@ -68,17 +59,14 @@ jobs:
           $env:WORD_STUDIO_EXECUTABLE = (Resolve-Path 'release/windows/Word Studio/Word Studio.exe').Path
           $env:WINDOWS_NATIVE_DOCX_DIR = "$env:RUNNER_TEMP/actual-drawings"
           $folder = "$env:RUNNER_TEMP/original-form"
-          python scripts/windows-qa/fetch-public-inputs.py hwp-1 "$folder/english" --ids 07-english-exam
+          python scripts/windows-qa/fetch-public-inputs.py hwp-2 "$folder" --ids 02-work-rules
           if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
-          python scripts/windows-qa/fetch-public-inputs.py hwp-3 "$folder/korean" --ids 09-korean-exam
-          if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
-          $inventory = @(Get-Content "$folder/english/inventory.json" -Raw | ConvertFrom-Json) + @(Get-Content "$folder/korean/inventory.json" -Raw | ConvertFrom-Json)
-          if ($inventory.Count -ne 2 -or @($inventory | Where-Object { -not $_.verified }).Count -ne 0) {throw 'Missing byte-pinned input'}
-          $env:WINDOWS_PUBLIC_QA_INVENTORY = "$folder/selected.json"
-          ConvertTo-Json -InputObject $inventory | Set-Content -Encoding utf8 $env:WINDOWS_PUBLIC_QA_INVENTORY
+          $env:WINDOWS_PUBLIC_QA_INVENTORY = "$folder/inventory.json"
+          $inventory = @(Get-Content $env:WINDOWS_PUBLIC_QA_INVENTORY -Raw | ConvertFrom-Json)
+          if ($inventory.Count -ne 1 -or !$inventory[0].verified) {throw 'Missing byte-pinned input'}
           node scripts/windows-qa/native-export-pdf-stages.cjs
           if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
-          dotnet run --project scripts/word-openxml-validator -- $env:WINDOWS_NATIVE_DOCX_DIR 4 *> "$env:RUNNER_TEMP/native-sdk.log"
+          dotnet run --project scripts/word-openxml-validator -- $env:WINDOWS_NATIVE_DOCX_DIR 2 *> "$env:RUNNER_TEMP/native-sdk.log"
           $status = $LASTEXITCODE
-          Write-Host "Windows actual app Open XML validation, 4 files, exit $status"
+          Write-Host "Windows actual app Open XML validation, 2 files, exit $status"
           exit $status
