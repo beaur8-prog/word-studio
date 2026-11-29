@@ -1,5 +1,5 @@
+import { isHwpInlineBorderMode } from './hwp-table-border-mode';
 import { activeHwpLatinFont, hwpLatinFontAttribute } from './hwp-latin-font';
-import { measuredGridAttribute, validMeasuredGrid } from './hwp-measured-grid';
 import { hwpNativeGridAttribute, parseHwpNativeGrid } from './hwp-native-grid';
 import { hwpRelatedTableLayoutAttribute, parseHwpRelatedTableLayout } from './hwp-related-table-layout';
 import { hwpNestedTableLayoutAttribute, parseHwpNestedTableLayout } from './hwp-nested-table-layout';
@@ -184,13 +184,6 @@ export const ImportedFormat = Extension.create({
         hwpKeptTablePage: { default: null,
           parseHTML: (el: HTMLElement) => hwpKeptTablePage(el.dataset.hwpKeptTablePage) ?? null,
           renderHTML: (a: Record<string, unknown>) => hwpKeptTablePage(a.hwpKeptTablePage) ? { 'data-hwp-kept-table-page': a.hwpKeptTablePage } : {} },
-        hwpMeasuredGrid: { default: null,
-          parseHTML: (el: HTMLElement) => {
-            const value = el.getAttribute(measuredGridAttribute);
-            return validMeasuredGrid(value) ? value : null;
-          },
-          renderHTML: (a: Record<string, unknown>) => validMeasuredGrid(a.hwpMeasuredGrid)
-            ? { [measuredGridAttribute]: a.hwpMeasuredGrid } : {} },
         hwpNativeGrid: { default: null,
           parseHTML: (el: HTMLElement) => {
             const value = el.getAttribute(hwpNativeGridAttribute);
@@ -229,9 +222,9 @@ export const ImportedFormat = Extension.create({
           renderHTML: (a: Record<string, unknown>) => parseHwpTableContinuation(a.hwpTableContinuation)
             ? { 'data-hwp-table-continuation': a.hwpTableContinuation } : {} },
         hwpCenteredBorders: { default: null,
-          parseHTML: (el: HTMLElement) => el.dataset.hwpCenteredBorders === 'inline' || el.dataset.hwpCenteredBorders === 'continuation'
+          parseHTML: (el: HTMLElement) => isHwpInlineBorderMode(el.dataset.hwpCenteredBorders) || el.dataset.hwpCenteredBorders === 'continuation'
             ? el.dataset.hwpCenteredBorders : el.dataset.hwpCenteredBorders === 'true' || null,
-          renderHTML: (a: Record<string, unknown>) => a.hwpCenteredBorders === true || a.hwpCenteredBorders === 'inline' || a.hwpCenteredBorders === 'continuation'
+          renderHTML: (a: Record<string, unknown>) => a.hwpCenteredBorders === true || isHwpInlineBorderMode(a.hwpCenteredBorders) || a.hwpCenteredBorders === 'continuation'
             ? { 'data-hwp-centered-borders': String(a.hwpCenteredBorders) } : {} },
         hwpTableTopGap: { default: null,
           parseHTML: (el: HTMLElement) => hwpTableTopGap(el.dataset.hwpTableTopGap) ?? null,
@@ -266,7 +259,7 @@ export class StudioTableView extends TableView {
     const gap = repeated && !anchor && hwpTableTopGap(this.node.attrs.hwpTableTopGap);
     if (gap) this.table.dataset.hwpTableTopGap = String(gap); else delete this.table.dataset.hwpTableTopGap;
     const centered = this.node.attrs.hwpCenteredBorders;
-    const inlineGrid = centered === 'inline' && !anchor;
+    const inlineGrid = isHwpInlineBorderMode(centered) && !anchor;
     const repeatedGrid = repeated && (!anchor || anchor.reference === 'paragraph' && !anchor.wrap);
     if (inlineGrid || repeatedGrid && (centered === true || centered === 'inline' || centered === 'continuation'))
       this.table.dataset.hwpCenteredBorders = String(centered);

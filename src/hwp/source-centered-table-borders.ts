@@ -1,7 +1,7 @@
 import type { HwpDocument } from '@rhwp/core';
 import { sourceCellBoundsTolerance, type HwpPaintedLine } from './paragraph-layout';
 
-type Cell = { index: number; row: number; height: number; rowSpan: number; isHeader: boolean; textDirection: number;
+type Cell = { index: number; row: number; height: number; rowSpan: number; colSpan: number; isHeader: boolean; textDirection: number;
   diagonalSlash: number; diagonalBackSlash: number; paddingTop: number; paddingBottom: number;
   borderTop: { type: number }; borderBottom: { type: number } };
 type Box = { cellIdx: number; pageIndex: number; row: number; y: number; h: number };
@@ -122,24 +122,68 @@ export function sourceCentersContinuedBorders(doc: HwpDocument, section: number,
   return found;
 }
 
+/** In a plain ruled grid, the tallest cell can define the row even if
+ * its stored height is smaller. Its first and last painted lines must
+ * meet the authored insets, leaving no extra height for the stroke. */
+function sourceCentersPlainRows(doc: HwpDocument, section: number, paragraph: number, control: number,
+  cells: Cell[], byCell: Map<number, Box>, painted: ReadonlyMap<string, HwpPaintedLine[]>) {
+  if (!cells.length || !cells.every(c => !c.isHeader && c.rowSpan === 1 && c.colSpan === 1 &&
+      c.borderTop.type === 1 && c.borderBottom.type === 1 && c.paddingTop > 0 && c.paddingBottom > 0)) return false;
+  const rows = new Map<number, { y: number; height: number; tight: boolean }>();
+  for (const cell of cells) {
+    const box = byCell.get(cell.index);
+    if (!box || box.row !== cell.row || !(box.h > 0) || cell.height / 75 > box.h + sourceCellBoundsTolerance) return false;
+    const row = rows.get(cell.row) ?? { y: box.y, height: box.h, tight: false };
+    if (Math.abs(row.y - box.y) > sourceCellBoundsTolerance || Math.abs(row.height - box.h) > sourceCellBoundsTolerance) return false;
+    const count = doc.getCellParagraphCount(section, paragraph, control, cell.index);
+    if (!count) return false;
+    let start = Infinity, end = -Infinity;
+    for (let index = 0; index < count; index++) {
+      const path = JSON.stringify([{ controlIndex: control, cellIndex: cell.index, cellParaIndex: index }]);
+      const { stored, controlCount, lines } = JSON.parse(doc.getParagraphLineMetrics(section, paragraph, path));
+      if (!stored || controlCount || lines?.length !== 1) return false;
+      const ink = painted.get(`${section}:${paragraph}:${control}:${cell.index}:${index}`);
+      if (!ink?.length && !doc.getTextInCellByPath(section, paragraph, path, 0, 0xffffffff).trim()) continue;
+      if (ink?.length !== 1 || ink[0].page !== box.pageIndex || !(ink[0].h > 0) ||
+          Math.abs(lines[0].textHeight - ink[0].h) > sourceCellBoundsTolerance) return false;
+      start = Math.min(start, ink[0].y);
+      end = Math.max(end, ink[0].y + ink[0].h);
+    }
+    const top = start - box.y - cell.paddingTop / 75;
+    const bottom = box.y + box.h - end - cell.paddingBottom / 75;
+    if (top < -sourceCellBoundsTolerance || bottom < -sourceCellBoundsTolerance) return false;
+    row.tight ||= Math.abs(top) <= sourceCellBoundsTolerance && Math.abs(bottom) <= sourceCellBoundsTolerance;
+    rows.set(cell.row, row);
+  }
+  const ordered = [...rows.entries()].sort(([a], [b]) => a - b);
+  return ordered.length >= 2 && ordered.every(([index, row], i) => index === i && row.tight &&
+    (!i || Math.abs(ordered[i-1][1].y + ordered[i-1][1].height - row.y) <= sourceCellBoundsTolerance));
+}
+
 /** An intact inline grid can have merged cells. For each row, require a
  * terminal line whose em and native insets already fill its stored height. */
 function sourceCentersInlineBorders(doc: HwpDocument, section: number, paragraph: number, control: number,
   cells: Cell[], boxes: Box[], pages: number[], table: Record<string, unknown>,
-  painted: ReadonlyMap<string, HwpPaintedLine[]>) {
+  painted: ReadonlyMap<string, HwpPaintedLine[]>): false | 'inline' | 'contentRows' {
   if (pages.length !== 1 || boxes.length !== cells.length ||
       cells.some(cell => ![0, 1, 8].includes(cell.borderTop?.type) || ![0, 1, 8].includes(cell.borderBottom?.type))) return false;
   const page = JSON.parse(doc.getPageInfo(pages[0]));
   const top = Number(page.marginTop) + Number(page.marginHeader);
   const bottom = Number(page.footerArea?.y ?? (page.height - page.marginBottom - page.marginFooter));
   const byCell = new Map(boxes.map(box => [box.cellIdx, box]));
-  if (byCell.size !== cells.length) return false;
+  if (byCell.size !== cells.length || !boxes.every(box => box.y >= top - .1 && box.y + box.h <= bottom + .1)) return false;
+  if (sourceCentersStoredInlineRows(doc, section, paragraph, control, table, cells, byCell, painted)) return 'inline';
+  if (table.pageBreak === 2 && sourceCentersPlainRows(doc, section, paragraph, control, cells, byCell, painted)) return 'contentRows';
+  return false;
+}
+
+function sourceCentersStoredInlineRows(doc: HwpDocument, section: number, paragraph: number, control: number,
+  table: Record<string, unknown>, cells: Cell[], byCell: Map<number, Box>, painted: ReadonlyMap<string, HwpPaintedLine[]>) {
   const rows = new Set<number>();
   for (const cell of cells) {
     const box = byCell.get(cell.index);
     const height = cell.height / 75;
-    if (!box || box.row !== cell.row || !(height > 0) || Math.abs(height - box.h) > .1 ||
-        !(box.y >= top - .1 && box.y + box.h <= bottom + .1)) return false;
+    if (!box || box.row !== cell.row || !(height > 0) || Math.abs(height - box.h) > .1) return false;
     rows.add(cell.row);
   }
   if (rows.size < 2) return false;
@@ -205,13 +249,12 @@ function sourceCentersInlineBorders(doc: HwpDocument, section: number, paragraph
  * the source heights before using that convention in our collapsed grid. */
 export function sourceCentersTableBorders(doc: HwpDocument, section: number, paragraph: number, control: number,
   table: Record<string, unknown>, cells: Cell[], boxes: Box[], singleColumn: (page: number) => boolean,
-  painted: ReadonlyMap<string, HwpPaintedLine[]>): boolean | 'inline' {
+  painted: ReadonlyMap<string, HwpPaintedLine[]>): boolean | 'inline' | 'contentRows' {
   if (!table.repeatHeader || table.hasCaption || table.cellSpacing !== 0 ||
     table.vertRelTo !== 'Para' || table.vertAlign !== 'Top' || table.textWrap !== 'TopAndBottom') return false;
   const pages = [...new Set(boxes.map(box => box.pageIndex))];
   if (!pages.every(singleColumn) || cells.some(cell => cell.textDirection || cell.diagonalSlash || cell.diagonalBackSlash)) return false;
-  if (table.treatAsChar) return sourceCentersInlineBorders(doc, section, paragraph, control, cells, boxes, pages, table, painted)
-    ? 'inline' : false;
+  if (table.treatAsChar) return sourceCentersInlineBorders(doc, section, paragraph, control, cells, boxes, pages, table, painted);
   if (Number(table.pageBreak) !== 1 || pages.length < 2 || cells.some(cell => cell.rowSpan < 1 ||
     ![0, 1].includes(cell.borderTop?.type) || ![0, 1].includes(cell.borderBottom?.type))) return false;
   if (!cells.some(cell => cell.borderTop.type || cell.borderBottom.type)) return false;

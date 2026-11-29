@@ -121,6 +121,13 @@ async function saveTwoDocxAndReopen(app, page, item, directory, selectStage) {
     }
     await page.locator('.busy-indicator').waitFor({state: 'hidden', timeout: 180000});
     await page.evaluate(() => document.fonts.ready);
+    if (process.env.WINDOWS_CHECK_CONTENT_ROWS === '1') {
+      await page.getByRole('button', { name:'보기', exact:true }).click();
+      await page.getByRole('button', { name:'인쇄 미리보기', exact:true }).click();
+      await page.locator('.print-layout.preview .print-page').first().waitFor();
+      await require('./verify-content-row-heights.cjs')(page, item, generation);
+      await page.locator('.print-preview-controls').getByRole('button', { name:'편집으로 돌아가기', exact:true }).click();
+    }
     if (storedAdvances) {
       const roundtrip = await readStoredAdvances();
       const equal = JSON.stringify(roundtrip) === JSON.stringify(storedAdvances);
@@ -604,6 +611,10 @@ async function main() {
       console.log('WINDOWS_NATIVE_PDF_RESULT ' + JSON.stringify({ id: item.id, readerPages, editorPages,
         previewPages, pdfPages: pages, totalMilliseconds: Date.now() - started,
         timings: Object.fromEntries(Object.entries(markers).map(([key, value]) => [key, value - started])) }));
+      if (process.env.WINDOWS_CHECK_CONTENT_ROWS === '1') {
+        if (pages !== readerPages || pages !== previewPages) throw Error('PDF or preview pagination changed');
+        await require('./verify-content-row-heights.cjs')(page, item, 0);
+      }
       const longest = await page.evaluate(start => Math.max(0, ...window.qaLongTasks
         .filter(task => task.at >= start).map(task => Math.round(task.duration))), rendererStart);
       console.log('WINDOWS_NATIVE_HOLD_LONGEST ' + longest);

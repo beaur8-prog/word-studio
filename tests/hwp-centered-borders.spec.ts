@@ -207,3 +207,33 @@ test('a headerless HWP grid keeps its stroke centres through two DOCX saves', as
     expect(exported).toContain('<w:top w:type="dxa" w:w="90"/>');
   }
 });
+
+test('content-sized inline rows require a painted witness in every row', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { sourceCentersTableBorders } = await import('/src/hwp/source-centered-table-borders');
+    const doc = {
+      getPageInfo: () => JSON.stringify({ height: 200, marginTop: 0, marginHeader: 0, marginBottom: 0, marginFooter: 0 }),
+      getCellParagraphCount: (_section: number, _paragraph: number, _control: number, cell: number) => cell === 3 ? 2 : 1,
+      getParagraphLineMetrics: () => JSON.stringify({ stored: true, controlCount: 0, lines: [{ textHeight: 10 }] }),
+      getTextInCellByPath: () => 'Sample',
+    } as unknown as Parameters<typeof sourceCentersTableBorders>[0];
+    const table = { treatAsChar: true, repeatHeader: true, pageBreak: 2, cellSpacing: 0, hasCaption: false,
+      vertRelTo: 'Para', vertAlign: 'Top', textWrap: 'TopAndBottom' };
+    const cells = [0, 1, 2, 3].map(index => ({ index, row: Math.floor(index / 2), height: index < 2 ? 900 : 150,
+      rowSpan: 1, colSpan: 1, isHeader: false, textDirection: 0, diagonalSlash: 0, diagonalBackSlash: 0,
+      paddingTop: 75, paddingBottom: 75, borderTop: { type: 1 }, borderBottom: { type: 1 } }));
+    const boxes = cells.map(c => ({ cellIdx: c.index, row: c.row, pageIndex: 0, y: c.row ? 32 : 20, h: c.row ? 22 : 12 }));
+    const painted = new Map<string, { page: number; h: number; y: number }[]>(['0:0:0:0:0', '0:0:0:1:0', '0:0:0:2:0', '0:0:0:3:0', '0:0:0:3:1']
+      .map((key, i) => [key, [{ page: 0, h: 10, y: [21, 21, 38, 33, 43][i] }]]));
+    const classify = () => sourceCentersTableBorders(doc, 0, 0, 0, table, cells, boxes, () => true, painted);
+    const content = classify();
+    painted.set('0:0:0:3:1', [{ page: 0, h: 10, y: 42 }]);
+    const noWitness = classify();
+    // Previously classified uniform rows keep their original interpretation.
+    for (const cell of cells) cell.height = boxes[cell.index].h * 75;
+    cells[2].paddingTop = cells[2].paddingBottom = 450;
+    return [content, noWitness, classify()];
+  });
+  expect(result).toEqual(['contentRows', false, 'inline']);
+});

@@ -15,39 +15,3 @@ export function hwpTableGrid(cells: Record<string, number>[], axis: 'col' | 'row
   }
   return Array.from({ length }, (_, i) => Math.max(1, Math.round((edges[i + 1]! - edges[i]!) / 75 * 100) / 100));
 }
-
-type SourceCellWidth = { index: number; col: number; colSpan: number; width: number; isHeader?: boolean };
-type PaintedCellBox = { cellIdx: number; pageIndex: number; x: number; w: number };
-
-/** Use authored units where every cell agrees with one physical grid.
- * Round the absolute edges to twips once, including borders of merged cells. */
-export function measuredHwpColumns(cells: SourceCellWidth[], count: number, width: number, boxes: PaintedCellBox[]) {
-  if (!boxes.length || !(count > 0) || !Number.isInteger(width) || width <= 0 || width > 158400) return;
-  const raw = new Array<number>(count).fill(0);
-  const byIndex = new Map<number, SourceCellWidth>();
-  for (const cell of cells) {
-    if (!Number.isSafeInteger(cell.width) || cell.width < 75 || cell.col < 0 || cell.col + cell.colSpan > count) return;
-    if (cell.colSpan === 1) raw[cell.col] = cell.width;
-    byIndex.set(cell.index, cell);
-  }
-  if (raw.some(n => n < 75) || raw.every(n => n % 75 === 0)) return;
-  const edges = [0];
-  for (const n of raw) edges.push(edges[edges.length - 1] + n);
-  if (edges[count] !== width || cells.some(c => edges[c.col+c.colSpan] - edges[c.col] !== c.width)) return;
-  const cellPages = new Map<number, number>(), origins = new Map<number, number>();
-  for (const box of boxes) {
-    const cell = byIndex.get(box.cellIdx);
-    if (!cell || !Number.isFinite(box.x) || !Number.isFinite(box.w) || Math.abs(box.w - cell.width / 75) > .11) return;
-    const origin = box.x - edges[cell.col] / 75;
-    if (Math.abs(origin - (origins.get(box.pageIndex) ?? origin)) > .11) return;
-    origins.set(box.pageIndex, origin);
-    // Repeated header copies describe one complete cell. A body cell split
-    // across sheets additionally depends on the live line-fitting policy.
-    const firstPage = cellPages.get(cell.index);
-    if (firstPage !== undefined && firstPage !== box.pageIndex && !cell.isHeader) return;
-    cellPages.set(cell.index, box.pageIndex);
-  }
-  if (cellPages.size !== cells.length) return;
-  const twips = edges.map(n => Math.round(n / 5));
-  return raw.map((_,i) => (twips[i+1] - twips[i]) / 15);
-}

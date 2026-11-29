@@ -1,3 +1,4 @@
+import type { HwpCenteredBorderMode } from '../hwp-table-border-mode';
 import { hwpCellDiagonals } from './cell-diagonals';
 import { hwpNativeGrid, hwpNativeGridAttribute } from '../hwp-native-grid';
 import { restoreHwpExportTextBoxes, restoreNativeBoxPaint, type NativeBoxPaint, type HwpExportTextBox } from './export-textboxes';
@@ -28,8 +29,7 @@ import { stageHwpSections } from './export-sections';
 import { stageHwpFurniture } from './export-furniture';
 import { stageHwpPictures } from './export-pictures';
 import { hwpBookmark, hwpExplicitTabStops, hwpTabAttribute, stageHwpTextNavigation } from './text-navigation';
-import { measuredGridAttribute } from '../hwp-measured-grid';
-import { hwpTableGrid, measuredHwpColumns } from './table-grid';
+import { hwpTableGrid } from './table-grid';
 import { sourceCentersContinuedBorders, sourceCentersMultilineRowBorders, sourceCentersTableBorders } from './source-centered-table-borders';
 import { sourceAlignedHeaderEnds, sourceContinuedRowReserve, sourceEmptyMergeCuts, sourceFirstTableOverhang, sourceIntactTopRow, sourceTableContinuation } from './source-table-continuation';
 import { hwpIntactRowAttribute, type HwpIntactRow } from '../hwp-intact-row';
@@ -423,7 +423,7 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
     !owner.diagonalSlash && !owner.diagonalBackSlash && owner.borderTop?.type === 1 && owner.borderBottom?.type === 1 &&
     rows[0] > 0 && rows[0] <= 2000 && /<table\b[^>]*>[\s\S]*<table\b/i.test(html)
     ? sourceInlineStrokeHeight(doc, section, para, control) : undefined;
-  let centerBorders: boolean | 'inline' | 'continuation' = sourceCentersTableBorders(doc, section, para, control, tableProperties, cells, pageBoxes,
+  let centerBorders: HwpCenteredBorderMode = sourceCentersTableBorders(doc, section, para, control, tableProperties, cells, pageBoxes,
     page => sourceBody(page).columns === 1, splitCellLines);
   const intactContinuationGrid = !centerBorders && sourceCentersMultilineRowBorders(doc, section, para, control,
     tableProperties, cells, pageBoxes, page => sourceBody(page).columns === 1, splitCellLines);
@@ -1135,34 +1135,9 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
   const diagonalAttributes = hwpCellDiagonals(doc, pageBoxes);
   const runRepairs: string[] = [];
   const nativeGrid = tableProperties.treatAsChar && hwpNativeGrid(tableProperties.tableWidth, columns, cells);
-  const physicalColumns = !tableProperties.cellSpacing && measuredHwpColumns(cells, dims.colCount, tableProperties.tableWidth, pageBoxes);
-  // A fractional column correction can move a word across an existing
-  // soft wrap even when the new cell edge exactly matches the source.
-  // Apply the measured grid to simple, single-line cell stories first.
-  const simpleStories = physicalColumns && cells.every(cell => {
-    try {
-      const count = doc.getCellParagraphCount(section, para, control, cell.index);
-      for (let index = 0; index < count; index++) {
-        const path = JSON.stringify([{ controlIndex: control, cellIndex: cell.index, cellParaIndex: index }]);
-        const metrics = JSON.parse(doc.getParagraphLineMetrics(section, para, path));
-        if (metrics.controlCount !== 0 || metrics.lines?.length !== 1) return false;
-        const lines = splitCellLines.get([section, para, control, cell.index, index].join(':'));
-        if (lines?.length === 1) continue;
-        if (lines?.length || doc.getTextInCellByPath(section, para, path, 0, 0xffffffff).trim()) return false;
-      }
-      return count > 0;
-    } catch {
-      return false;
-    }
-  });
-  const gridPage = simpleStories ? JSON.parse(doc.getPageInfo(pageBoxes[0].pageIndex)) : undefined;
-  const bodyWidth = gridPage?.columns?.length === 1 ? Number(gridPage.columns[0].width) : 0;
-  const measured = physicalColumns && bodyWidth > 0 && pageBoxes.every(b => b.x >= 0 && b.x + b.w <= gridPage.width + .1)
-    ? Math.round(tableProperties.tableWidth / 5) + ' ' + Math.round(bodyWidth * 15) : undefined;
   let result = html.replace(/<\/?(?:table|tr|td|p)\b[^>]*>/g, (tag, offset: number) => {
     if (/^<table\b/.test(tag)) {
       if (++depth !== 1) return tag;
-      if (measured) tag = tag.replace(/>$/, ` ${measuredGridAttribute}="${measured}">`);
       const firstPlacement = firstTableFragment ?? firstTableOverhang;
       if (firstPlacement)
         tag = tag.replace(/>$/, ` data-hwp-table-continuation="${escape(JSON.stringify(firstPlacement))}">`);
@@ -1569,8 +1544,7 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
     if (centered) tag = tag.replace(/>$/, ` ${hwpCenteredCellLabelsAttribute}="${centered}">`);
     const picture = cellRasterFills.get(c.index);
     if (picture) tag = tag.replace(/>$/, ` ${hwpCellRasterFillAttribute}="${picture}">`);
-    const width = measured && physicalColumns ? physicalColumns.slice(c.col, c.col + c.colSpan)
-      : columns.slice(c.col, c.col + c.colSpan).map(n => Math.max(1, Math.round(n)));
+    const width = columns.slice(c.col, c.col + c.colSpan).map(n => Math.max(1, Math.round(n)));
     const borders = hwpCellBorders(c);
     let noWrap = false;
     if (doc.getCellParagraphCount(section, para, control, c.index) === 1) {

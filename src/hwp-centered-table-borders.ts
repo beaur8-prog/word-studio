@@ -1,9 +1,10 @@
+import { isHwpInlineBorderMode } from './hwp-table-border-mode';
 import { paragraphLineOffsets } from './paragraph-fragments';
 import { tableAnchor } from './table-anchor-data';
 
 const topPadding = '--hwp-centered-padding-top';
 const bottomPadding = '--hwp-centered-padding-bottom';
-const centeredTables = 'table:is([data-hwp-centered-borders="true"],[data-hwp-centered-borders="inline"],[data-hwp-centered-borders="continuation"])';
+const centeredTables = 'table:is([data-hwp-centered-borders="true"],[data-hwp-centered-borders="inline"],[data-hwp-centered-borders="contentRows"],[data-hwp-centered-borders="continuation"])';
 let nextTableScope = 0;
 
 type CellInset = { cell: HTMLTableCellElement; row: number; column: number; top: string; bottom: string };
@@ -88,7 +89,8 @@ export function layoutEditorHwpCenteredBorders(root: HTMLElement, style: HTMLSty
 
 function planInsets(table: HTMLTableElement, paintInlineGrid = true): CellInset[] | null {
   const anchor = tableAnchor(table.dataset.tableAnchor);
-  const inline = table.dataset.hwpCenteredBorders === 'inline';
+  const mode = table.dataset.hwpCenteredBorders;
+  const inline = isHwpInlineBorderMode(mode);
   const continuation = table.dataset.hwpCenteredBorders === 'continuation';
   if (inline && anchor || table.parentElement?.closest('td,th,[data-column-count]:not([data-column-count="1"])') ||
     anchor && (anchor.reference !== 'paragraph' || anchor.wrap || anchor.overlay) || table.dataset.wordTableWidthAuto === 'true' || getComputedStyle(table).borderCollapse !== 'collapse' ||
@@ -98,14 +100,16 @@ function planInsets(table: HTMLTableElement, paintInlineGrid = true): CellInset[
   if (rows.length < 2 || !rows[0].cells.length) return null;
   const edges = rowEdges(rows, inline, continuation);
   if (!edges) return null;
-  if ([...rows[0].cells].some(cell => cell.tagName !== 'TH')) {
+  if (mode === 'contentRows' || [...rows[0].cells].some(cell => cell.tagName !== 'TH')) {
     const cells = edges.flat();
     const separators = cells.filter(cell => cell.element.rowSpan > 1);
-    if (!paintInlineGrid || !inline || rows.length < 3 || !separators.length ||
-        cells.some(cell => cell.element.tagName !== 'TD') ||
-        separators.some(cell => !edges[0].includes(cell) || cell.endRow !== rows.length || cell.top || cell.bottom ||
-          cell.element.children.length !== 1 || cell.element.textContent?.trim()) ||
-        cells.some(cell => cell.element.rowSpan === 1 && !(cell.top > 0 && cell.bottom > 0))) return null;
+    if (!paintInlineGrid || !inline || cells.some(cell => cell.element.tagName !== 'TD')) return null;
+    if (separators.length) {
+      if (mode === 'contentRows' || rows.length < 3 || separators.some(cell => !edges[0].includes(cell) || cell.endRow !== rows.length ||
+          cell.top || cell.bottom || cell.element.children.length !== 1 || cell.element.textContent?.trim())) return null;
+    } else if (mode !== 'contentRows' || cells.some(cell => cell.element.colSpan !== 1 ||
+        !(cell.paddingTop > 0 && cell.paddingBottom > 0))) return null;
+    if (cells.some(cell => cell.element.rowSpan === 1 && !(cell.top > 0 && cell.bottom > 0))) return null;
   }
   const ending: CellEdges[][] = Array.from({ length: rows.length + 1 }, () => []);
   for (const cells of edges) for (const cell of cells) ending[cell.endRow].push(cell);

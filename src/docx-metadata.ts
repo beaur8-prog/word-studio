@@ -1,3 +1,4 @@
+import { isHwpInlineBorderMode } from './hwp-table-border-mode';
 import { activeHwpLatinFont, hwpLatinFontAttribute, hwpLatinFontNamespace } from './hwp-latin-font';
 import { hwpNativeGridAttribute, parseHwpNativeGrid } from './hwp-native-grid';
 import { hwpRelatedTableLayoutAttribute, parseHwpRelatedTableLayout } from './hwp-related-table-layout';
@@ -9,7 +10,6 @@ import { paragraphBorderBoxAttribute } from './paragraph-border-box';
 import { flattenDocxCheckboxes, restoreDocxCheckboxInputs } from './docx-checkboxes';
 import { encodeDocxXmlParts } from './docx-package-text';
 import { cellTablePosition } from './cell-table-position';
-import { measuredGridAttribute, measuredGridFits } from './hwp-measured-grid';
 import { tablePixelGrid } from './table-grid-widths';
 import { rowSplitPolicy } from './row-split-policy';
 import { hwpGridRowHeightNamespace } from './docx-table-cell';
@@ -393,7 +393,7 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
             const topGap = hwpTableTopGap(sourceTable.getAttributeNS(paragraphTableNamespace, 'topGap'));
             const repeat = child(child(child(sourceTable, 'tr'), 'trPr'), 'tblHeader');
             const borders = sourceTable.getAttributeNS(paragraphTableNamespace, 'centeredBorders');
-            if (!floating && !stored && borders === 'inline') table.dataset.hwpCenteredBorders = 'inline';
+            if (!floating && !stored && isHwpInlineBorderMode(borders)) table.dataset.hwpCenteredBorders = borders;
             if (!floating && repeat && !['0', 'false', 'off'].includes(val(repeat))) {
               const continuation = sourceTable.getAttributeNS(paragraphTableNamespace, 'continuation');
               if (parseHwpTableContinuation(continuation)) table.dataset.hwpTableContinuation = continuation!;
@@ -653,11 +653,7 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
         // border reserve. Quantization must not turn that tolerance into a
         // one-pixel shrink on every DOCX reopen.
         const fittingGrid = Math.abs(Math.min(requested, limit) - total) < 1;
-        const measured = source.getAttributeNS(paragraphTableNamespace, 'measuredGrid');
-        const preserveWidths = !parent && count === 1 && !!margins && total <= available + 1 + margins.right * 96 / 25.4 && val(preferred, 'type') === 'dxa' &&
-          Number(val(preferred, 'w')) === Math.round(total * 15) && measuredGridFits(measured, total * 15, (available + 1) * 15);
-        if (preserveWidths) table.setAttribute(measuredGridAttribute, measured!);
-        const widths = preserveWidths ? grid : tablePixelGrid(grid, requested, fittingGrid ? Math.max(limit, Math.round(total)) : limit);
+        const widths = tablePixelGrid(grid, requested, fittingGrid ? Math.max(limit, Math.round(total)) : limit);
         if (!widths.length) continue;
         for (const cell of table.querySelectorAll<HTMLTableCellElement>('td[colwidth],th[colwidth]')) {
           if (cell.closest('table') !== table) continue;
