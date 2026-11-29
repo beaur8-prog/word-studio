@@ -1,4 +1,3 @@
-import { dispatchLayoutDecorations } from './editor-layout-decorations';
 import { alignHwpMeasuredGrid } from './hwp-measured-grid';
 import { layoutWordAutoFitTables } from './word-table-autofit';
 import { canMeasureMergedFragments } from './editor-merged-fragments';
@@ -544,7 +543,7 @@ export const Pagination = Extension.create({
             const next = signatures.join('|');
             if (signature !== next || lastDocument !== view.state.doc) {
               signature = next; lastDocument = view.state.doc;
-              dispatchLayoutDecorations(view, key, DecorationSet.create(view.state.doc, dec));
+              view.dispatch(view.state.tr.setMeta(key, DecorationSet.create(view.state.doc, dec)).setMeta('addToHistory', false));
             }
             } finally { view.dom.classList.remove('pagination-measuring-cells'); }
           });

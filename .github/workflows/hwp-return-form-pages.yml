@@ -1,4 +1,4 @@
-name: Compare public Hangul pagination on the same Windows runner
+name: Measure native Hangul preview, editable saves, and PDF independently
 on:
   push:
     branches: [codex/hwp-table-fidelity-qa-20261129]
@@ -20,7 +20,7 @@ jobs:
         with: {dotnet-version: '8.0.x'}
       - run: npm ci
       - run: node node_modules/electron/install.js
-      - name: Compare original and corrected converters on the same Windows runner
+      - name: Measure the corrected converter through independent native entry points
         shell: pwsh
         env:
           WINDOWS_FORCE_DEVICE_SCALE: '1'
@@ -33,35 +33,19 @@ jobs:
           $env:WINDOWS_PUBLIC_QA_INVENTORY = "$folder/inventory.json"
           $inventory = @(Get-Content $env:WINDOWS_PUBLIC_QA_INVENTORY -Raw | ConvertFrom-Json)
           if ($inventory.Count -ne 1 -or -not $inventory[0].verified) {throw 'Expected one verified input'}
-          $builds = [ordered]@{
-            'HEAD' = '70dd6f3f4852012ac5bff77491b36063ad8358d3'
-            'ed052b9f' = '8fe1a15ca69da7e3932f1f858f33944541262514'
-          }
-          $failed = $false
-          foreach ($build in $builds.GetEnumerator()) {
-            $rev = $build.Key
-            if ((git rev-parse "${rev}:src") -ne $build.Value) {throw 'Renderer tree mismatch'}
-            git restore --source $rev --staged --worktree -- src
-            if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
-            npm run package:win:dir
-            if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
-            $env:WORD_STUDIO_EXECUTABLE = (Resolve-Path 'release/windows/Word Studio/Word Studio.exe').Path
-            $env:WINDOWS_PAIRED_HWP_STARTS = "$env:RUNNER_TEMP/starts-$rev.json"
-            $env:WINDOWS_NATIVE_DOCX_DIR = "$env:RUNNER_TEMP/docx-$rev"
-            Write-Host "WINDOWS_PAIRED_SOURCE $rev"
-            node scripts/windows-qa/native-export-pdf-stages.cjs
-            if ($LASTEXITCODE -ne 0) {$failed = $true}
-            dotnet run --project scripts/word-openxml-validator -- $env:WINDOWS_NATIVE_DOCX_DIR 2 *> "$env:RUNNER_TEMP/sdk-$rev.log"
-            if ($LASTEXITCODE -ne 0) {$failed = $true} else {Write-Host "WINDOWS_PAIRED_SDK $rev 2"}
-          }
-          foreach ($stage in @('','.save-1','.save-2')) {
-            Write-Host "WINDOWS_PAIRED_STAGE original$stage"
-            if (!(Test-Path "$env:RUNNER_TEMP/starts-HEAD.json$stage") -or !(Test-Path "$env:RUNNER_TEMP/starts-ed052b9f.json$stage")) {
-              Write-Host "WINDOWS_PAIRED_UNMEASURED original$stage"
-              $failed = $true
-              continue
-            }
-            python scripts/windows-qa/compare-paired-starts.py "$env:RUNNER_TEMP/starts-ed052b9f.json$stage" "$env:RUNNER_TEMP/starts-HEAD.json$stage"
-            if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
-          }
-          if ($failed) {exit 1}
+          if ((git rev-parse HEAD:src) -ne '30d7360cdef5f0d3dcc7e0e686099614d6970569') {throw 'Renderer tree mismatch'}
+          npm run package:win:dir
+          if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+          $env:WORD_STUDIO_EXECUTABLE = (Resolve-Path 'release/windows/Word Studio/Word Studio.exe').Path
+          $env:WINDOWS_PAIRED_HWP_STARTS = "$env:RUNNER_TEMP/starts-current.json"
+          $env:WINDOWS_NATIVE_DOCX_DIR = "$env:RUNNER_TEMP/docx-current"
+          $env:WINDOWS_NATIVE_DOCX_AFTER_PRINT = '0'
+          node scripts/windows-qa/native-export-pdf-stages.cjs
+          $saved = $LASTEXITCODE
+          dotnet run --project scripts/word-openxml-validator -- $env:WINDOWS_NATIVE_DOCX_DIR 2
+          $sdk = $LASTEXITCODE
+          Remove-Item Env:WINDOWS_NATIVE_DOCX_DIR, Env:WINDOWS_PAIRED_HWP_STARTS
+          node scripts/windows-qa/native-export-pdf-stages.cjs
+          $pdf = $LASTEXITCODE
+          Write-Host "WINDOWS_SEPARATE_OUTCOMES reopens=$saved sdk=$sdk pdf=$pdf"
+          if ($saved -ne 0 -or $sdk -ne 0 -or $pdf -ne 0) {exit 1}

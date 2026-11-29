@@ -550,6 +550,14 @@ async function main() {
         console.log('WINDOWS_NATIVE_EDITOR_SETTLED ' + JSON.stringify({scale:requestedScale, states:traced}));
       }
       if (process.env.WINDOWS_NATIVE_DOCX_DIR && process.env.WINDOWS_NATIVE_DOCX_AFTER_PRINT !== '1') {
+        if (process.env.WINDOWS_PAIRED_HWP_STARTS) {
+          stage = 'original-preview-menu';
+          await page.getByRole('button', { name:'인쇄 미리보기', exact:true }).click();
+          stage = 'original-preview-ready';
+          await page.locator('.print-layout.preview .print-page').first().waitFor({timeout: 240000});
+          await require('./measure-hwp-paragraph-starts.cjs')(page,item,process.env.WINDOWS_PAIRED_HWP_STARTS);
+          await page.locator('.print-preview-controls').getByRole('button', { name:'편집으로 돌아가기', exact:true }).click();
+        }
         await saveTwoDocxAndReopen(app, page, item, process.env.WINDOWS_NATIVE_DOCX_DIR, name => { stage = name; });
         if (!Core) { measured++; continue; }
       }

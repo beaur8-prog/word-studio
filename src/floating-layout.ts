@@ -1,4 +1,3 @@
-import { dispatchLayoutDecorations } from './editor-layout-decorations';
 import { paperInset } from './paper-inset';
 import { cellRelativePicture, reserveCellPicture, reservePictureMinimum, restoreCellPictureReservations, cellPictureReservation } from './floating-cell-relative';
 import { documentScale } from './document-scale';
@@ -1388,7 +1387,11 @@ export const FloatingLayout = Extension.create({
                 signature = next;
                 lastDocument = view.state.doc;
                 const hadFocus=view.hasFocus();
-                dispatchLayoutDecorations(view, key, DecorationSet.create(view.state.doc, decorations));
+                view.dispatch(
+                  view.state.tr
+                    .setMeta(key, DecorationSet.create(view.state.doc, decorations))
+                    .setMeta("addToHistory", false),
+                );
                 // Rebuilding inline flow widgets can leave Chromium's native
                 // range in a removed/split text node while the model caret is
                 // already at the document end. Reapply the current selection

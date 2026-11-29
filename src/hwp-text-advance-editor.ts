@@ -1,4 +1,3 @@
-import { dispatchLayoutDecorations } from './editor-layout-decorations';
 import { hwpBodyLineMetricsKey } from './hwp-body-line-metrics';
 import { measureHwpColumnRuns } from './hwp-column-run-layout';
 import { Extension } from '@tiptap/core';
@@ -290,7 +289,7 @@ export const HwpSourceAdvanceEditor = Extension.create({
               return item.from === previous.from && item.to === previous.to && item.spec.style === previous.spec.style;
             });
             if (!same)
-              dispatchLayoutDecorations(view, key, DecorationSet.create(current, decorations));
+              view.dispatch(view.state.tr.setMeta(key, DecorationSet.create(current, decorations)).setMeta('addToHistory', false));
           } finally {
             pending = false;
             const retry = requested || current !== view.state.doc || measurements !== cache;

@@ -1,4 +1,3 @@
-import { dispatchLayoutDecorations } from './editor-layout-decorations';
 import { Extension } from '@tiptap/core';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
@@ -238,7 +237,7 @@ export const WordCellSpacing = Extension.create({
           if (next === signature && (next === '' || doc === view.state.doc)) return;
           signature = next;
           doc = view.state.doc;
-          dispatchLayoutDecorations(view, key, DecorationSet.create(doc, decos));
+          view.dispatch(view.state.tr.setMeta(key, DecorationSet.create(doc, decos)).setMeta('addToHistory', false));
         });
       };
       const resize = new ResizeObserver(schedule);

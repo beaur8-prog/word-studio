@@ -1103,6 +1103,22 @@ export function sourcePaintedCellBefore(doc: HwpDocument, address: [number, numb
   return { before, cuts, terminalBlank, ...(fillsFirstLineAdvance ? { fillsFirstLineAdvance: true } : {}), fillsRow: cuts.length === boxes.length - 1 && Math.abs(previous.remaining) <= tolerance };
 }
 
+/** The first whole paragraph following a continued paragraph can carry a
+ * smaller authored gap. Both source stories independently confirm the
+ * surrounding spacing and the continuing story fills the final fragment. */
+export function sourceReducedContinuationGap(profiles: readonly ReturnType<typeof sourcePaintedCellBefore>[]) {
+  if (profiles.length !== 2) return false;
+  return profiles.some((main, index) => {
+    const peer = profiles[1 - index], cut = main?.cuts[0];
+    if (!main?.fillsRow || main.terminalBlank || main.cuts.length !== 1 || !cut?.continuedLine ||
+        cut.paragraph < 1 || cut.paragraph + 2 >= main.before.length ||
+        !peer || peer.fillsRow || peer.terminalBlank || peer.cuts.length || peer.before.length < 2) return false;
+    const gap = main.before[0];
+    return peer.before.every(value => value === gap) && main.before.every((value, paragraph) =>
+      paragraph === cut.paragraph + 1 ? value > 0 && value < gap : value === gap);
+  });
+}
+
 /** Whole paragraphs can continue at a boundary filled by both cells or
  * by alternating cells on successive fragments. */
 export function sourceWholeParagraphPeerRow(
@@ -1114,6 +1130,13 @@ export function sourceWholeParagraphPeerRow(
       [...left.cuts, ...right.cuts].some(cut => cut.continuedLine)) return false;
   const main = left.fillsRow ? 0 : 1, peer = 1 - main;
   const primary = left.fillsRow ? left : right, shorter = left.fillsRow ? right : left;
+  // A single story can reach both lower cell edges. Its peer stays on the
+  // first sheet while several whole paragraphs move to the continuation.
+  if (filled.length === 2 && !shorter.cuts.length && primary.cuts.length === 1) {
+    const cut = primary.cuts[0].paragraph;
+    return shorter.before.length >= 2 && cut >= 2 && primary.before.length - cut >= 2 &&
+      filled.every(fragment => fragment[main] && !fragment[peer]);
+  }
   if (shorter.cuts.length !== 1 || shorter.cuts[0].paragraph !== 1) return false;
   if (filled.length === 2) {
     return primary.cuts.length === 1 && primary.cuts[0].paragraph === 1 && primary.before.length >= 4 &&
