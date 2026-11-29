@@ -33,7 +33,7 @@ import { hwpBookmark, hwpExplicitTabStops, hwpTabAttribute, stageHwpTextNavigati
 import { measuredGridAttribute } from '../hwp-measured-grid';
 import { hwpTableGrid, measuredHwpColumns, widthsPreserveSoftWrap } from './table-grid';
 import { sourceCentersContinuedBorders, sourceCentersMultilineRowBorders, sourceCentersTableBorders } from './source-centered-table-borders';
-import { sourceAlignedHeaderEnds, sourceContinuedRowReserve, sourceEmptyMergeCuts, sourceFirstTableOverhang, sourceIntactTopRow, sourceTableContinuation, sourceUnsplitHeaderStarts } from './source-table-continuation';
+import { sourceAlignedHeaderEnds, sourceCellAfterGaps, sourceContinuedRowReserve, sourceEmptyMergeCuts, sourceFirstTableOverhang, sourceIntactTopRow, sourceTableContinuation, sourceUnsplitHeaderStarts } from './source-table-continuation';
 import { hwpIntactRowAttribute, type HwpIntactRow } from '../hwp-intact-row';
 import { sourceCenteredCellLabels, sourceCompactContinuedCell } from './source-centered-cell-labels';
 import { sourceCellCaptionLine, sourceScaledCellLine, type NativeCellInkRun } from './source-caption-cell-line';
@@ -631,6 +631,27 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
     }
   }
   const beforeByCell = new Map<number, number[]>();
+  if (declaredCellBreak && tableProperties.repeatHeader && !tableProperties.hasCaption && tableProperties.restrictInPage &&
+      !tableProperties.allowOverlap && !tableProperties.cellSpacing && tableProperties.textWrap === 'TopAndBottom') {
+    for (const owner of cells.filter(cell => cell.rowSpan > 1 && cell.row > 0 && !cell.isHeader)) {
+      const next = boxesByRow.get(owner.row)?.filter(box => box.cellIdx === owner.index);
+      if (next?.length !== 1) continue;
+      const group = next[0], row = owner.row - 1, band = boxesByRow.get(row), previous = cellsByRow.get(row);
+      if (!band?.length || band.length !== previous?.length || mergesByRow.has(row) ||
+          previous.some(cell => cell.isHeader || cell.rowSpan !== 1)) continue;
+      const first = band[0], body = sourceBody(first.pageIndex);
+      if (body.columns !== 1 || group.pageIndex !== first.pageIndex + 1 ||
+          band.some(box => box.pageIndex !== first.pageIndex || Math.abs(box.y-first.y) > .15 || Math.abs(box.h-first.h) > .15) ||
+          first.y + first.h > body.bottom + .15 || first.y + first.h + group.h <= body.bottom + .15 ||
+          first.h <= Math.max(...previous.map(cell => px(cell.height))) + .15) continue;
+      for (const cell of previous) {
+        const box = band.find(b => b.cellIdx === cell.index);
+        if (!box || cell.textDirection || cell.diagonalSlash || cell.diagonalBackSlash) continue;
+        const gaps = sourceCellAfterGaps(doc, [section,para,control,cell.index], box, px(cell.paddingTop), px(cell.paddingBottom), splitCellLines);
+        if (gaps) beforeByCell.set(cell.index, gaps);
+      }
+    }
+  }
   const flowOwnerCells = new Set<number>();
   const terminalFlowOwnerCells = new Set<number>();
   if (declaredCellBreak && !tableProperties.hasCaption) for (const [row, own] of cellsByRow) {

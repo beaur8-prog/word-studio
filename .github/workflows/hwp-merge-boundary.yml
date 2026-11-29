@@ -1,0 +1,58 @@
+name: Compare rows next to merged-cell page breaks in the packaged editor
+on:
+  push:
+    branches: [codex/hwp-table-fidelity-qa-20261129]
+    paths: [.github/workflows/hwp-merge-boundary.yml]
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [baseline, current]
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 8
+      - uses: actions/setup-node@v4
+        with: {node-version: '22', cache: npm}
+      - uses: actions/setup-dotnet@v4
+        with: {dotnet-version: '8.0.x'}
+      - run: npm ci
+      - run: node node_modules/electron/install.js
+      - name: Build the selected renderer and compare the two editable DOCX generations
+        shell: pwsh
+        env:
+          WINDOWS_FORCE_DEVICE_SCALE: '1'
+          WINDOWS_NATIVE_DOCX_AFTER_PRINT: '1'
+          WINDOWS_CHECK_MERGE_BOUNDARY: '1'
+          QA_VERSION: ${{ matrix.version }}
+        run: |
+          if ($env:QA_VERSION -eq 'baseline') {
+            git restore --source=71aa903840e787678978d60c63ab2604c467629c --staged --worktree src
+            if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+            $expected = '7d892fbfec1aa8c94c8d441ca5bcb20e077f4989'
+          } else {
+            $expected = '47887fe2923956a2f29a35da73a8f9dd34cdea68'
+          }
+          $tree = git write-tree
+          if ((git rev-parse "${tree}:src") -ne $expected) {throw 'Renderer differs from the selected product revision'}
+          npm run package:win:dir
+          if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+          $folder = "$env:RUNNER_TEMP/input"
+          python scripts/windows-qa/fetch-public-inputs.py public $folder --ids nps-fund
+          if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+          $env:WINDOWS_PUBLIC_QA_INVENTORY = "$folder/inventory.json"
+          $inventory = @(Get-Content $env:WINDOWS_PUBLIC_QA_INVENTORY -Raw | ConvertFrom-Json)
+          if ($inventory.Count -ne 1 -or -not $inventory[0].verified) {throw 'Expected one verified public input'}
+          $env:WORD_STUDIO_EXECUTABLE = (Resolve-Path 'release/windows/Word Studio/Word Studio.exe').Path
+          $env:WINDOWS_NATIVE_DOCX_DIR = "$env:RUNNER_TEMP/docx"
+          node scripts/windows-qa/native-export-pdf-stages.cjs
+          if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+          dotnet run --project scripts/word-openxml-validator -- $env:WINDOWS_NATIVE_DOCX_DIR 2 *> "$env:RUNNER_TEMP/validation.log"
+          Write-Host "Two Windows DOCX saves, Open XML validation exit $LASTEXITCODE"
+          exit $LASTEXITCODE

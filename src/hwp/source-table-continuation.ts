@@ -6,6 +6,43 @@ import { hwpWrapFingerprint, normalizeHwpWrapText } from '../hwp-text-advances';
 
 type Cell = { index: number; row: number; col: number; rowSpan: number; colSpan: number; isHeader?: boolean };
 type CellBox = { cellIdx: number; pageIndex: number; row: number; y: number; h: number };
+
+/** A content-sized row can move the following vertical merge to another
+ * sheet. Recover only paragraph gaps confirmed by stored and painted lines. */
+export function sourceCellAfterGaps(doc: HwpDocument, address: [number, number, number, number],
+  box: CellBox, top: number, bottom: number, paint: ReadonlyMap<string, HwpPaintedLine[]>) {
+  const [section, paragraph, controlIndex, cellIndex] = address;
+  const count = doc.getCellParagraphCount(...address);
+  if (count < 2) return;
+  const before: number[] = [];
+  let lastEnd = 0, previousAfter = 0, previousControl = false, inkEnd = 0;
+  const close = (a: number, b: number) => Math.abs(a - b) <= .15;
+  for (let i = 0; i < count; i++) {
+    const props = JSON.parse(doc.getCellParaPropertiesAt(...address, i));
+    if (props.headType !== 'None' || props.lineSpacingType !== 'Percent' ||
+        props.spacingBefore !== 0 || !(Number.isFinite(props.spacingAfter) && props.spacingAfter >= 0)) return;
+    const path = JSON.stringify([{controlIndex,cellIndex,cellParaIndex:i}]);
+    const metrics = JSON.parse(doc.getParagraphLineMetrics(section, paragraph, path));
+    const actual = paint.get(address.join(':') + ':' + i);
+    if (!metrics.stored || !actual?.length || actual.length !== metrics.lines.length ||
+        !close(metrics.lines[0].verticalPosition - lastEnd, previousAfter / 2)) return;
+    for (const [j, ink] of actual.entries()) {
+      const line = metrics.lines[j];
+      if (ink.page !== box.pageIndex || !close(ink.y, box.y + top + line.verticalPosition) ||
+          !close(ink.h, line.textHeight) || !(line.height >= line.textHeight && line.textHeight > 0 && line.spacing >= 0)) return;
+    }
+    // An inline control can supply its own clearance. Never add spacing to
+    // either side of it based on the text-only measurements.
+    before.push(metrics.controlCount || previousControl ? 0 : previousAfter / 2);
+    const last = metrics.lines.at(-1);
+    lastEnd = last.verticalPosition + last.height + last.spacing;
+    inkEnd = last.verticalPosition + last.textHeight;
+    previousAfter = props.spacingAfter;
+    previousControl = !!metrics.controlCount;
+  }
+  if (before.some(gap => gap > 0) && close(top + inkEnd + bottom, box.h)) return before;
+}
+
 /** A centered table can allow cell breaks without using any. Confirm each
  * physical row and the authored clearance above every repeated header. */
 export function sourceUnsplitHeaderStarts(
