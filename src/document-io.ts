@@ -60,7 +60,6 @@ import {
   Table,
   TableLayoutType,
   TableAnchorType,
-  OverlapType,
   RelativeHorizontalPosition,
   TableCell,
   TableRow,
@@ -1758,11 +1757,9 @@ export async function exportDocx(document: StudioDocument, { interactive = false
               absoluteVerticalPosition: Math.round((overlayPosition?.y ?? anchor.y) * 15), bottomFromText: Math.round(anchor.bottom * 15),
               // Page floats wrap above/below. A left-side paragraph label
               // permits text only on its right and below the actual table.
-              ...(anchor.avoidText ? {overlap:OverlapType.NEVER} : {}),
-              leftFromText: overlayPosition && !anchor.avoidText ? 0 : contentWidth,
-              rightFromText: anchor.wrap ? Math.round(anchor.right! * 15) : overlayPosition && !anchor.avoidText ? 0 : contentWidth } } : {}),
+              leftFromText: overlayPosition ? 0 : contentWidth, rightFromText: anchor.wrap ? Math.round(anchor.right! * 15) : overlayPosition ? 0 : contentWidth } } : {}),
           }, overlayPosition || anchor?.wrap ? anchor : paragraphAnchor, overlayPosition,
-          repeated && !anchor ? hwpTableTopGap(node.attrs?.hwpTableTopGap) : undefined,
+          repeated ? hwpTableTopGap(node.attrs?.hwpTableTopGap, anchor) : undefined,
           !nestedPosition && (!anchor && isHwpInlineBorderMode(node.attrs?.hwpCenteredBorders) || repeated && (!anchor || !!paragraphAnchor))
             ? isHwpInlineBorderMode(node.attrs?.hwpCenteredBorders) || node.attrs?.hwpCenteredBorders === 'continuation'
               ? node.attrs.hwpCenteredBorders : node.attrs?.hwpCenteredBorders === true

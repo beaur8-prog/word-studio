@@ -229,7 +229,7 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
         const box = table.getBoundingClientRect();
         // Resolve the current body edge before the page fragment is detached.
         table.dataset.tableAnchor = JSON.stringify({ x: box.left - paper.left,
-          y: Math.max(0, paper.bottom - box.bottom), bottom: 0, overlay: 'paper-bottom', ...(anchor.avoidText ? {avoidText:true} : {}) });
+          y: Math.max(0, paper.bottom - box.bottom), bottom: 0, overlay: 'paper-bottom' });
       }
       for (const image of sheet.querySelectorAll<HTMLElement>('.print-content img[data-image-floating]')) {
         const g = imageFloating(image.dataset.imageFloating); if (!g) continue;
