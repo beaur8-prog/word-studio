@@ -1,3 +1,4 @@
+import { dispatchLayoutDecorations } from './editor-layout-decorations';
 import { editorLayoutResume, editorLayoutSuspended } from './editor-layout-task';
 import { Extension } from '@tiptap/core';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
@@ -111,7 +112,7 @@ export const HwpCellLineMetrics = Extension.create({
         const next = values.join(',');
         if (next !== signature || lastDocument !== view.state.doc) {
           signature = next; lastDocument = view.state.doc;
-          view.dispatch(view.state.tr.setMeta(key, DecorationSet.create(view.state.doc, decorations)).setMeta('addToHistory', false));
+          dispatchLayoutDecorations(view, key, DecorationSet.create(view.state.doc, decorations));
         }
       }); };
       const resize = new ResizeObserver(schedule); resize.observe(view.dom);
