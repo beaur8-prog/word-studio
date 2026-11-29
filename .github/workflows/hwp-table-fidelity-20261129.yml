@@ -57,9 +57,10 @@ jobs:
         run: |
           $env:WORD_STUDIO_EXECUTABLE = (Resolve-Path 'release/windows/Word Studio/Word Studio.exe').Path
           $env:WINDOWS_NATIVE_DOCX_DIR = "$env:RUNNER_TEMP/actual-drawings"
+          $shards = @{ '02-work-rules'='hwp-2'; '03-health-table'='hwp-3'; '07-english-exam'='hwp-1'; '09-korean-exam'='hwp-3' }
           foreach ($case in @('02-work-rules','03-health-table','07-english-exam','09-korean-exam')) {
             $folder = "$env:RUNNER_TEMP/original-$case"
-            python scripts/windows-qa/fetch-public-inputs.py hwp $folder --ids $case
+            python scripts/windows-qa/fetch-public-inputs.py $shards[$case] $folder --ids $case
             if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
             $env:WINDOWS_PUBLIC_QA_INVENTORY = "$folder/inventory.json"
             $inventory = @(Get-Content $env:WINDOWS_PUBLIC_QA_INVENTORY -Raw | ConvertFrom-Json)
