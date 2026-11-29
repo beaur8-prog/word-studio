@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 6
+          fetch-depth: 12
       - uses: actions/setup-node@v4
         with: {node-version: '22', cache: npm}
       - run: npm ci
@@ -41,12 +41,26 @@ jobs:
             npm run package:win:dir
             if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
             $env:WORD_STUDIO_EXECUTABLE = (Resolve-Path 'release/windows/Word Studio/Word Studio.exe').Path
-            $env:WINDOWS_NATIVE_PRINT_GEOMETRY = "$env:RUNNER_TEMP/geometry-$rev.json"
-            Write-Host "FORM_RENDERER $rev"
-            node scripts/windows-qa/native-export-pdf-stages.cjs
-            if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
-            $pages = @(Get-Content $env:WINDOWS_NATIVE_PRINT_GEOMETRY -Raw | ConvertFrom-Json)
-            foreach ($p in $pages) {
-              Write-Host "FORM_PAGE $rev $($p.index) paragraphs=$($p.paragraphs.Count) runs=$($p.ink.Count)"
+            $env:WINDOWS_FORM_GRID_BASELINE = "$env:RUNNER_TEMP/base-grid.json"
+            $env:WINDOWS_FORM_GRID_CHANGED = "$env:RUNNER_TEMP/differing.json"
+            function Measure-Form([string]$mode) {
+              $env:WINDOWS_COMPARE_FORM_GRID = $mode
+              $env:WINDOWS_NATIVE_PRINT_GEOMETRY = "$env:RUNNER_TEMP/geometry-$rev-$mode.json"
+              Write-Host "FORM_RENDERER $rev $mode"
+              node scripts/windows-qa/native-export-pdf-stages.cjs
+              if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+              $pages = @(Get-Content $env:WINDOWS_NATIVE_PRINT_GEOMETRY -Raw | ConvertFrom-Json)
+              foreach ($p in $pages) {
+                Write-Host "FORM_PAGE $rev $mode $($p.index) paragraphs=$($p.paragraphs.Count) runs=$($p.ink.Count)"
+              }
+            }
+            if ($build.Value -eq '7dce0645084f50855723dd2bfbe44460dddc3570') {
+              Measure-Form 'baseline'
+            } else {
+              Measure-Form 'before'
+              $indices = @(Get-Content $env:WINDOWS_FORM_GRID_CHANGED -Raw | ConvertFrom-Json)
+              if ($indices.Count -eq 0) {throw 'Grid values identical across versions'}
+              if ($indices.Count -gt 1) {Measure-Form 'all'}
+              foreach ($index in $indices) {Measure-Form ([string]$index)}
             }
           }

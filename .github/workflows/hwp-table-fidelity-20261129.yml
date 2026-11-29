@@ -5,6 +5,8 @@ on:
     paths-ignore:
       - .github/workflows/hwp-table-fidelity-20261129.yml
       - .github/workflows/hwp-return-form-pages.yml
+      - scripts/windows-qa/compare-editor-grid.cjs
+      - scripts/windows-qa/native-export-pdf-stages.cjs
 permissions:
   contents: read
 jobs:

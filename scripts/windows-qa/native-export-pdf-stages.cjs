@@ -514,6 +514,9 @@ async function main() {
       await page.evaluate(() => document.fonts.ready);
       const stack = page.locator('.document-stack');
       await expect(stack).toHaveAttribute('data-pages', /^[1-9]\d*$/, { timeout: 60000 });
+      if (process.env.WINDOWS_COMPARE_FORM_GRID)
+        await require('./compare-editor-grid.cjs')(page, process.env.WINDOWS_FORM_GRID_BASELINE,
+          process.env.WINDOWS_COMPARE_FORM_GRID, process.env.WINDOWS_FORM_GRID_CHANGED);
       const editorPages = Number(await stack.getAttribute('data-pages'));
       const editorMilliseconds = Date.now() - readyStarted;
       const editorLongTasks = await page.evaluate(start => window.qaLongTasks.filter(task => task.at >= start)
