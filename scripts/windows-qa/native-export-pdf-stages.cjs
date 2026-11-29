@@ -646,6 +646,7 @@ async function main() {
         await require('./math-equation-density.cjs').record(page, process.env.WINDOWS_MATH_EQUATIONS_RESULT);
       if (process.env.WINDOWS_FIXED_PRINT_CONTENT_AUDIT)
         await require('./fixed-print-content-audit.cjs')(page);
+      if (process.env.WINDOWS_COMPARE_FORM_GRID) await require('./compare-editor-grid.cjs').measureSourceLine(page);
       if (process.env.WINDOWS_NATIVE_PRINT_GEOMETRY) {
         stage = 'pdf-geometry';
         const geometry = await require('./print-geometry.cjs')(page);

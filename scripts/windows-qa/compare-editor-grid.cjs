@@ -75,3 +75,55 @@ module.exports = async function compareEditorGrid(page, baselineFile, mode, outp
   if (mode === 'before') await fs.writeFile(output,JSON.stringify(result.changed));
   console.log('FORM_GRID_CONTROL '+mode+' tables='+result.tables.length+' differing='+result.changed.join(','));
 };
+
+
+module.exports.measureSourceLine = async function measureSourceLine(page) {
+  const metrics = await page.evaluate(() => {
+    const tables = document.querySelectorAll('.tiptap[aria-label="문서 편집 영역"] table');
+    const original = tables[1]?.rows[0]?.cells[3]?.querySelectorAll(':scope > p')[1];
+    if (!original?.textContent) throw Error('Source line missing');
+    const matches = [...document.querySelectorAll('.print-layout.preview .print-content p')].filter(p => p.textContent === original.textContent);
+    if (matches.length !== 1) throw Error('Print line correspondence ambiguous');
+    const p = matches[0], cell = p.closest('td, th'), sheet = p.closest('.print-page');
+    const zoom = sheet.getBoundingClientRect().width / parseFloat(getComputedStyle(sheet).width);
+    const range = document.createRange();
+    const textBounds = node => {
+      const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+      const glyphs = [];
+      while (walker.nextNode()) {
+        const text = walker.currentNode;
+        for (let i = 0; i < text.length; i++) {
+          range.setStart(text, i); range.setEnd(text, i + 1);
+          const rect = range.getBoundingClientRect();
+          glyphs.push({x:rect.x / zoom, y:rect.y / zoom, right:rect.right / zoom});
+        }
+      }
+      return glyphs;
+    };
+    const physical = textBounds(p);
+    const clone = p.cloneNode(true);
+    clone.style.cssText += ';position:absolute!important;visibility:hidden!important;width:max-content!important;max-width:none!important;white-space:pre!important';
+    cell.append(clone);
+    let advance;
+    try {
+      const glyphs = textBounds(clone);
+      advance = Math.max(...glyphs.map(g => g.right)) - Math.min(...glyphs.map(g => g.x));
+    } finally { clone.remove(); }
+    const marks = [...p.querySelectorAll('span')].filter(span => !span.children.length && span.textContent.length);
+    const fontNode = marks[0] ?? p;
+    fontNode.setAttribute('data-qa-return-label', '1');
+    const cs = getComputedStyle(cell), style = getComputedStyle(fontNode);
+    return {glyphs:physical.length, bands:new Set(physical.map(g => Math.round(g.y*4))).size,
+      outer:cell.getBoundingClientRect().width/zoom, paragraph:p.getBoundingClientRect().width/zoom,
+      padLeft:cs.paddingLeft,padRight:cs.paddingRight,borderLeft:cs.borderLeftWidth,borderRight:cs.borderRightWidth,
+      advance, size:style.fontSize, spacing:style.letterSpacing};
+  });
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await cdp.send('DOM.enable'); await cdp.send('CSS.enable');
+    const {root} = await cdp.send('DOM.getDocument');
+    const {nodeId} = await cdp.send('DOM.querySelector', {nodeId:root.nodeId,selector:'[data-qa-return-label]'});
+    const {fonts} = await cdp.send('CSS.getPlatformFontsForNode',{nodeId});
+    console.log('FORM_LINE_METRICS ' + JSON.stringify({...metrics, faces:fonts.map(f => [f.familyName,f.glyphCount])}));
+  } finally { await cdp.detach(); }
+};
