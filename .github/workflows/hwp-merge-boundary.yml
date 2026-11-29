@@ -28,6 +28,7 @@ jobs:
           WINDOWS_CHECK_MERGE_BOUNDARY: '1'
           WINDOWS_PAIRED_CELL_OCCUPANCY: '1'
           WINDOWS_MEASURE_OVERSIZE_ROWS: '1'
+          WINDOWS_CHECK_CONTAINER_FLOW: '1'
         run: |
           $folder = "$env:RUNNER_TEMP/input"
           python scripts/windows-qa/fetch-public-inputs.py public $folder --ids nps-fund
@@ -37,8 +38,8 @@ jobs:
           if ($inventory.Count -ne 1 -or -not $inventory[0].verified) {throw 'Expected one verified public input'}
           foreach ($version in @('baseline', 'current')) {
             $env:QA_VERSION = $version
-            $revision = if ($version -eq 'baseline') { 'e24776c79c1b39f733117e999c98c4a93ed20720' } else { $env:GITHUB_SHA }
-            $expected = if ($version -eq 'baseline') { '88793d7c14b8556e753aa9d2833861102a6596e7' } else { '49b8429d1e555b817d4903b3bf3eb0bf2ccd5953' }
+            $revision = if ($version -eq 'baseline') { 'ef080375dce1c7ec6d38202c43acae70ae3c514d' } else { $env:GITHUB_SHA }
+            $expected = if ($version -eq 'baseline') { '49b8429d1e555b817d4903b3bf3eb0bf2ccd5953' } else { '017be4fdc14e58fdf6df223023cb3f9f1a3a3ca9' }
             git restore --source=$revision --staged --worktree src
             if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
             $tree = git write-tree
@@ -58,10 +59,9 @@ jobs:
       - name: Compare all previous cell pages and paragraph line counts
         shell: pwsh
         run: python scripts/windows-qa/check-column-cell-comparison.py stable
-      - name: Check for fewer surplus lines in the saved layout
+      - name: Preserve original table heights and body paragraph pages
         shell: pwsh
-        run: python scripts/windows-qa/check-column-cell-comparison.py improvement
-      - name: Check newly exact native line ends across all three layouts
-        if: ${{ !cancelled() }}
+        run: python scripts/windows-qa/check-column-cell-comparison.py container-stable
+      - name: Measure a further reduction in native table height error
         shell: pwsh
-        run: python scripts/windows-qa/check-column-cell-comparison.py exact
+        run: python scripts/windows-qa/check-column-cell-comparison.py container-gain

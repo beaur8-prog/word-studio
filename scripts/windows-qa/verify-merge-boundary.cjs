@@ -16,6 +16,8 @@ module.exports = async function verifyMergeBoundary(page, item, generation) {
   try {
     const controls = JSON.parse(doc.getControls()).filter(c => c.list === 0 && c.ctrlId === 'tbl');
     assert.equal(doc.getSectionCount(), 1, 'This fixture uses a single section');
+    if (process.env.WINDOWS_CHECK_CONTAINER_FLOW === '1')
+      await require('./check-container-flow.cjs')(page, doc, controls, generation);
     const source = [];
     const previous = [], mergedTables = [];
     let mergedAddress;

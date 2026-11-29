@@ -6,6 +6,7 @@ import { hwpNestedCellFaceAttribute } from './hwp-nested-table-layout';
 import { layoutHwpNestedCellFaces } from './hwp-nested-cell-face-print';
 import { layoutHwpNestedTables } from './hwp-nested-table-print';
 import { layoutHwpRelatedTables } from './hwp-related-table-print';
+import { layoutHwpContainerTerminal } from './hwp-container-terminal';
 import { printedHwpContainerHeight, reserveHwpInlineStrokes } from './hwp-row-reserve';
 import { activeHwpTableOverhang, firstTableOverhang, matchesHwpTableFragment, nativeOverhangOriginAttribute, parseHwpTableContinuation, visibleHwpTableOverhang } from './hwp-table-continuation';
 import { hwpKeptTablePage, hwpTableTopGap } from './table-anchor-data';
@@ -479,6 +480,7 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
       for (const paragraph of table.rows[0].cells[0].children)
         if (paragraph instanceof HTMLParagraphElement) hwpSourceFlow.restoreMissingWrap(paragraph);
     }
+    if (wordLayout.paintHwpCellLines !== false) layoutHwpContainerTerminal(table);
     // An earlier layout change can already have moved the preceding
     // table to another page. In that case leave the current flow intact.
     if (hwpKeptTablePage(table.dataset.hwpKeptTablePage) === pageNumber + 1 && !table.dataset.tableAnchor &&

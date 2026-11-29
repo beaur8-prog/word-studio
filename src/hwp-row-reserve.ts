@@ -95,8 +95,7 @@ export function printedHwpContainerHeight(row: HTMLTableRowElement) {
   return reserve.observedHeight;
 }
 
-/** Reserve the measured logical cell while drawing both full borders. */
-export function reserveHwpInlineStrokes(table: HTMLTableElement) {
+export function inlineContainerHeight(table: HTMLTableElement) {
   const row = table.rows[0], cell = row?.cells[0];
   if (!row || !cell || table.dataset.tableAnchor || table.style.zoom ||
       table.parentElement?.closest('td,th,[data-column-count]:not([data-column-count="1"])') ||
@@ -104,6 +103,14 @@ export function reserveHwpInlineStrokes(table: HTMLTableElement) {
   const reserve = hwpRowReserve(row.dataset.hwpRowReserve), minimum = cssPixels(row.style.height);
   if (reserve?.kind !== 3 || minimum === null || Math.abs(reserve.authoredHeight - minimum) > .1 ||
       row.dataset.wordRowRule === 'exact' || containerSignature(row, true) !== reserve.signature) return;
+  return reserve.observedHeight;
+}
+
+/** Reserve the measured logical cell while drawing both full borders. */
+export function reserveHwpInlineStrokes(table: HTMLTableElement) {
+  const height = inlineContainerHeight(table);
+  if (!height) return;
+  const cell = table.rows[0].cells[0];
   const blank = (element: Element | null): element is HTMLParagraphElement => {
     if (!(element instanceof HTMLParagraphElement) || element.textContent?.trim() ||
         element.matches('[data-list-glyph],[data-word-list-id]') ||
@@ -126,7 +133,7 @@ export function reserveHwpInlineStrokes(table: HTMLTableElement) {
   const paint = document.createRange(); paint.selectNodeContents(before);
   const previousBottom = Math.max(before.getBoundingClientRect().bottom,
     ...[...paint.getClientRects()].filter(rect => rect.width > 0 && rect.height > 0).map(rect => rect.bottom));
-  if (Math.abs(observedCell.height - reserve.observedHeight) > .12 || !(top > 0 && bottom > 0) ||
+  if (Math.abs(observedCell.height - height) > .12 || !(top > 0 && bottom > 0) ||
       bottom > marginBottom || box.top - top < previousBottom) return;
   table.style.marginTop = `${marginTop - top}px`;
   table.style.marginBottom = `${marginBottom - bottom}px`;

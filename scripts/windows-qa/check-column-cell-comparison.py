@@ -28,6 +28,21 @@ def main(mode):
     folder = Path(os.environ["RUNNER_TEMP"])
     before, after = [(folder / f"layout-{version}.log").read_text(encoding="utf-8-sig")
                      for version in ("baseline", "current")]
+    if mode in ("container-stable", "container-gain"):
+        gained = False
+        for a, b in zip(stages(before, "WINDOWS_CONTAINER_FLOW"), stages(after, "WINDOWS_CONTAINER_FLOW")):
+            prior, current = [{c["index"]:c for c in report["measured"]} for report in (a, b)]
+            assert prior.keys() == current.keys() and prior, "Missing native table identity"
+            assert a["sourcePages"] == b["sourcePages"] and abs(b["pages"]-b["sourcePages"]) <= abs(a["pages"]-a["sourcePages"])
+            assert set(a["correct"]) <= set(b["correct"]), "A previously correct paragraph left its original page"
+            for index, cell in current.items():
+                old = prior[index]
+                assert not old["pageMatch"] or cell["pageMatch"], "Lost a source table page"
+                assert cell["error"] <= old["error"] + .15, "Increased physical cell height error"
+                gained |= cell["error"] + 1 < old["error"]
+        if mode == "container-gain":
+            assert gained, "No additional reduction of container height on this platform"
+        return
     if mode == "exact":
         marker = "WINDOWS_DISPOSABLE_WIDTH_TRIAL"
         for prior, current in zip(stages(before, marker), stages(after, marker)):
