@@ -1,0 +1,91 @@
+'use strict';
+const assert = require('node:assert/strict');
+
+const key = text => text.normalize('NFKC').replace(/[\s\u0000-\u001f\ufffc]/gu, '');
+
+// Align successive physical rows with logical rows. A row may repeat at a page
+// cut, but a physical cell spanning several rows must retain the same owner.
+// Require the complete original story in each cell before counting any pages.
+module.exports = async function measureMergedGrid(page, source, generation) {
+  const grid = [], expected = [];
+  for (const [index,c] of source.entries()) {
+    const b = c.fragments[0];
+    for (let r=b.row; r<b.row+b.rowSpan; r++) {
+      const row = grid[r] ??= [];
+      for (let col=b.col; col<b.col+b.colSpan; col++) {
+        assert.equal(row[col],undefined,'Overlapping native grid');
+        row[col]=index;
+      }
+    }
+    expected.push(new Set(c.fragments.map(f => f.pageIndex)));
+  }
+  const width = grid[0].length;
+  assert.ok(grid.every(row => row.length===width && Array.from(row).every(i=>Number.isInteger(i))));
+  const header = [...new Set(grid[0])].map(i=>source[i].key);
+  const sheets = await page.locator('.print-layout.preview .print-page').evaluateAll(nodes => nodes.map(s =>
+    [...s.querySelectorAll('.print-content table')].map(t =>
+      [...t.rows].map(r=>[...r.cells].map(c=>({text:c.textContent,cols:c.colSpan,rows:c.rowSpan}))))));
+  const headerPages = new Set(), rows = [];
+  let physicalTables=0, physicalId=0;
+  for (const [p,tables] of sheets.entries()) for (const table of tables) {
+    if (JSON.stringify(table[0]?.map(c=>key(c.text)))!==JSON.stringify(header)) continue;
+    physicalTables++; headerPages.add(p);
+    const occupied = [];
+    for (const [r,cells] of table.entries()) {
+      const slots = occupied[r] ??= [];
+      let col = 0;
+      for (const c of cells) {
+        while (slots[col]) col++;
+        const cell = {id:physicalId++,text:key(c.text),page:p};
+        for (let rr=r; rr<r+c.rows; rr++) {
+          const target = occupied[rr] ??= [];
+          for (let cc=col; cc<col+c.cols; cc++) {
+            assert.equal(target[cc],undefined,'Overlapping printed grid');
+            target[cc]=cell;
+          }
+        }
+        col+=c.cols;
+      }
+      assert.ok(slots.length===width && Array.from(slots).every(Boolean),'Incomplete printed row');
+      if (r) rows.push(slots);
+    }
+    assert.equal(occupied.length,table.length,'Printed rowspan escapes its table fragment');
+  }
+  assert.ok(physicalTables>=2,'Expected fragments of the same repeated-header table');
+  const headerCells=new Set(grid[0]);
+  let nodes=0, solutions=0, result;
+  function align(i, logical, owners, stories) {
+    assert.ok(++nodes<50000,'Grid is too ambiguous to measure');
+    if (i===rows.length) {
+      if (logical!==grid.length-1 || source.some((c,j)=>!headerCells.has(j) && c.key!==stories[j])) return;
+      const occupied=source.map((c,j)=>headerCells.has(j)?new Set(headerPages):new Set());
+      for (const row of rows) for (const cell of row) occupied[owners.get(cell.id)].add(cell.page);
+      const vector=occupied.map(set=>[...set].sort((a,b)=>a-b));
+      if (result) assert.deepEqual(vector,result,'Cell page agreement has multiple possible assignments');
+      result=vector; solutions++; return;
+    }
+    for (const r of (i ? [logical,logical+1] : [1])) {
+      const target=grid[r];
+      if (!target || grid.length-1-r > rows.length-1-i) continue;
+      const physical=rows[i], nextOwners=new Map(owners), nextStories=stories.slice();
+      let fits=true;
+      for (let col=0; col<width; col++) {
+        const cell=physical[col], j=target[col];
+        if (col && (physical[col-1]===cell)!==(target[col-1]===j)) { fits=false; break; }
+        if (nextOwners.has(cell.id)) {
+          if (nextOwners.get(cell.id)!==j) { fits=false; break; }
+        } else {
+          nextOwners.set(cell.id,j); nextStories[j]+=cell.text;
+          if (!source[j].key.startsWith(nextStories[j])) { fits=false; break; }
+        }
+      }
+      if (fits) align(i+1,r,nextOwners,nextStories);
+    }
+  }
+  align(0,0,new Map(),source.map(()=>''));
+  assert.ok(solutions,'Could not reconstruct every logical cell and its text');
+  const equal=(a,b)=>a.size===b.length && b.every(page=>a.has(page));
+  const exact=result.filter((pages,i)=>equal(expected[i],pages)).length;
+  console.log('WINDOWS_MERGED_GRID '+JSON.stringify({generation,rows:grid.length,columns:width,cells:source.length,
+    physicalTables,physicalRows:rows.length,exact,solutions}));
+};

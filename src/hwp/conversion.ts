@@ -33,7 +33,7 @@ import { hwpBookmark, hwpExplicitTabStops, hwpTabAttribute, stageHwpTextNavigati
 import { measuredGridAttribute } from '../hwp-measured-grid';
 import { hwpTableGrid, measuredHwpColumns, widthsPreserveSoftWrap } from './table-grid';
 import { sourceCentersContinuedBorders, sourceCentersMultilineRowBorders, sourceCentersTableBorders } from './source-centered-table-borders';
-import { sourceAlignedHeaderEnds, sourceCellAfterGaps, sourceContinuedRowReserve, sourceEmptyMergeCuts, sourceFirstTableOverhang, sourceIntactTopRow, sourceTableContinuation, sourceUnsplitHeaderStarts } from './source-table-continuation';
+import { sourceAlignedHeaderEnds, sourceCellAfterGaps, sourceContinuedRowReserve, sourceEmptyMergeCuts, sourceFirstTableOverhang, sourceIntactMerge, sourceIntactTopRow, sourceMergedEdgeHeight, sourceTableContinuation, sourceUnsplitHeaderStarts } from './source-table-continuation';
 import { hwpIntactRowAttribute, type HwpIntactRow } from '../hwp-intact-row';
 import { sourceCenteredCellLabels, sourceCompactContinuedCell } from './source-centered-cell-labels';
 import { sourceCellCaptionLine, sourceScaledCellLine, type NativeCellInkRun } from './source-caption-cell-line';
@@ -157,6 +157,7 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
   const continuationRows = new Set<number>();
   const observedSplitRows = new Set<number>();
   const rowReserves = new Map<number, number>();
+  const cellsById = new Map(cells.map(cell => [cell.index, cell]));
   const mergesByRow = new Map<number, number[]>();
   const cellsByRow = new Map<number, typeof cells>();
   for (const cell of cells) {
@@ -344,6 +345,16 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
       const width = box.w - (cell.paddingLeft + cell.paddingRight) / 75;
       const height = box.h - (cell.paddingTop + cell.paddingBottom) / 75;
       if (sourceBlankAutoCellFits(doc, [section, para, control, cell.index], width, height)) automaticRows.add(cell.row);
+    }
+  }
+  if (declaredCellBreak && tableProperties.repeatHeader && !tableProperties.hasCaption && tableProperties.restrictInPage &&
+      !tableProperties.allowOverlap && !tableProperties.cellSpacing && tableProperties.textWrap === 'TopAndBottom') {
+    for (const [row, owners] of mergesByRow) {
+      const leaves = cellsByRow.get(row);
+      if (owners.length < 2 || !leaves?.length) continue;
+      const height = sourceMergedEdgeHeight(doc, [section,para,control], leaves, owners.map(index => cellsById.get(index)!),
+        boxesByRow, sourceBody, splitCellLines);
+      if (height !== undefined && height < rows[row]) rows[row] = height;
     }
   }
   // The source can finish a vertically merged pair at the page edge with a
@@ -582,7 +593,6 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
       !tableProperties.cellSpacing && tableProperties.textWrap === 'TopAndBottom' &&
       tableProperties.vertRelTo === 'Para' && tableProperties.vertAlign === 'Top' && !tableProperties.vertOffset &&
       dims.colCount >= 2 && dims.colCount <= 12) {
-    const cellsById = new Map(cells.map(cell => [cell.index, cell]));
     const pages = new Map<number, typeof pageBoxes>();
     for (const box of pageBoxes) {
       const list = pages.get(box.pageIndex) ?? []; list.push(box); pages.set(box.pageIndex, list);
@@ -653,6 +663,10 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
         // adding the source gaps on top of its larger content height.
         if (gaps) {
           rows[row] = Math.max(rows[row], first.h);
+          const pair = [cellsByRow.get(owner.row) ?? [], cellsByRow.get(owner.row+1) ?? []];
+          const proof = sourceIntactMerge(doc, [section,para,control], owner, pair, boxesByRow, rows[owner.row],
+            dims.colCount, group.pageIndex, sourceBody(group.pageIndex), splitCellLines);
+          if (proof) intactTopRows.set(owner.row,proof);
           break;
         }
       }

@@ -73,3 +73,31 @@ for (const mode of modes) {
     }
   });
 }
+
+test('observed two-row merge releases placement after text, column or height edits', async ({page}) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const intactModule = '/src/hwp-intact-row.ts', hashModule = '/src/hwp-text-advances.ts';
+    const {matchesHwpIntactMerge, parseHwpIntactRow} = await import(intactModule);
+    const {hwpWrapFingerprint} = await import(hashModule);
+    const table = document.createElement('table');
+    table.style.cssText='position:absolute;width:200px;table-layout:fixed;border-spacing:0';
+    table.innerHTML='<colgroup><col style="width:100px"><col style="width:100px"></colgroup><tbody>'+
+      '<tr data-row-split="allow" style="height:40px"><td rowspan="2"><p>Label</p></td><td><p>A</p></td></tr>'+
+      '<tr data-row-split="allow" style="height:40px"><td><p>B</p></td></tr></tbody>';
+    document.body.append(table);
+    try {
+      const rows=[...table.rows], proof={height:rows[0].getBoundingClientRect().height,groupHeight:table.getBoundingClientRect().height,
+        widths:[...rows[0].cells].map(c=>c.getBoundingClientRect().width),
+        fingerprint:hwpWrapFingerprint(JSON.stringify([[[2,'Label'],[1,'A']],[[1,'B']]]))};
+      rows[0].setAttribute('data-hwp-intact-top-row',JSON.stringify(proof));
+      const check=()=>matchesHwpIntactMerge(rows,table.getBoundingClientRect().height,1);
+      const original=check(), text=rows[1].cells[0].firstElementChild!;
+      text.textContent='Changed'; const edited=check(); text.textContent='B';
+      const restored=check(); table.querySelector('col')!.style.width='120px'; const resized=check();
+      table.querySelector('col')!.style.width='100px'; rows[1].style.height='90px'; const taller=check();
+      return {original,edited,restored,resized,taller,invalid:!!parseHwpIntactRow(JSON.stringify({...proof,groupHeight:proof.height}))};
+    } finally {table.remove();}
+  });
+  expect(result).toEqual({original:true,edited:false,restored:true,resized:false,taller:false,invalid:false});
+});

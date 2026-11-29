@@ -1445,6 +1445,23 @@ test('fractional cell boundaries require a single source line in every cell para
 });
 
 
+test('terminal leaves in parallel vertical merges use only their own ink-supported page edge', async () => {
+  const { sourceMergedEdgeHeight } = await setup;
+  const leaves = [2,3].map(index=>({index,row:3,col:index,rowSpan:1,colSpan:1,height:3000,paddingBottom:150}));
+  const owners = [{index:0,row:2,rowSpan:3},{index:1,row:2,rowSpan:2}];
+  const box = (cellIdx,pageIndex,y,h) => ({cellIdx,pageIndex,y,h});
+  const probe = (options={}) => {
+    const boxes = new Map([[0,[box(7,1,10,15)]],
+      [2,[box(0,0,56,73),box(0,1,25,45),box(1,0,56,70+(options.offset||0))]],
+      [3,[box(2,0,96,30),box(3,0,96,30)]],[4,[box(8,1,25,45)]]]);
+    const paint = new Map(leaves.map(c=>['0:0:0:'+c.index+':0',[{page:0,y:110+(options.shift||0),h:14}]]));
+    const doc = {getCellParagraphCount:()=>1,getParagraphLineMetrics:()=>JSON.stringify({stored:true,lines:[{}],controlCount:options.control?1:0})};
+    return sourceMergedEdgeHeight(doc,[0,0,0],leaves,owners,boxes,()=>({columns:1,top:10,bottom:options.bottom||130}),paint);
+  };
+  assert.equal(probe(),30);
+  for(const options of [{offset:1},{control:true},{shift:1},{bottom:180}]) assert.equal(probe(options),undefined);
+});
+
 test('after-spacing in an intact text cell must explain the painted lines and full inside height', async () => {
   const { sourceCellAfterGaps } = await setup;
   const address = [0, 2, 0, 5], box = {pageIndex:1, y:100, h:64};

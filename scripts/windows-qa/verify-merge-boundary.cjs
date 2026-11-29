@@ -15,7 +15,7 @@ module.exports = async function verifyMergeBoundary(page, item, generation) {
     const controls = JSON.parse(doc.getControls()).filter(c => c.list === 0 && c.ctrlId === 'tbl');
     assert.equal(doc.getSectionCount(), 1, 'This fixture uses a single section');
     const source = [];
-    const previous = [];
+    const previous = [], mergedTables = [];
     for (const c of controls) {
       const address = [0, c.para, c.controlIndex];
       const boxes = JSON.parse(doc.getTableCellBboxes(...address));
@@ -26,6 +26,7 @@ module.exports = async function verifyMergeBoundary(page, item, generation) {
         if (!cells.has(b.cellIdx)) cells.set(b.cellIdx, []);
         cells.get(b.cellIdx).push(b);
       }
+      const beforeCount = previous.length, tableCells = [];
       for (const [row, group] of rows) {
         const before = rows.get(row - 1) || [];
         if (group.some(b => b.rowSpan > 1) && before.length &&
@@ -44,9 +45,13 @@ module.exports = async function verifyMergeBoundary(page, item, generation) {
             storedLines.push(metrics.stored ? metrics.lines.length : null);
           }
         }
-        source.push({key:key(text),fragments,storedLines});
+        tableCells.push({key:key(text),fragments,storedLines});
       }
+      source.push(...tableCells);
+      if (previous.length > beforeCount) mergedTables.push(tableCells);
     }
+    assert.equal(mergedTables.length,1);
+    await require('./measure-merged-grid.cjs')(page,mergedTables[0],generation);
     assert.ok(previous.length, 'Expected a native page boundary immediately before a vertical merge');
     const counts = new Map();
     for (const c of source) counts.set(c.key,(counts.get(c.key)||0)+1);

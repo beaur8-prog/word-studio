@@ -273,6 +273,100 @@ type PlainCell = Cell & { textDirection: number; diagonalSlash: number; diagonal
 type TableBox = CellBox & { w: number };
 type BodyBounds = { columns: number | undefined; top: number; bottom: number };
 
+export function sourceIntactMerge(
+  doc: HwpDocument, address: [number,number,number], owner: Cell, rows: readonly (readonly PlainCell[])[],
+  boxesByRow: ReadonlyMap<number, readonly TableBox[]>, minimum: number, columns: number, page: number,
+  body: BodyBounds, paint: ReadonlyMap<string,HwpPaintedLine[]>,
+): HwpIntactRow | undefined {
+  if (owner.rowSpan !== 2 || rows.length !== 2 || columns < 2 || columns > 6 ||
+      rows[0].length !== columns || rows[1].length !== columns - 1 || body.columns !== 1) return;
+  const group = boxesByRow.get(owner.row)?.find(box => box.cellIdx === owner.index);
+  const repeat = boxesByRow.get(0)?.filter(b => b.pageIndex === page);
+  const first = boxesByRow.get(owner.row)?.find(box => box.cellIdx !== owner.index);
+  const close = (a: number,b: number) => Math.abs(a-b) <= .15;
+  if (!group || !first || group.pageIndex !== page || group.y < body.top - .15 || group.y + group.h > body.bottom + .15 ||
+      !repeat?.length || !repeat.every(b => close(b.y+b.h,group.y)) || !close(first.h,minimum)) return;
+  const [section,paragraph,controlIndex] = address;
+  const widths = [], stories = [];
+  for (const [i,row] of rows.entries()) {
+    const boxes = boxesByRow.get(owner.row+i);
+    if (boxes?.length !== row.length) return;
+    const cells = [];
+    for (const cell of row) {
+      if (cell.isHeader || cell.colSpan !== 1 || cell.rowSpan !== (cell.index === owner.index ? 2 : 1) ||
+          cell.textDirection || cell.diagonalSlash || cell.diagonalBackSlash) return;
+      const box = boxes.find(b => b.cellIdx === cell.index);
+      if (!box || box.pageIndex !== page || !(box.w > 0 && box.h > 0) ||
+          !close(box.y, i ? first.y+first.h : group.y) ||
+          !close(box.y+box.h, !i && cell.index!==owner.index ? first.y+first.h : group.y+group.h)) return;
+      if (!i) widths.push(box.w);
+      const count = doc.getCellParagraphCount(...address,cell.index);
+      if (!count || count > 16) return;
+      const story: (number|string)[] = [cell.rowSpan];
+      for (let p=0; p<count; p++) {
+        const path = JSON.stringify([{controlIndex,cellIndex:cell.index,cellParaIndex:p}]);
+        const literal = doc.getTextInCellByPath(section,paragraph,path,0,0xffffffff);
+        const m = JSON.parse(doc.getParagraphLineMetrics(section,paragraph,path));
+        const ink = paint.get([...address,cell.index,p].join(':'));
+        if (!literal.trim() || literal.length > 2000 || !m.stored || m.tables?.length || !ink?.length ||
+            ink.length !== m.lines?.length || ink.some(line => line.page !== page ||
+              line.y < box.y-.15 || line.y+line.h > box.y+box.h+.15)) return;
+        story.push(literal);
+      }
+      cells.push(story);
+    }
+    stories.push(cells);
+  }
+  return {height:minimum, widths, groupHeight:group.h, fingerprint:hwpWrapFingerprint(JSON.stringify(stories))};
+}
+
+/** Some neighbouring merges end at different painted edges. Ordinary cells
+ * can consume less than their stored minimum at that boundary. Read their
+ * own shared edge only when their final ink accounts for the clearance. */
+export function sourceMergedEdgeHeight(
+  doc: HwpDocument, address: [number, number, number], leaves: readonly (PlainCell & { height: number; paddingBottom: number })[],
+  owners: readonly Cell[], boxesByRow: ReadonlyMap<number, readonly TableBox[]>,
+  body: (page: number) => BodyBounds, paint: ReadonlyMap<string, HwpPaintedLine[]>,
+): number | undefined {
+  if (leaves.length < 2 || owners.length < 2) return;
+  const row = leaves[0].row;
+  if (owners.some(owner => owner.row !== row - 1) || leaves.some(cell => cell.isHeader || cell.row !== row ||
+      cell.colSpan !== 1 || cell.rowSpan !== 1 || cell.textDirection || cell.diagonalSlash || cell.diagonalBackSlash)) return;
+  const boxes = boxesByRow.get(row), tail = boxes?.[0];
+  if (!tail || boxes.length !== leaves.length || !(tail.h > 0)) return;
+  const end = tail.y + tail.h, sheet = body(tail.pageIndex);
+  const near = (a: number, b: number) => Math.abs(a - b) <= .15;
+  if (sheet.columns !== 1 || tail.y < sheet.top || end > sheet.bottom + .15) return;
+  const previous = boxesByRow.get(row - 1) ?? [];
+  const next = boxesByRow.get(row + 1), headers = boxesByRow.get(0)?.filter(b => b.pageIndex === tail.pageIndex + 1);
+  if (!next?.length || !headers?.length || body(tail.pageIndex + 1).columns !== 1 ||
+      !next.every(b => b.pageIndex === tail.pageIndex + 1 && headers.every(h => near(h.y + h.h,b.y)))) return;
+  let ended = false, continued = false;
+  for (const owner of owners) {
+    const pieces = previous.filter(b => b.cellIdx === owner.index);
+    const first = pieces.find(b => b.pageIndex === tail.pageIndex);
+    if (!first || !(first.y < tail.y)) return;
+    if (owner.rowSpan === 2 && pieces.length === 1 && near(first.y + first.h, end)) ended = true;
+    else if (owner.rowSpan > 2 && first.y + first.h > end && pieces.some(b =>
+      b.pageIndex === tail.pageIndex + 1 && near(b.y,next[0].y))) continued = true;
+    else return;
+  }
+  if (!ended || !continued) return;
+  const [section, paragraph, controlIndex] = address;
+  for (const leaf of leaves) {
+    const box = boxes.find(b => b.cellIdx === leaf.index);
+    if (!box || box.pageIndex !== tail.pageIndex || !near(box.y,tail.y) || !near(box.h,tail.h) ||
+        !(tail.y + leaf.height / 75 > sheet.bottom + .15) || doc.getCellParagraphCount(...address,leaf.index) !== 1) return;
+    const path = JSON.stringify([{controlIndex,cellIndex:leaf.index,cellParaIndex:0}]);
+    const metrics = JSON.parse(doc.getParagraphLineMetrics(section,paragraph,path));
+    const ink = paint.get([...address,leaf.index,0].join(':'));
+    if (!metrics.stored || metrics.controlCount || metrics.lines?.length !== 1 || ink?.length !== 1 ||
+        ink[0].page !== tail.pageIndex || ink[0].y < tail.y || !(ink[0].h > 0) ||
+        !near(ink[0].y + ink[0].h + leaf.paddingBottom / 75,end)) return;
+  }
+  return tail.h;
+}
+
 /** Repeated headers in this continuation model start on the body edge. */
 export function sourceAlignedHeaderEnds(cells: readonly Cell[], boxes: readonly CellBox[], body: (page: number) => BodyBounds) {
   const ends = new Map<number, number>();
