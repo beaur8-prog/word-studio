@@ -1301,9 +1301,11 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
           const text = outer - px(c.paddingLeft + c.paddingRight) - properties.marginLeft - properties.marginRight + Math.min(0, properties.indent);
           if (text > 0 && text <= outer && outer <= 10000) {
             reference.cellWidth = { outer, text: Math.round(text * 1000) / 1000 };
-            if ((flowOwnerCells.has(index) || final && terminalFlowOwnerCells.has(index)) &&
-                reference.ends.length > 1 && !reference.origin && !reference.nestedHanging)
+            const endsRow = final && terminalFlowOwnerCells.has(index);
+            if ((flowOwnerCells.has(index) || endsRow) && reference.ends.length > 1 && !reference.origin && !reference.nestedHanging) {
               reference.splitCell = true;
+              if (endsRow) reference.splitRowEnd = true;
+            }
             tag = tag.replace(wrap[0], ` ${hwpSourceWrapAttribute}="${escape(JSON.stringify(reference))}"`);
           }
         }

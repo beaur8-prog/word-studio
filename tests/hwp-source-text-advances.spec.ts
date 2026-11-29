@@ -472,7 +472,7 @@ test('a continuing HWP cell can recover a missing line without changing its text
         const box = () => paragraph.getBoundingClientRect();
         const before = { ends: paragraphLineOffsets(paragraph), width: box().width, height: box().height };
         const text = row.textContent;
-        restoreHwpContinuedTableLines(row, false);
+        restoreHwpContinuedTableLines(row, 'reopened-grid');
         return { before, after: { ends: paragraphLineOffsets(paragraph), width: box().width, height: box().height },
           stableText: row.textContent === text, opportunities: paragraph.querySelectorAll('wbr').length, hardBreaks: paragraph.querySelectorAll('br').length };
       });
@@ -503,7 +503,7 @@ test('a continuing HWP cell keeps a measured final line when the earlier breaks 
     const host = document.createElement('div');
     document.body.append(host);
     try {
-      return ['authored', 'unknown row', 'changed line ends', 'wide cell', 'edited text', 'unbounded ink'].map(mode => {
+      return ['authored', 'native row end', 'native unproven', 'moved row end', 'unknown row', 'changed line ends', 'wide cell', 'edited text', 'unbounded ink'].map(mode => {
         const width = mode === 'wide cell' ? 117 : 112;
         const padding = mode === 'unbounded ink' ? 0 : 4;
         host.innerHTML = '<table style="table-layout:fixed;border-collapse:collapse;width:' + (width + 56) +
@@ -512,20 +512,23 @@ test('a continuing HWP cell keeps a measured final line when the earlier breaks 
           'font:700 16px/28px Courier New,monospace">' + (mode === 'edited text' ? text + 'Z' : text) +
           '</p></td><td style="padding:0">Peer</td></tr></table>';
         const paragraph = host.querySelector('p')!, cell = paragraph.closest('td')!, row = cell.closest('tr')!;
+        if (mode === 'moved row end') cell.appendChild(document.createElement('p')).textContent = 'Later paragraph';
         const raw = paragraph.textContent;
         paragraph.dataset.hwpSourceWrap = JSON.stringify({ fingerprint: hwpWrapFingerprint(text),
           ends: mode === 'changed line ends' ? [6, 16, 20, 22] : [8, 16, 20, 22],
-          cellWidth: { outer: 112, text: 112 - padding * 2 }, splitCell: mode !== 'unknown row' || undefined });
+          cellWidth: { outer: 112, text: 112 - padding * 2 }, splitCell: mode !== 'unknown row' || undefined,
+          splitRowEnd: mode === 'native row end' || mode === 'moved row end' || undefined });
         const measure = () => ({ ends: paragraphLineOffsets(paragraph), width: cell.getBoundingClientRect().width,
           height: paragraph.getBoundingClientRect().height });
         const before = measure();
-        restoreHwpContinuedTableLines(row, false);
+        restoreHwpContinuedTableLines(row, mode.startsWith('native') || mode === 'moved row end' ? 'split-row-end' : 'reopened-grid');
         return { before, after: measure(), literal: paragraph.textContent === raw,
           hardBreaks: paragraph.querySelectorAll('br').length };
       });
     } finally { host.remove(); }
   });
-  const [authored, ...controls] = result;
+  const [authored, firstImport, ...controls] = result;
+  expect(firstImport).toEqual(authored);
   expect(authored.before.ends).toHaveLength(2);
   expect(authored.after.ends).toEqual([9, 18, 24]);
   expect(authored.after.height).toBe(authored.before.height + 28);

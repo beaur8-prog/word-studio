@@ -122,9 +122,12 @@ async function saveTwoDocxAndReopen(app, page, item, directory, selectStage) {
     await page.locator('.busy-indicator').waitFor({state: 'hidden', timeout: 180000});
     await page.evaluate(() => document.fonts.ready);
     if (process.env.WINDOWS_PAIRED_HWP_STARTS || process.env.WINDOWS_CHECK_ADJACENT_GRIDS === '1' || process.env.WINDOWS_CHECK_COLUMN_RUNS === '1' || process.env.WINDOWS_CHECK_CONTENT_ROWS === '1' || process.env.WINDOWS_CHECK_NESTED_TERMINAL === '1' || process.env.WINDOWS_CHECK_INITIAL_FORM === '1') {
+      selectStage('reopened-preview-menu-' + generation);
       await page.getByRole('button', { name:'보기', exact:true }).click();
       await page.getByRole('button', { name:'인쇄 미리보기', exact:true }).click();
-      await page.locator('.print-layout.preview .print-page').first().waitFor();
+      selectStage('reopened-preview-render-' + generation);
+      await page.locator('.print-layout.preview .print-page').first().waitFor({timeout: 240000});
+      selectStage('reopened-preview-source-starts-' + generation);
       if (process.env.WINDOWS_PAIRED_HWP_STARTS) await require('./measure-hwp-paragraph-starts.cjs')(page,item,process.env.WINDOWS_PAIRED_HWP_STARTS + '.save-' + generation);
       else if (process.env.WINDOWS_CHECK_ADJACENT_GRIDS === '1') await require('./verify-adjacent-grids.cjs')(page, item, generation);
       else if (process.env.WINDOWS_CHECK_COLUMN_RUNS === '1') await require('./verify-column-run-lines.cjs')(page, item, generation);

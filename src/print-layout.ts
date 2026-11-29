@@ -502,10 +502,10 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
     const firstFragment = continuationProof?.overhang ? undefined : continuationProof;
     const overhangRow = continuationProof?.overhang && continuationProof.rows === table.rows.length
       ? table.rows[continuationProof.row] : undefined;
-    // The independent cell witness applies to a reopened DOCX grid. When
-    // the table has a complete first-fragment witness, respect that policy.
-    const reopenedCellFlow = !firstFragment && table.hasAttribute('data-word-table-layout') &&
-      !!table.querySelector(':scope > colgroup > col');
+    // A split row's measured last paragraph can also determine the height
+    // on first import. Complete first-fragment evidence takes precedence.
+    const cellFlow = !firstFragment && table.querySelector(':scope > colgroup > col')
+      ? (table.hasAttribute('data-word-table-layout') ? 'reopened-grid' : 'split-row-end') : undefined;
     table.remove();
     const rows = Array.from(table.rows);
     const rowIndices = firstFragment?.rows === rows.length ? new WeakMap(rows.map((row, index) => [row, index])) : undefined;
@@ -590,9 +590,10 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
       });
       const verifiedPrior = nextFragment && firstFragment && rowIndices &&
         (rowIndices.get(group[0]) ?? -1) > firstFragment.row;
-      if (wordLayout.paintHwpCellLines !== false && group.length === 1 &&
-          (verifiedPrior || reopenedCellFlow && group[0].querySelector('p[data-hwp-source-wrap*="splitCell"]')))
-        restoreHwpContinuedTableLines(group[0], !!verifiedPrior);
+      const flow = verifiedPrior ? 'matched-fragment' : cellFlow;
+      if (wordLayout.paintHwpCellLines !== false && group.length === 1 && flow &&
+          (verifiedPrior || group[0].querySelector('p[data-hwp-source-wrap*="splitCell"]')))
+        restoreHwpContinuedTableLines(group[0], flow);
       if (overhangRow && originals[0] === overhangRow && group.length === 1)
         sourceTableOverhang = firstTableOverhang(part.table, group[0], content, continuationProof!, pageNumber, !!wordLayout.hwpNativeExport);
       const split = () => {
