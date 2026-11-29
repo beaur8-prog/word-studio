@@ -90,22 +90,51 @@ module.exports = async function verifyMergeBoundary(page, item, generation) {
       const cells = sheets.flatMap(s => [...s.querySelectorAll('td,th')]);
       return expected.map(({key,stored}) => {
         const cell = cells.find(c => normalize(c.textContent) === key);
-        const actual = [...cell.children].filter(el => el.tagName==='P').map(p => {
-          const walker = document.createTreeWalker(p,NodeFilter.SHOW_TEXT), lines = new Set();
-          const range = document.createRange();
+        const countLines = p => {
+          const walker=document.createTreeWalker(p,NodeFilter.SHOW_TEXT),lines=new Set(),range=document.createRange();
           while(walker.nextNode()) {
             let offset=0;
             for(const ch of walker.currentNode.data) {
               const from=offset; offset+=ch.length;
               if(!ch.trim()) continue;
-              range.setStart(walker.currentNode,from); range.setEnd(walker.currentNode,offset);
+              range.setStart(walker.currentNode,from);range.setEnd(walker.currentNode,offset);
               const r=range.getBoundingClientRect();
               if(r.width>0 && r.height>0) lines.add(Math.round(r.bottom));
             }
           }
           return lines.size;
-        });
-        return {stored,actual};
+        };
+        const paragraphs = [...cell.children].filter(el=>el.tagName==='P');
+        const actual = paragraphs.map(countLines), trials = [];
+        for(const [index,p] of paragraphs.entries()) {
+          if(stored[index]!==1 || actual[index]<=1) continue;
+          const runs=[...p.querySelectorAll('span')].filter(el=>[...el.childNodes].some(n=>n.nodeType===3 && n.textContent.trim()));
+          const scales=runs.map(el=>parseFloat(getComputedStyle(el).getPropertyValue('--word-character-scale')));
+          const scale=scales[0], css=getComputedStyle(p), hanging=parseFloat(css.marginLeft);
+          if(!runs.length || !Number.isFinite(scale) || !(scale>0 && scale<100) || !scales.every(x=>x===scale) ||
+             !Number.isFinite(hanging) || Math.abs(hanging+parseFloat(css.textIndent))>.1 || css.transform!=='none') continue;
+          const previous=p.getAttribute('style'), factor=scale/100;
+          const inkWidth=() => {
+            const range=document.createRange();range.selectNodeContents(p);
+            const rects=[...range.getClientRects()].filter(r=>r.width>0 && r.height>0);
+            const paper=p.closest('.print-page'), zoom=paper.getBoundingClientRect().width/parseFloat(getComputedStyle(paper).width);
+            return Math.round((Math.max(...rects.map(r=>r.right))-Math.min(...rects.map(r=>r.left)))*100/zoom)/100;
+          };
+          try {
+            p.style.whiteSpace='nowrap';
+            const unscaledWidth=inkWidth();
+            p.style.whiteSpace='';
+            p.style.width='calc('+(100/factor)+'% - '+(hanging/factor)+'px)';
+            p.style.textIndent=(-hanging/factor)+'px';
+            p.style.transform='scaleX('+factor+')';p.style.transformOrigin='left center';
+            const withAuthoredScale=countLines(p);
+            p.style.whiteSpace='nowrap';const scaledWidth=inkWidth();
+            trials.push({index,scale,unscaledWidth,scaledWidth,withAuthoredScale});
+          } finally {
+            if(previous===null) p.removeAttribute('style'); else p.setAttribute('style',previous);
+          }
+        }
+        return {stored,actual,trials};
       });
     },preceding);
     console.log('WINDOWS_PRECEDING_ROW_LINES '+JSON.stringify({generation,lineCounts}));
