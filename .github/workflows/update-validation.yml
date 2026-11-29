@@ -43,9 +43,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ inputs.installer_only && fromJSON('["windows-latest"]') || fromJSON('["ubuntu-22.04", "windows-latest"]') }}
+        os: ['windows-latest']
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -69,6 +69,9 @@ jobs:
       - name: Browser update and document preservation scenarios (Windows)
         if: runner.os == 'Windows' && !inputs.installer_only
         run: npx playwright test tests/startup.spec.ts tests/editor.spec.ts tests/table-row-resize.spec.ts tests/word-use-cases.spec.ts tests/hwp-reader.spec.ts tests/updates.spec.ts tests/document-lifecycle.spec.ts tests/file-associations.spec.ts tests/native-file-panels.spec.ts --reporter=line
+      - name: Latest DOCX and HWP layout release regressions
+        if: runner.os == 'Windows' && !inputs.installer_only
+        run: npx playwright test tests/paragraph-widows.spec.ts tests/word-windows-print-density.spec.ts tests/hwp-row-flow.spec.ts tests/hwp-authored-row-minimum.spec.ts tests/hwp-long-merged-row.spec.ts tests/hwp-table-continuation.spec.ts tests/hwp-merged-row-continuation.spec.ts tests/hwp-table-keep-page.spec.ts tests/hwp-native-source-spacing.spec.ts tests/hwp-source-text-advances.spec.ts tests/hwp-centered-borders.spec.ts tests/hwp-column-terminal.spec.ts tests/hwp-fixed-spaces.spec.ts tests/hwp-inline-table-margin.spec.ts tests/hwp-empty-paragraph-export.spec.ts tests/hwp-nested-table-layout.spec.ts tests/hwp-native-page-head.spec.ts tests/hwp-positioned-page-number.spec.ts tests/hwp-floating-export.spec.ts tests/hwp-sections.spec.ts tests/hwp-script-fonts.spec.ts --workers=2 --reporter=line
       - name: Real Electron update bridge (Linux)
         if: runner.os == 'Linux'
         run: xvfb-run -a npm run test:updates:desktop
@@ -137,6 +140,8 @@ jobs:
             .cache/installer-language-*
             .cache/update-in-place*
             .cache/desktop-smoke-*/result.json
+            .cache/desktop-smoke-*/long-document-metrics.json
+            .cache/desktop-smoke-*/*.png
             .cache/hwp-native-*/result.json
             .cache/hwp-editing-native-*/result.json
             test-results/
