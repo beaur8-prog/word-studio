@@ -63,7 +63,7 @@ export function authoredCellParagraphScale(paragraph: HTMLParagraphElement, pres
 function sourceHangingStyle(value: unknown, text: string, width: number, indent: number | null, scale: number | null) {
   const proof = parseHwpSourceWrap(value);
   const line = proof?.scaledCellLine;
-  if (!line?.hanging || !proof?.cellWidth || !indent || scale !== line.scale ||
+  if (!line?.hanging || !proof?.cellWidth || proof.ends.length !== 1 || !indent || scale !== line.scale ||
       Math.abs(indent - line.hanging) > .1 || !Number.isFinite(width) || Math.abs(width - proof.cellWidth.outer) > .75 ||
       normalizeHwpWrapText(text).length !== proof.ends[0] || hwpWrapFingerprint(text) !== proof.fingerprint) return;
   return cellCharacterScaleDimensions(scale, indent);

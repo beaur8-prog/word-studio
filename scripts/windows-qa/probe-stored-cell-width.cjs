@@ -2,7 +2,7 @@
 
 // Try the authored width on a disposable copy of each over-wrapped paragraph.
 // Compare visible line ends from the reader rather than trusting control offsets.
-module.exports = async function probeStoredCellWidth(page, doc, para, control, cells) {
+module.exports = async function probeStoredCellWidth(page, doc, para, control, cells, generation) {
   const normalize = s => s.normalize('NFKC').replace(/\s/gu, '');
   const items = [], paint = new Map();
   for (const {fragments, key: cellText, storedLines} of cells) {
@@ -33,8 +33,8 @@ module.exports = async function probeStoredCellWidth(page, doc, para, control, c
   const result = await page.locator('.print-layout.preview').evaluate((root, items) => {
     const key = s => s.normalize('NFKC').replace(/[\s\u0000-\u001f\ufffc]/gu, '');
     const cells = [...root.querySelectorAll('.print-content td')];
-    const totals = { compared: 0, extra: 0, scaleRestoresCount: 0, scaleRestoresEnds: 0 };
-    for (const item of items) {
+    const totals = { compared: 0, extra: 0, scaleRestoresCount: 0, scaleRestoresEnds: 0, exact: [], appliedExact: [] };
+    for (const [index, item] of items.entries()) {
       const matches = cells.filter(c => key(c.textContent) === item.cellText);
       if (matches.length !== 1) continue;
       const cell = matches[0], p = cell.querySelectorAll(':scope > p')[item.index];
@@ -61,7 +61,12 @@ module.exports = async function probeStoredCellWidth(page, doc, para, control, c
         return {lines: bands.map(b => b.text), clipped};
       };
       totals.compared++;
-      if (measure(p).lines.length <= item.lines.length) continue;
+      const actual = measure(p);
+      if (!actual.clipped && JSON.stringify(actual.lines) === JSON.stringify(item.lines)) {
+        totals.exact.push(index);
+        if (getComputedStyle(p).transform !== 'none') totals.appliedExact.push(index);
+      }
+      if (actual.lines.length <= item.lines.length) continue;
       totals.extra++;
       const css = getComputedStyle(p);
       if (css.transform !== 'none' || Math.abs(parseFloat(css.marginLeft) - item.hanging) > .15) continue;
@@ -78,5 +83,5 @@ module.exports = async function probeStoredCellWidth(page, doc, para, control, c
     }
     return totals;
   }, items);
-  console.log('WINDOWS_DISPOSABLE_WIDTH_TRIAL ' + JSON.stringify(result));
+  console.log('WINDOWS_DISPOSABLE_WIDTH_TRIAL ' + JSON.stringify({generation, ...result}));
 };

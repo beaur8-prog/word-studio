@@ -825,6 +825,53 @@ export function layoutHwpExpandedCellRows(table: HTMLTableElement) {
   }
 }
 
+/** Try the original character width only when a whole hanging paragraph has
+ * overflowed onto another line. Let the ordinary row flow decide pagination. */
+export function layoutHwpPaintedHangingLines(table: HTMLTableElement) {
+  const paragraphs = table.querySelectorAll<HTMLParagraphElement>(`td > p[${hwpSourceWrapAttribute}*="scaledCellLine"]`);
+  if (!paragraphs.length || !fixedSingleLineTable(table)) return;
+  const range = document.createRange();
+  for (const p of paragraphs) {
+    const proof = parseHwpSourceWrap(p.dataset.hwpSourceWrap), source = proof?.scaledCellLine;
+    const cell = p.parentElement, row = cell?.parentElement;
+    if (!proof?.cellWidth || proof.ends.length < 2 || !source?.hanging ||
+        !(cell instanceof HTMLTableCellElement) || !(row instanceof HTMLTableRowElement) ||
+        cell.closest('table') !== table || cell.rowSpan !== 1 || cell.colSpan !== 1 || cell.children.length < 2 ||
+        row.dataset.wordRowRule === 'exact' || !plainHwpSourceParagraph(p, false, true) ||
+        p.querySelector(excludedInline) || authoredCellParagraphScale(p) !== source.scale) continue;
+    const text = p.textContent ?? '';
+    if (hwpWrapFingerprint(text) !== proof.fingerprint || normalizeHwpWrapText(text).length !== proof.ends.at(-1)) continue;
+    const css = getComputedStyle(p), cellCss = getComputedStyle(cell);
+    const before = p.getBoundingClientRect(), bounds = cell.getBoundingClientRect();
+    const tolerance = parseFloat(cellCss.borderLeftWidth) + parseFloat(cellCss.borderRightWidth) + .65;
+    if (css.transform !== 'none' || css.textAlign !== 'left' || css.direction !== 'ltr' ||
+        css.writingMode !== 'horizontal-tb' || Math.abs(parseFloat(css.textIndent) + source.hanging) > .15 ||
+        Math.abs(parseFloat(css.marginLeft) - source.hanging) > .15 || parseFloat(css.marginRight) ||
+        Math.abs(bounds.width - proof.cellWidth.outer) > tolerance ||
+        Math.abs(before.width - proof.cellWidth.text) > tolerance ||
+        bounds.height < source.rowHeight - .5 || paragraphLineOffsets(p).length + 1 <= proof.ends.length) continue;
+    const copy = p.cloneNode(true) as HTMLParagraphElement;
+    p.replaceWith(copy);
+    let retain = false;
+    try {
+      copy.style.cssText += ';' + cellCharacterScaleDimensions(source.scale, source.hanging);
+      layoutHwpCellLines(copy);
+      const after = copy.getBoundingClientRect(), fitted = cell.getBoundingClientRect();
+      const left = fitted.left + parseFloat(cellCss.borderLeftWidth) / 2;
+      const right = fitted.right - parseFloat(cellCss.borderRightWidth) / 2;
+      range.selectNodeContents(copy);
+      const rects = [...range.getClientRects()].filter(rect => rect.width > 0 && rect.height > 0);
+      retain = copy.textContent === text && matchesStoredWrap(copy, text, proof.ends) &&
+        Math.abs(after.width - before.width) <= .15 && after.height < before.height &&
+        fitted.width === bounds.width && fitted.height <= bounds.height && fitted.height >= source.rowHeight - .5 &&
+        rects.length > 0 && rects.every(r => r.top >= fitted.top && r.bottom <= fitted.bottom) &&
+        horizontalInkFits(copy, range, {left, right}, source.scale / 100);
+    } finally {
+      if (!retain) copy.replaceWith(p);
+    }
+  }
+}
+
 /** Paint the stored width on a continued cell before the split, only if
  * it restores the observed line count with the existing face and indent. */
 export function layoutHwpAuthoredHangingCellScale(table: HTMLTableElement) {

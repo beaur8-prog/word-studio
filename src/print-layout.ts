@@ -32,7 +32,7 @@ import { layoutHwpInlineTextBoxLines } from './hwp-inline-textbox-print';
 import { hwpFloatingBoxFontFallback, hwpFloatingBoxProofSelector, layoutHwpFloatingTextBoxLines } from './hwp-floating-textbox-print';
 import { layoutNestedHwpHangingScale } from './hwp-nested-hanging-layout';
 import { layoutHwpSourceAdvances, layoutShortHwpCellWidths, layoutMixedHwpCellRuns, prepareHwpSourceFlow } from './hwp-text-advance-layout';
-import { layoutHwpAuthoredHangingCellScale, layoutHwpCellWidthFallbacks, layoutHwpCompactCellFaces, layoutHwpExpandedCellRows, layoutHwpFittedCellLineEnds, layoutHwpScaledCellLines, layoutHwpSingleCellLines, layoutHwpSourceCellLines, markHwpSourceCellLineGroups, preserveHwpCellLinesBeforeSplit, restoreHwpContinuedTableLines, sourceLineBoundaries } from './hwp-source-cell-lines';
+import { layoutHwpPaintedHangingLines, layoutHwpAuthoredHangingCellScale, layoutHwpCellWidthFallbacks, layoutHwpCompactCellFaces, layoutHwpExpandedCellRows, layoutHwpFittedCellLineEnds, layoutHwpScaledCellLines, layoutHwpSingleCellLines, layoutHwpSourceCellLines, markHwpSourceCellLineGroups, preserveHwpCellLinesBeforeSplit, restoreHwpContinuedTableLines, sourceLineBoundaries } from './hwp-source-cell-lines';
 import { clearSourceBodyEndPaint, layoutHwpAuthoredBodyLines, layoutHwpBodyLines, restoreHwpBodyBeforeKeptTable, restoreHwpBodyBeforePageBreak, sourceAuthoredTailInkBottom, sourceBodyEndBottom, sourceForcedBodyEndBottom } from './hwp-body-line-metrics';
 import { sanitizeImportedHtml } from './document-html';
 import { layoutColumns, columnGroupFits } from './column-layout';
@@ -463,6 +463,7 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
       layoutHwpExpandedCellRows(table);
       if (hwpSourceFlow?.missingCompactCellFace) layoutHwpCellWidthFallbacks(table);
       layoutHwpAuthoredHangingCellScale(table);
+      layoutHwpPaintedHangingLines(table);
       layoutHwpAuthoredCellTerminals(table);
       if (hwpSourceFlow?.missingCompactCellFace || hwpSourceFlow?.missingCompactHeaderFace)
         layoutHwpCompactCellFaces(table, hwpSourceFlow.missingCompactCellFace, hwpSourceFlow.missingCompactHeaderFace);

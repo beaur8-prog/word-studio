@@ -37,8 +37,8 @@ jobs:
           if ($inventory.Count -ne 1 -or -not $inventory[0].verified) {throw 'Expected one verified public input'}
           foreach ($version in @('baseline', 'current')) {
             $env:QA_VERSION = $version
-            $revision = if ($version -eq 'baseline') { '4bf2bd66326cd83b6861607b0deddab61fb3972c' } else { $env:GITHUB_SHA }
-            $expected = if ($version -eq 'baseline') { 'dd12b4a62da85528037776aae28865fe0fef95d3' } else { '88793d7c14b8556e753aa9d2833861102a6596e7' }
+            $revision = if ($version -eq 'baseline') { 'e24776c79c1b39f733117e999c98c4a93ed20720' } else { $env:GITHUB_SHA }
+            $expected = if ($version -eq 'baseline') { '88793d7c14b8556e753aa9d2833861102a6596e7' } else { '49b8429d1e555b817d4903b3bf3eb0bf2ccd5953' }
             git restore --source=$revision --staged --worktree src
             if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
             $tree = git write-tree
@@ -61,7 +61,7 @@ jobs:
       - name: Check for fewer surplus lines in the saved layout
         shell: pwsh
         run: python scripts/windows-qa/check-column-cell-comparison.py improvement
-      - name: Test authored widths on disposable over-wrapped paragraphs
+      - name: Check newly exact native line ends across all three layouts
         if: ${{ !cancelled() }}
         shell: pwsh
-        run: python scripts/windows-qa/check-column-cell-comparison.py trial
+        run: python scripts/windows-qa/check-column-cell-comparison.py exact

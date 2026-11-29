@@ -28,11 +28,13 @@ def main(mode):
     folder = Path(os.environ["RUNNER_TEMP"])
     before, after = [(folder / f"layout-{version}.log").read_text(encoding="utf-8-sig")
                      for version in ("baseline", "current")]
-    if mode == "trial":
-        marker = "WINDOWS_DISPOSABLE_WIDTH_TRIAL "
-        trials = [json.loads(line[len(marker):]) for line in after.splitlines() if line.startswith(marker)]
-        assert len(trials) == 1 and trials[0]["compared"] > 0
-        assert trials[0]["scaleRestoresEnds"] > 0, "The authored width alone did not restore a complete observed line pattern"
+    if mode == "exact":
+        marker = "WINDOWS_DISPOSABLE_WIDTH_TRIAL"
+        for prior, current in zip(stages(before, marker), stages(after, marker)):
+            assert prior["compared"] == current["compared"] > 0
+            old, new = set(prior["exact"]), set(current["exact"])
+            assert old <= new, "A previously exact paragraph lost an observed line end"
+            assert (new - old) & set(current["appliedExact"]), "No additional exact paragraph at the stored character width"
         return
     if mode == "stable":
         for change in stages(after, "WINDOWS_PAIRED_CELL_CHANGES"):

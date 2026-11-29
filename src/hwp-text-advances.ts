@@ -163,9 +163,10 @@ export function parseHwpSourceWrap(value: unknown): HwpSourceWrap | undefined {
           scaleRun || nestedHanging || singleCellLine || scaledCellLine || authoredCellFace || cellWidthFallback ||
           inlineTextBox || floatingBox || terminalNote || source.ends.length !== 1 || source.ends[0] !== 2)) return;
       if (scaledCellLine !== undefined && (!scaledCellLine || !cellWidth || scaleRun || nestedHanging || singleCellLine ||
-          source.ends.length !== 1 || !Number.isInteger(scaledCellLine.scale) || scaledCellLine.scale < 50 || scaledCellLine.scale >= 100 ||
+          source.ends.length > 1 && (!scaledCellLine.hanging || source.ends.length > 6 || source.ends.at(-1) > 160) ||
+          !Number.isInteger(scaledCellLine.scale) || scaledCellLine.scale < 50 || scaledCellLine.scale >= 100 ||
           !Number.isFinite(scaledCellLine.size) || scaledCellLine.size < 4 || scaledCellLine.size > 120 ||
-          !Number.isFinite(scaledCellLine.rowHeight) || scaledCellLine.rowHeight < scaledCellLine.size || scaledCellLine.rowHeight > 180 ||
+          !Number.isFinite(scaledCellLine.rowHeight) || scaledCellLine.rowHeight < scaledCellLine.size || scaledCellLine.rowHeight > (source.ends.length === 1 ? 180 : 2000) ||
           scaledCellLine.hanging !== undefined && (!Number.isFinite(scaledCellLine.hanging) ||
             scaledCellLine.hanging <= 0 || scaledCellLine.hanging >= cellWidth.text))) return;
       if (splitCell !== undefined && (splitCell !== true || !cellWidth || origin || nestedHanging ||

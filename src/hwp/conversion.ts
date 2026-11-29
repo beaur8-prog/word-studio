@@ -36,7 +36,7 @@ import { sourceCentersContinuedBorders, sourceCentersMultilineRowBorders, source
 import { sourceAlignedHeaderEnds, sourceCellAfterGaps, sourceContinuedRowReserve, sourceEmptyMergeCuts, sourceFirstTableOverhang, sourceIntactTopRow, sourceTableContinuation, sourceUnsplitHeaderStarts } from './source-table-continuation';
 import { hwpIntactRowAttribute, type HwpIntactRow } from '../hwp-intact-row';
 import { sourceCenteredCellLabels, sourceCompactContinuedCell } from './source-centered-cell-labels';
-import { sourceCellCaptionLine, sourceScaledCellLine, sourceHangingCellLine, type NativeCellInkRun } from './source-caption-cell-line';
+import { sourceCellCaptionLine, sourceScaledCellLine, sourceHangingCellLine, sourcePaintedHangingLines, type NativeCellInkRun } from './source-caption-cell-line';
 import { sourceHwpCompactCellFace, type CompactCellFacePosition } from './source-cell-face';
 import { encodeHwpCellRasterFill, hwpCellRasterFillAttribute, type HwpCellRasterPicture } from '../hwp-cell-raster-fill';
 import { hwpCenteredCellLabelsAttribute } from '../hwp-centered-cell-labels';
@@ -1591,6 +1591,24 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
             const reference = sourceScaledCellRun(doc, section, para, control, index, outer,
               outer - px(c.paddingLeft + c.paddingRight), line[0], paintedPages.get(page)!);
             if (reference) tag = tag.replace(/>$/, ` ${hwpSourceWrapAttribute}="${escape(JSON.stringify(reference))}">`);
+          }
+        }
+        if (outer && !header && cellPages.get(index)?.size === 1 && c.rowSpan === 1 && c.colSpan === 1 &&
+            !c.textDirection && !c.diagonalSlash && !c.diagonalBackSlash && properties.alignment === 'left' &&
+            !properties.marginLeft && !properties.marginRight && properties.indent < 0 && text.includes(characterScaleProperty) &&
+            doc.getCellParagraphCount(section, para, control, index) > 1) {
+          const box = pageBoxes.find(b => b.cellIdx === index);
+          const existing = tag.match(new RegExp(` ${hwpSourceWrapAttribute}="([^"]*)"`));
+          const base = existing && parseHwpSourceWrap(entities(existing[1]));
+          if (box && Math.abs(box.h - px(c.height)) <= sourceCellBoundsTolerance &&
+              (!existing || base && Object.keys(base).every(k => ['fingerprint', 'ends', 'cellWidth'].includes(k)))) {
+            const proof = sourcePaintedHangingLines(doc, section, para, control, index, cellParagraph - 1, box,
+              px(c.paddingLeft), px(c.paddingRight), -properties.indent, readCellPaint(box.pageIndex));
+            if (proof && (!base || base.fingerprint === proof.fingerprint && base.ends.length === proof.ends.length &&
+                base.ends.every((end, i) => end === proof.ends[i]))) {
+              const attribute = ` ${hwpSourceWrapAttribute}="${escape(JSON.stringify(proof))}"`;
+              tag = existing ? tag.replace(existing[0], attribute) : tag.replace(/>$/, attribute + '>');
+            }
           }
         }
         const predecessor = measuredMergePredecessors.get(index);

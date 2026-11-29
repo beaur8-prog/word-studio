@@ -55,8 +55,8 @@ module.exports = async function verifyMergeBoundary(page, item, generation) {
     }
     assert.equal(mergedTables.length,1);
     await require('./measure-merged-grid.cjs')(page,mergedTables[0],generation);
-    if (measureRowLines && generation === 2 && process.env.QA_VERSION === 'current') {
-      await require('./probe-stored-cell-width.cjs')(page, doc, mergedAddress[1], mergedAddress[2], mergedTables[0]);
+    if (measureRowLines) {
+      await require('./probe-stored-cell-width.cjs')(page, doc, mergedAddress[1], mergedAddress[2], mergedTables[0], generation);
     }
     assert.ok(previous.length, 'Expected a native page boundary immediately before a vertical merge');
     const counts = new Map();

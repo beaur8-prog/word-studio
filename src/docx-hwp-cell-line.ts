@@ -53,7 +53,7 @@ export class HwpCellParagraph extends Paragraph {
       run.push(new ImportedXmlComponent('w14:reflection', reflection).prepForXml(context));
     }
     const sourceWrap = parseHwpSourceWrap(this.sourceWrap);
-    const wrap = sourceWrap && (this.sourceSpaces || sourceWrap.ends.length === 1 || sourceWrap.nestedHanging ||
+    const wrap = sourceWrap && (this.sourceSpaces || sourceWrap.ends.length === 1 || sourceWrap.nestedHanging || sourceWrap.scaledCellLine ||
       sourceWrap.columnWidth !== undefined || sourceWrap.columnCellHeight !== undefined || sourceWrap.expandedRowHeight !== undefined ||
       sourceWrap.authoredCellFace || sourceWrap.cellWidthFallback || sourceWrap.inlineTextBox || sourceWrap.noteTerminal || sourceWrap.floatingTextBox)
       ? sourceWrap : sourceWrap?.authoredBodyLines &&

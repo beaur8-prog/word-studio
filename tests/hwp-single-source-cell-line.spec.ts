@@ -169,3 +169,73 @@ test('a centered caption fits a fractional print cell and releases its temporary
   expect(result.indent).toBeLessThan(0);
   expect(result).toMatchObject({ fits: true, single: true, literal: text, sameWidth: true, restored: true });
 });
+
+test('a multiline hanging cell restores the painted ends only while the text and dimensions match', async ({page}) => {
+  await page.goto('/');
+  const results = await page.evaluate(async () => {
+    const {layoutHwpPaintedHangingLines} = await import('/src/hwp-source-cell-lines.ts');
+    const {paragraphLineOffsets} = await import('/src/paragraph-fragments.ts');
+    const {hwpWrapFingerprint} = await import('/src/hwp-text-advances.ts');
+    const root = document.createElement('div');
+    document.body.append(root);
+    const label = 'ABCDEFGH IJKLMNOP QRSTUVWX YZabcdef';
+    try {
+      return ['source', 'edited', 'width', 'ends', 'indent', 'already fits', 'fixed height'].map(mode => {
+        const width = mode === 'already fits' ? 196 : 155;
+        root.innerHTML = '<table style="table-layout:fixed;border-collapse:collapse"><colgroup><col></colgroup>' +
+          '<tbody><tr><td style="padding:1px 2px;border:0;height:64px"><p style="margin:0;height:14px">A</p>' +
+          '<p style="margin:0 0 0 8px;text-indent:-8px;text-align:left;font:16px/20px monospace">' +
+          '<span style="--word-character-scale:80"></span></p></td></tr></tbody></table>';
+        const table = root.querySelector('table')!;
+        table.style.width = width + 'px';
+        table.querySelector('col')!.style.width = width + 'px';
+        if (mode === 'fixed height') table.rows[0].dataset.wordRowRule = 'exact';
+        const target = () => table.querySelector<HTMLParagraphElement>('p:last-child')!;
+        const before = target();
+        before.firstElementChild!.textContent = mode === 'edited' ? label + '!' : label;
+        if (mode === 'indent') before.style.textIndent = '-5px';
+        before.dataset.hwpSourceWrap = JSON.stringify({fingerprint: hwpWrapFingerprint(label),
+          ends: [mode === 'ends' ? 15 : 16, 32], cellWidth: {outer: width + (mode === 'width' ? 4 : 0), text: width - 12},
+          scaledCellLine: {scale: 80, size: 16, rowHeight: 60, hanging: 8}});
+        const lines = paragraphLineOffsets(before).length + 1;
+        layoutHwpPaintedHangingLines(table);
+        return {lines, after: paragraphLineOffsets(target()).length + 1, applied: target().style.transform,
+          preserved: target().textContent === before.textContent};
+      });
+    } finally { root.remove(); }
+  });
+  expect(results[0].lines).toBeGreaterThan(2);
+  expect(results[0]).toMatchObject({after: 2, applied: 'scaleX(0.8)', preserved: true});
+  expect(results[5].lines).toBe(2);
+  for (const control of results.slice(1)) expect(control).toMatchObject({after: control.lines, applied: '', preserved: true});
+});
+
+test('both DOCX saves retain multiline hanging cell geometry without fixed-space metadata', async ({page}) => {
+  await page.goto('/');
+  const stored = await page.evaluate(async () => {
+    const {exportDocx, importFile} = await import('/src/document-io.ts');
+    const {parseDocumentHtml} = await import('/src/extensions.ts');
+    const {hwpWrapFingerprint} = await import('/src/hwp-text-advances.ts');
+    const text = 'Editable cell text';
+    const proof = {fingerprint: hwpWrapFingerprint(text), ends: [8, 16], cellWidth: {outer: 140, text: 124},
+      scaledCellLine: {scale: 97, size: 14, rowHeight: 80, hanging: 12}};
+    const root = document.createElement('div');
+    root.innerHTML = '<table><tbody><tr><td><p>Label</p><p></p></td></tr></tbody></table>';
+    const target = root.querySelectorAll('p')[1];
+    target.textContent = text;
+    target.dataset.hwpSourceWrap = JSON.stringify(proof);
+    const base = await importFile(new File(['Label'], 'layout.txt'));
+    let doc = {...base.document, content: parseDocumentHtml(root.innerHTML)};
+    const observations = [];
+    for (let i = 0; i < 2; i++) {
+      const file = new File([await exportDocx(doc)], 'hanging-cell.docx');
+      const imported = await importFile(file);
+      root.innerHTML = imported.html!;
+      const restored = [...root.querySelectorAll('td p')].find(p => p.textContent === text);
+      observations.push(restored?.getAttribute('data-hwp-source-wrap') ? JSON.parse(restored.getAttribute('data-hwp-source-wrap')!) : null);
+      doc = {...imported.document, content: parseDocumentHtml(root.innerHTML)};
+    }
+    return {proof, observations};
+  });
+  expect(stored.observations).toEqual([stored.proof, stored.proof]);
+});
