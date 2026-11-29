@@ -121,11 +121,12 @@ async function saveTwoDocxAndReopen(app, page, item, directory, selectStage) {
     }
     await page.locator('.busy-indicator').waitFor({state: 'hidden', timeout: 180000});
     await page.evaluate(() => document.fonts.ready);
-    if (process.env.WINDOWS_CHECK_CONTENT_ROWS === '1' || process.env.WINDOWS_CHECK_NESTED_TERMINAL === '1') {
+    if (process.env.WINDOWS_CHECK_CONTENT_ROWS === '1' || process.env.WINDOWS_CHECK_NESTED_TERMINAL === '1' || process.env.WINDOWS_CHECK_INITIAL_FORM === '1') {
       await page.getByRole('button', { name:'보기', exact:true }).click();
       await page.getByRole('button', { name:'인쇄 미리보기', exact:true }).click();
       await page.locator('.print-layout.preview .print-page').first().waitFor();
       if (process.env.WINDOWS_CHECK_NESTED_TERMINAL === '1') await require('./verify-nested-terminal.cjs')(page, item, generation);
+      else if (process.env.WINDOWS_CHECK_INITIAL_FORM === '1') await require('./verify-first-form.cjs')(page, item, generation);
       else await require('./verify-content-row-heights.cjs')(page, item, generation);
       await page.locator('.print-preview-controls').getByRole('button', { name:'편집으로 돌아가기', exact:true }).click();
     }
@@ -619,6 +620,10 @@ async function main() {
       if (process.env.WINDOWS_CHECK_NESTED_TERMINAL === '1') {
         if (pages !== readerPages || pages !== previewPages) throw Error('Source/PDF pagination differs');
         await require('./verify-nested-terminal.cjs')(page, item, 0);
+      }
+      if (process.env.WINDOWS_CHECK_INITIAL_FORM === '1') {
+        if (pages !== readerPages || pages !== previewPages) throw Error('Source/PDF pagination differs');
+        await require('./verify-first-form.cjs')(page, item, 0);
       }
       const longest = await page.evaluate(start => Math.max(0, ...window.qaLongTasks
         .filter(task => task.at >= start).map(task => Math.round(task.duration))), rendererStart);

@@ -164,7 +164,7 @@ function sourceCentersPlainRows(doc: HwpDocument, section: number, paragraph: nu
  * terminal line whose em and native insets already fill its stored height. */
 function sourceCentersInlineBorders(doc: HwpDocument, section: number, paragraph: number, control: number,
   cells: Cell[], boxes: Box[], pages: number[], table: Record<string, unknown>,
-  painted: ReadonlyMap<string, HwpPaintedLine[]>): false | 'inline' | 'contentRows' {
+  painted: ReadonlyMap<string, HwpPaintedLine[]>): false | 'inline' | 'contentRows' | 'initialFormRows' {
   if (pages.length !== 1 || boxes.length !== cells.length ||
       cells.some(cell => ![0, 1, 8].includes(cell.borderTop?.type) || ![0, 1, 8].includes(cell.borderBottom?.type))) return false;
   const page = JSON.parse(doc.getPageInfo(pages[0]));
@@ -174,7 +174,67 @@ function sourceCentersInlineBorders(doc: HwpDocument, section: number, paragraph
   if (byCell.size !== cells.length || !boxes.every(box => box.y >= top - .1 && box.y + box.h <= bottom + .1)) return false;
   if (sourceCentersStoredInlineRows(doc, section, paragraph, control, table, cells, byCell, painted)) return 'inline';
   if (table.pageBreak === 2 && sourceCentersPlainRows(doc, section, paragraph, control, cells, byCell, painted)) return 'contentRows';
+  if (section === 0 && paragraph === 0 && pages[0] === 0 && table.pageBreak === 2 &&
+      table.vertOffset === 0 && Number(table.outerTop) > 0 &&
+      sourceStartsWithEntryRows(doc, control, table, cells, byCell, top)) return 'initialFormRows';
   return false;
+}
+
+/** The first inline object owns its leading inset. In an empty entry row,
+ * the original line pitches and both cell insets may already fill the
+ * entire measured row, from the centre of one rule to the next. */
+function sourceStartsWithEntryRows(doc: HwpDocument, control: number, table: Record<string, unknown>,
+  cells: Cell[], boxes: Map<number, Box>, bodyTop: number) {
+  const close = (a: number, b: number) => Math.abs(a - b) <= sourceCellBoundsTolerance;
+  const outerTop = Number(table.outerTop) / 75, outerBottom = Number(table.outerBottom) / 75;
+  let top = Infinity, bottom = -Infinity;
+  for (const box of boxes.values()) { top = Math.min(top, box.y); bottom = Math.max(bottom, box.y + box.h); }
+  if (!close(top, bodyTop + outerTop) || doc.getTextRange(0, 0, 0, 0xffffffff) !== '') return false;
+  const host = JSON.parse(doc.getParagraphLineMetrics(0, 0, '[]'));
+  if (!host.stored || host.lines?.length !== 1 || host.tables?.length !== 1 || host.tables[0].index !== control ||
+      !host.tables[0].inline || host.lines[0].verticalPosition !== 0 || host.lines[0].textStart !== 0 ||
+      !close(host.lines[0].height, bottom - top + outerTop + outerBottom)) return false;
+  const properties = JSON.parse(doc.getParaPropertiesAt(0, 0));
+  if (properties.spacingBefore || properties.spacingAfter ||
+      JSON.parse(doc.getControls()).some((item: { list: number; para: number; ctrlId: string; controlIndex: number }) =>
+        item.list === 0 && item.para === 0 && item.controlIndex !== control &&
+        !['secd', 'cold', 'pgnp'].includes(item.ctrlId))) return false;
+
+  const rows = new Map<number, Cell[]>();
+  for (const cell of cells) {
+    const row = rows.get(cell.row) ?? [];
+    row.push(cell);
+    rows.set(cell.row, row);
+  }
+  let tight = false;
+  for (const row of rows.values()) {
+    if (row.some(cell => cell.isHeader || cell.rowSpan !== 1)) continue;
+    const counts = row.map(cell => doc.getCellParagraphCount(0, 0, control, cell.index));
+    if (!counts.some(count => count > 1) || counts.some(count => count < 1 || count > 64)) continue;
+    const stories = row.map((cell, index) => Array.from({ length: counts[index] }, (_, cellParaIndex) =>
+      JSON.stringify([{ controlIndex: control, cellIndex: cell.index, cellParaIndex }])));
+    if (stories.some(story => story.some(path => doc.getTextInCellByPath(0, 0, path, 0, 0xffffffff) !== ''))) continue;
+    for (const [index, story] of stories.entries()) {
+      const cell = row[index], box = boxes.get(cell.index)!;
+      if (story.length < 2) continue;
+      if (box.row !== cell.row || !close(box.h, cell.height / 75) || cell.borderTop.type !== 1 ||
+          cell.borderBottom.type !== 1 || !(cell.paddingTop > 0 && cell.paddingBottom > 0)) return false;
+      let next = 0, end = 0;
+      for (const [p, path] of story.entries()) {
+        const { stored, controlCount, lines } = JSON.parse(doc.getParagraphLineMetrics(0, 0, path));
+        const props = JSON.parse(doc.getCellParaPropertiesAt(0, 0, control, cell.index, p));
+        if (!stored || controlCount || lines?.length !== 1 || !(lines[0].height > 0) ||
+            !close(lines[0].verticalPosition, next) || !close(lines[0].height, lines[0].textHeight) ||
+            props.spacingBefore || props.spacingAfter) return false;
+        end = lines[0].verticalPosition + lines[0].height;
+        next = end + lines[0].spacing;
+      }
+      const used = end + (cell.paddingTop + cell.paddingBottom) / 75;
+      if (used > box.h + sourceCellBoundsTolerance) return false;
+      tight ||= close(used, box.h);
+    }
+  }
+  return tight;
 }
 
 function sourceCentersStoredInlineRows(doc: HwpDocument, section: number, paragraph: number, control: number,
@@ -249,7 +309,7 @@ function sourceCentersStoredInlineRows(doc: HwpDocument, section: number, paragr
  * the source heights before using that convention in our collapsed grid. */
 export function sourceCentersTableBorders(doc: HwpDocument, section: number, paragraph: number, control: number,
   table: Record<string, unknown>, cells: Cell[], boxes: Box[], singleColumn: (page: number) => boolean,
-  painted: ReadonlyMap<string, HwpPaintedLine[]>): boolean | 'inline' | 'contentRows' {
+  painted: ReadonlyMap<string, HwpPaintedLine[]>): boolean | 'inline' | 'contentRows' | 'initialFormRows' {
   if (!table.repeatHeader || table.hasCaption || table.cellSpacing !== 0 ||
     table.vertRelTo !== 'Para' || table.vertAlign !== 'Top' || table.textWrap !== 'TopAndBottom') return false;
   const pages = [...new Set(boxes.map(box => box.pageIndex))];

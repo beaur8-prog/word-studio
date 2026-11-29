@@ -28,13 +28,13 @@ jobs:
         with: {dotnet-version: '8.0.x'}
       - run: npm ci
       - run: npx playwright install --with-deps chromium
-      - name: Verify complete native nested-table bounds and editable spacing
-        run: npx playwright test tests/hwp-nested-terminal-witness.spec.ts tests/hwp-nested-height.spec.ts tests/hwp-terminal-nested-carrier.spec.ts --reporter=line --workers=1
+      - name: Verify native form row pitches and editable table borders
+        run: npx playwright test tests/hwp-initial-entry-rows.spec.ts tests/hwp-centered-borders.spec.ts --reporter=line --workers=1
       - name: Validate all generated DOCX files
         shell: pwsh
         run: |
           $files = @(Get-ChildItem test-results -Filter '*.docx' -Recurse)
-          if ($files.Count -ne 20) { throw 'Missing saved test files' }
+          if ($files.Count -ne 8) { throw 'Missing saved test files' }
           $directory = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/table-docx"
           for ($i=0; $i -lt $files.Count; $i++) { Copy-Item -LiteralPath $files[$i].FullName -Destination (Join-Path $directory "textbox-save-$i.docx") }
           dotnet run --project scripts/word-openxml-validator -- $directory.FullName $files.Count *> "$env:RUNNER_TEMP/table-sdk.log"
@@ -47,7 +47,7 @@ jobs:
     env:
       WINDOWS_FORCE_DEVICE_SCALE: '1'
       WINDOWS_NATIVE_DOCX_AFTER_PRINT: '1'
-      WINDOWS_CHECK_NESTED_TERMINAL: '1'
+      WINDOWS_CHECK_INITIAL_FORM: '1'
     steps:
       - uses: actions/checkout@v4
         with: {persist-credentials: false}
@@ -59,15 +59,15 @@ jobs:
       - run: node node_modules/electron/install.js
       - name: Check the exact renderer source tree
         shell: pwsh
-        run: if ((git rev-parse HEAD:src) -ne 'ca7527da05a25df980a69290e41d8c3db9863864') {throw 'Unexpected renderer'}
+        run: if ((git rev-parse HEAD:src) -ne '84384ecb3ac3a0f04c29f7cfcbac97d3909e42c1') {throw 'Unexpected renderer'}
       - run: npm run package:win:dir
       - name: Print the verified public originals, then save and reopen each DOCX twice
         shell: pwsh
         run: |
           $env:WORD_STUDIO_EXECUTABLE = (Resolve-Path 'release/windows/Word Studio/Word Studio.exe').Path
           $env:WINDOWS_NATIVE_DOCX_DIR = "$env:RUNNER_TEMP/actual-drawings"
-          $folder = "$env:RUNNER_TEMP/original-nested"
-          python scripts/windows-qa/fetch-public-inputs.py public-1 $folder --ids law-request
+          $folder = "$env:RUNNER_TEMP/original-form"
+          python scripts/windows-qa/fetch-public-inputs.py public-1 $folder --ids law-register
           if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
           $env:WINDOWS_PUBLIC_QA_INVENTORY = "$folder/inventory.json"
           $inventory = @(Get-Content $env:WINDOWS_PUBLIC_QA_INVENTORY -Raw | ConvertFrom-Json)

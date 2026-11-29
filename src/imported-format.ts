@@ -268,6 +268,9 @@ export class StudioTableView extends TableView {
     if (gap) this.table.dataset.hwpTableTopGap = String(gap); else delete this.table.dataset.hwpTableTopGap;
     const centered = this.node.attrs.hwpCenteredBorders;
     const inlineGrid = isHwpInlineBorderMode(centered) && !anchor;
+    const leading = centered === 'initialFormRows' && !anchor ? hwpInlineTableTop(this.node.attrs.hwpInlineTableTop) : undefined;
+    if (leading !== undefined) this.dom.style.setProperty('--hwp-first-table-top', `${leading / 75}px`);
+    else this.dom.style.removeProperty('--hwp-first-table-top');
     const repeatedGrid = repeated && (!anchor || anchor.reference === 'paragraph' && !anchor.wrap);
     if (inlineGrid || repeatedGrid && (centered === true || centered === 'inline' || centered === 'continuation'))
       this.table.dataset.hwpCenteredBorders = String(centered);

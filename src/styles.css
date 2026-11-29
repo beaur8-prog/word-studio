@@ -1170,6 +1170,10 @@ table[data-hwp-centered-borders-active="true"] > :is(thead, tbody) > tr > :is(td
 .print-page { position: relative; box-sizing: border-box; background: white; color: #242932; margin: 0 auto 24px; box-shadow: 0 4px 22px #0003; overflow: hidden; }
 .print-layout .print-content { position: absolute; padding: 0; min-height: 0; box-sizing: border-box; color: #242932; font-size: 11pt; overflow: visible; }
 .print-content > :first-child { margin-top: 0; }
+:is(.tiptap, .tiptap > .document-section-content:first-child > .section-editable) > .tableWrapper:first-child:has(> table[data-hwp-centered-borders="initialFormRows"]),
+.print-page[data-page="1"] .print-content > table[data-hwp-centered-borders="initialFormRows"]:first-child {
+  margin-top: var(--hwp-first-table-top, 0px);
+}
 .print-content table { width: 100%; }
 .print-header, .print-footer { position: absolute; color: #737c86; font: 9pt 'Malgun Gothic', sans-serif; white-space: pre-wrap; overflow: hidden; }
 .print-footer { display: flex; justify-content: space-between; gap: 20px; }
