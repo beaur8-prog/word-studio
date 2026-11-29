@@ -1,7 +1,7 @@
 export type AuthoredNativeTableFragment = { page: number; x: number; y: number; width: number; bodyWidth: number;
   paperHeight: number; rows: number; columns: number; top: number; bottom: number; left: number; right: number;
   fingerprint: string };
-export type TableAnchor = { x: number; y: number; bottom: number; reference?: 'paragraph'; horizontal?: 'margin'; horizontalAlign?: 'center'; overlay?: 'page-bottom' | 'paper-bottom'; wrap?: 'right'; right?: number; nativeFirstFragment?: AuthoredNativeTableFragment };
+export type TableAnchor = { x: number; y: number; bottom: number; reference?: 'paragraph'; horizontal?: 'margin'; horizontalAlign?: 'center'; overlay?: 'page-bottom' | 'paper-bottom'; avoidText?: true; wrap?: 'right'; right?: number; nativeFirstFragment?: AuthoredNativeTableFragment };
 export const paragraphTableNamespace = 'urn:wordstudio:paragraph-table:1';
 
 export function hwpTableTopGap(value: unknown, anchor?: TableAnchor): number | undefined {
@@ -32,11 +32,12 @@ export function tableAnchor(value: unknown): TableAnchor | undefined {
       (a.reference === undefined || a.reference === 'paragraph') && (a.horizontal === undefined || a.horizontal === 'margin') &&
       (a.horizontalAlign === undefined || a.horizontalAlign === 'center' && a.horizontal === 'margin' && a.x === 0 && !a.reference && !a.overlay && !a.wrap) &&
       (a.overlay === undefined || ['page-bottom', 'paper-bottom'].includes(a.overlay) && !a.reference && !a.horizontal) &&
+      (a.avoidText === undefined || a.avoidText === true && !!a.overlay) &&
       (a.wrap === undefined || a.wrap === 'right' && a.reference === 'paragraph' && a.horizontal === 'margin' && !a.overlay && a.y === 0 && Number.isFinite(a.right) && a.right >= 0 && a.right <= 1000)) {
       const fragment = a.reference === 'paragraph' && a.horizontal === 'margin' && !a.wrap && nativeFirstFragment(a.nativeFirstFragment);
       return { x: a.x, y: a.y, bottom: a.bottom, ...(a.reference ? { reference: a.reference } : {}), ...(a.horizontal ? { horizontal: a.horizontal } : {}),
         ...(a.horizontalAlign ? { horizontalAlign: a.horizontalAlign } : {}), ...(a.overlay ? { overlay: a.overlay } : {}),
-        ...(a.wrap ? { wrap: a.wrap, right: a.right } : {}), ...(fragment ? { nativeFirstFragment: fragment } : {}) };
+        ...(a.avoidText ? {avoidText:true as const} : {}), ...(a.wrap ? { wrap: a.wrap, right: a.right } : {}), ...(fragment ? { nativeFirstFragment: fragment } : {}) };
     }
   } catch { /* Unsupported floating settings retain ordinary flow. */ }
 }

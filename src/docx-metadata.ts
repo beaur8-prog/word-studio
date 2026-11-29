@@ -427,6 +427,8 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
             }
             const overlayPosition = sourceTable.getAttributeNS(paragraphTableNamespace, 'overlayPosition');
             if (stored?.overlay && floating && overlayPosition && overlayPosition.length < 500 &&
+              (!stored.avoidText || val(child(child(sourceTable, 'tblPr'), 'tblOverlap'), 'val') === 'never' &&
+                Number(val(floating, 'leftFromText')) > 0 && Number(val(floating, 'rightFromText')) > 0) &&
               val(floating, 'horzAnchor') === 'page' && val(floating, 'vertAnchor') === 'page' &&
               !val(floating, 'tblpXSpec') && !val(floating, 'tblpYSpec')) {
               try {
