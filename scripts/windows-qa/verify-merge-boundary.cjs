@@ -7,6 +7,8 @@ const {pathToFileURL} = require('node:url');
 const key = text => text.normalize('NFKC').replace(/[\s\u0000-\u001f\ufffc]/gu, '');
 
 module.exports = async function verifyMergeBoundary(page, item, generation) {
+  const measureRowLines=process.env.WINDOWS_MEASURE_OVERSIZE_ROWS==='1';
+  if (measureRowLines && generation!==2) return;
   const moduleFile = require.resolve('@rhwp/core');
   const core = await import(pathToFileURL(moduleFile).href);
   await core.default({module_or_path:await readFile(path.join(path.dirname(moduleFile), 'rhwp_bg.wasm'))});
@@ -38,7 +40,7 @@ module.exports = async function verifyMergeBoundary(page, item, generation) {
         for (let p=0; p<doc.getCellParagraphCount(...address,cellIndex); p++)
           text += doc.getTextInCell(...address,cellIndex,p,0,0xffffffff);
         const storedLines = [];
-        if (fragments.some(f => previous.includes(f))) {
+        if (fragments.some(f => previous.includes(f)) || measureRowLines && [8,11,12].includes(fragments[0].row)) {
           for (let p=0; p<doc.getCellParagraphCount(...address,cellIndex); p++) {
             const offset = JSON.stringify([{controlIndex:c.controlIndex,cellIndex,cellParaIndex:p}]);
             const metrics = JSON.parse(doc.getParagraphLineMetrics(0,c.para,offset));

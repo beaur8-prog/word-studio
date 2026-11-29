@@ -91,6 +91,50 @@ module.exports = async function measureMergedGrid(page, source, generation) {
   }
   align(0,0,new Map(),source.map(()=>''));
   assert.ok(solutions,'Could not reconstruct every logical cell and its text');
+  if(process.env.WINDOWS_MEASURE_OVERSIZE_ROWS==='1'){
+    const targets=[];
+    for(const [id,owner] of physicalOwners){
+      const cell=source[owner], box=cell.fragments[0];
+      if([8,11,12].includes(box.row) && cell.fragments.length===1 && box.rowSpan===1)
+        targets.push({id,owner,row:box.row,col:box.col,stored:cell.storedLines,key:cell.key});
+    }
+    const compared=await page.locator('.print-layout.preview .print-page').evaluateAll((pages,{header,targets})=>{
+      const norm=s=>s.normalize('NFKC').replace(/[\s\u0000-\u001f\ufffc]/gu,'');
+      const byId=new Map(targets.map(t=>[t.id,t])), measurements=[];
+      let id=0;
+      for(const page of pages) {
+        const zoom=page.getBoundingClientRect().width/parseFloat(getComputedStyle(page).width);
+        for(const table of page.querySelectorAll('.print-content table')){
+          if(JSON.stringify([...table.rows[0].cells].map(c=>norm(c.textContent)))!==JSON.stringify(header)) continue;
+          for(const row of table.rows) for(const cell of row.cells){
+            const target=byId.get(id++);
+            if(!target || norm(cell.textContent)!==target.key) continue;
+            const paragraphs=[...cell.children].filter(p=>p.tagName==='P').map(p=>{
+              const walker=document.createTreeWalker(p,NodeFilter.SHOW_TEXT),range=document.createRange(),bands=[];
+              while(walker.nextNode()){
+                const node=walker.currentNode;let offset=0;
+                for(const ch of node.data){
+                  const start=offset;offset+=ch.length;if(!ch.trim())continue;
+                  range.setStart(node,start);range.setEnd(node,offset);
+                  const b=range.getBoundingClientRect();if(!b.width||!b.height)continue;
+                  const middle=(b.top+b.bottom)/2;
+                  if(!bands.some(line=>Math.abs(line.middle-middle)<Math.min(line.height,b.height)*.45))
+                    bands.push({middle,height:b.height});
+                }
+              }
+              const css=getComputedStyle(p),round=x=>Math.round(x*100)/100;
+              return {lines:bands.length,height:round(p.getBoundingClientRect().height/zoom),marginTop:parseFloat(css.marginTop),
+                marginBottom:parseFloat(css.marginBottom),lineHeight:parseFloat(css.lineHeight)};
+            });
+            measurements.push({row:target.row,col:target.col,stored:target.stored,paragraphs});
+          }
+        }
+      }
+      return measurements;
+    },{header,targets});
+    assert.equal(compared.length,targets.length,'Could not identify every intact target cell');
+    console.log('WINDOWS_OVERSIZE_ROW_PARAGRAPHS '+JSON.stringify({generation,compared}));
+  }
   // One ordinary cell per logical row gives a distinct vertical boundary.
   // Select by native grid coordinates to avoid mixing merged owner heights.
   const cellsById=new Map();

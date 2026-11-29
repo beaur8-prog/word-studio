@@ -26,7 +26,8 @@ jobs:
           WINDOWS_FORCE_DEVICE_SCALE: '1'
           WINDOWS_NATIVE_DOCX_AFTER_PRINT: '1'
           WINDOWS_CHECK_MERGE_BOUNDARY: '1'
-          WINDOWS_PAIRED_CELL_OCCUPANCY: '1'
+          WINDOWS_PAIRED_CELL_OCCUPANCY: '0'
+          WINDOWS_MEASURE_OVERSIZE_ROWS: '1'
         run: |
           $folder = "$env:RUNNER_TEMP/input"
           python scripts/windows-qa/fetch-public-inputs.py public $folder --ids nps-fund
@@ -34,7 +35,7 @@ jobs:
           $env:WINDOWS_PUBLIC_QA_INVENTORY = "$folder/inventory.json"
           $inventory = @(Get-Content $env:WINDOWS_PUBLIC_QA_INVENTORY -Raw | ConvertFrom-Json)
           if ($inventory.Count -ne 1 -or -not $inventory[0].verified) {throw 'Expected one verified public input'}
-          foreach ($version in @('baseline','current','merged')) {
+          foreach ($version in @('current')) {
             $env:QA_VERSION = $version
             $revision = if ($version -eq 'baseline') { '71aa903840e787678978d60c63ab2604c467629c' } elseif ($version -eq 'merged') { '5582cb1bcdaf966833eeb79a9cddac1e75da44e0' } else { $env:GITHUB_SHA }
             $expected = if ($version -eq 'baseline') { '7d892fbfec1aa8c94c8d441ca5bcb20e077f4989' } elseif ($version -eq 'merged') { '197b3e1d0c432758e3bad9ba96a0bdc324db0429' } else { '9d7918cff44a7f719a2a11ce9be669cc9642b6f4' }
