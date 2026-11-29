@@ -8,7 +8,7 @@ import { prefersIntactCenteredRow, rowCanContinue, rowSplitPolicy } from './row-
 import { matchesHwpIntactTopRow } from './hwp-intact-row';
 import { documentScale } from './document-scale';
 import { Extension } from '@tiptap/core';
-import { Plugin, PluginKey } from '@tiptap/pm/state';
+import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state';
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 import type { Node as PMNode } from '@tiptap/pm/model';
 import { imageOutsidePaper, imageFloating } from './image-floating';
@@ -215,6 +215,7 @@ export const Pagination = Extension.create({
       props: { decorations: state => key.getState(state) },
       view(view) {
         let scheduled = 0, signature = '', lastDocument: PMNode | undefined;
+        let deferredCaret: number | undefined;
         const overlays = document.createElement('div'); overlays.className = 'pagination-headers'; overlays.setAttribute('aria-hidden', 'true');
         const centeredBorderStyle = document.createElement('style'); document.head.append(centeredBorderStyle);
         const calculate = () => {
@@ -225,6 +226,22 @@ export const Pagination = Extension.create({
           scheduled = requestAnimationFrame(() => {
             scheduled = 0;
             if (editorLayoutSuspended() || !view.dom.isConnected || view.composing || view.dom.classList.contains('table-row-resizing')) return;
+            // A click can move the native caret before ProseMirror receives
+            // selectionchange. Replacing page widgets in that frame restores
+            // the old model selection and sends typing to the previous cell.
+            const selection = view.dom.ownerDocument.getSelection();
+            const node = selection?.focusNode;
+            if (view.hasFocus() && selection?.isCollapsed && node?.nodeType === Node.TEXT_NODE &&
+                node.parentElement?.closest('td,th') && view.dom.contains(node) &&
+                view.state.selection instanceof TextSelection && view.state.selection.empty) {
+              const caret = view.posAtDOM(node, selection.focusOffset);
+              if (caret !== view.state.selection.head && caret !== deferredCaret) {
+                deferredCaret = caret;
+                calculate();
+                return;
+              }
+            }
+            deferredCaret = undefined;
             const sheet = view.dom.closest<HTMLElement>('.document-stack'); if (!sheet) return;
             // Column prefixes depend on the previous page gaps. Resolve them
             // before measuring; min-height can keep the root's ResizeObserver
