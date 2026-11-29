@@ -265,6 +265,10 @@ export function restoreUniformLatinMetrics(html: string, text: string, run: HwpF
   };
 }
 
+// ColumnDef is a layout marker. The clipboard emits a comment for it, but
+// the character-shape ranges and the selectable story both count text only.
+export const hwpRunObject = /<(?:img|table)\b|<!--\s*rhwp:(?!\s*셀 안 ColumnDef\s+컨트롤)/i;
+
 export function restoreScriptFonts(html: string, source: string, runs: readonly HwpFontRun[], inColumns = false,
   latinFaces?: readonly (string | undefined)[]): string {
   const nativeLatin = (run: HwpFontRun) => latinFaces?.[run.charShapeId ?? -1] || run.fonts[1];
@@ -278,7 +282,7 @@ export function restoreScriptFonts(html: string, source: string, runs: readonly 
   if (!source || !(differentFaces || differentSizes || differentTracking || differentWidths)) return html;
   // Such fragments contain non-text positions and possibly very large image
   // payloads. Text-only ranges on either side are restored separately.
-  if (/<(?:img|table)\b|<!--\s*rhwp:/i.test(html)) return html;
+  if (hwpRunObject.test(html)) return html;
   const tokens = textTokens(html);
   // Controls/field labels can have different logical positions from HTML.
   // Keep those fragments untouched rather than assigning a face by a guess.

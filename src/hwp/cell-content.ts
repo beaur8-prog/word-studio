@@ -5,7 +5,7 @@ import { strFromU8 } from 'fflate';
 import { serializedParts } from './serialized-parts';
 import { hwpBookmark, hwpPageReferenceLink, hwpTabAttribute, hwpTabDefinitions } from './text-navigation';
 import type { DocumentTabStop } from '../document-tabs';
-import { preserveHwpSourceSpaces, restoreScriptFonts, sourceFontRuns, type HwpScriptTypography } from './script-fonts';
+import { hwpRunObject, preserveHwpSourceSpaces, restoreScriptFonts, sourceFontRuns, type HwpScriptTypography } from './script-fonts';
 import { restoreHwpFixedSpaces } from './fixed-spaces';
 
 export type CellPath = { controlIndex: number; cellIndex: number; cellParaIndex: number }[];
@@ -228,7 +228,7 @@ export function restoreCellContent(doc: HwpDocument, section: number, para: numb
   const fontCache = new Map<number, HwpScriptTypography>();
   const scriptFonts = (content: string, path: CellPath, key: string) => {
     // Do not tokenize inline object payloads or guess text/control offsets.
-    if (/<(?:img|table)\b|<!--\s*rhwp:/i.test(content)) return content;
+    if (hwpRunObject.test(content)) return content;
     try {
       const json = JSON.stringify(path), text = doc.getTextInCellByPath(section, para, json, 0, 0xffffffff);
       if (!text) return content;

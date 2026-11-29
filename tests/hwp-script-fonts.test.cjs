@@ -86,6 +86,20 @@ test('inline objects keep their original fragment even if visible text alone mat
   assert.equal(restoreScriptFonts(html, 'abc', run('abc')), html);
 });
 
+test('a cell column definition has no text advance in a character-shape run', () => {
+  const marker = '<!-- rhwp: 셀 안 ColumnDef 컨트롤은 클립보드 HTML 내보내기 미지원 - 경고: 내용 생략됨 -->';
+  const text = '표 안의 글자';
+  const run = [{ start: 0, end: text.length, fonts: Array(7).fill('Test Gothic'), widths: Array(7).fill(97) }];
+  for (const html of [`<p>${marker}<span>${text}</span></p>`, `<p><span>${text}</span></p>${marker}`]) {
+    const formatted = restoreScriptFonts(html, text, run);
+    assert.ok(formatted.includes('--word-character-scale:97;'));
+    assert.equal(formatted.replace('<span style="--word-character-scale:97;">' + text + '</span>', text), html);
+    assert.equal(restoreScriptFonts(html, text + '!', run), html);
+    const withField = html.replace(marker, marker + '<!-- rhwp: 셀 안 Field 컨트롤 -->');
+    assert.equal(restoreScriptFonts(withField, text, run), withField);
+  }
+});
+
 
 test('a known base script face does not inherit the native combined fallback list', () => {
   const source = '한글 Latin';

@@ -8,7 +8,7 @@ const key = text => text.normalize('NFKC').replace(/[\s\u0000-\u001f\ufffc]/gu, 
 
 module.exports = async function verifyMergeBoundary(page, item, generation) {
   const measureRowLines=process.env.WINDOWS_MEASURE_OVERSIZE_ROWS==='1';
-  if (measureRowLines && generation!==2) return;
+  if (measureRowLines && generation!==2 && process.env.WINDOWS_PAIRED_CELL_OCCUPANCY!=='1') return;
   const moduleFile = require.resolve('@rhwp/core');
   const core = await import(pathToFileURL(moduleFile).href);
   await core.default({module_or_path:await readFile(path.join(path.dirname(moduleFile), 'rhwp_bg.wasm'))});
@@ -18,6 +18,7 @@ module.exports = async function verifyMergeBoundary(page, item, generation) {
     assert.equal(doc.getSectionCount(), 1, 'This fixture uses a single section');
     const source = [];
     const previous = [], mergedTables = [];
+    let mergedAddress;
     for (const c of controls) {
       const address = [0, c.para, c.controlIndex];
       const boxes = JSON.parse(doc.getTableCellBboxes(...address));
@@ -50,10 +51,13 @@ module.exports = async function verifyMergeBoundary(page, item, generation) {
         tableCells.push({key:key(text),fragments,storedLines});
       }
       source.push(...tableCells);
-      if (previous.length > beforeCount) mergedTables.push(tableCells);
+      if (previous.length > beforeCount) { mergedTables.push(tableCells); mergedAddress = address; }
     }
     assert.equal(mergedTables.length,1);
     await require('./measure-merged-grid.cjs')(page,mergedTables[0],generation);
+    if (measureRowLines && generation === 2 && process.env.QA_VERSION === 'current') {
+      await require('./probe-stored-cell-width.cjs')(page, doc, mergedAddress[1], mergedAddress[2], mergedTables[0]);
+    }
     assert.ok(previous.length, 'Expected a native page boundary immediately before a vertical merge');
     const counts = new Map();
     for (const c of source) counts.set(c.key,(counts.get(c.key)||0)+1);
