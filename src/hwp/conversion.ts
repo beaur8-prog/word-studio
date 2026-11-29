@@ -648,7 +648,13 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
         const box = band.find(b => b.cellIdx === cell.index);
         if (!box || cell.textDirection || cell.diagonalSlash || cell.diagonalBackSlash) continue;
         const gaps = sourceCellAfterGaps(doc, [section,para,control,cell.index], box, px(cell.paddingTop), px(cell.paddingBottom), splitCellLines);
-        if (gaps) beforeByCell.set(cell.index, gaps);
+        // The native row already includes this clearance. A font that wraps the
+        // same text to an extra line must be free to exceed it without also
+        // adding the source gaps on top of its larger content height.
+        if (gaps) {
+          rows[row] = Math.max(rows[row], first.h);
+          break;
+        }
       }
     }
   }

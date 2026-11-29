@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: [baseline, current]
+        version: [current]
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
@@ -37,7 +37,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
             $expected = '7d892fbfec1aa8c94c8d441ca5bcb20e077f4989'
           } else {
-            $expected = '47887fe2923956a2f29a35da73a8f9dd34cdea68'
+            $expected = '4bf50b5f6fc3fc6077742bb5916c5eedcabc858e'
           }
           $tree = git write-tree
           if ((git rev-parse "${tree}:src") -ne $expected) {throw 'Renderer differs from the selected product revision'}

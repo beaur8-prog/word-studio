@@ -36,7 +36,15 @@ module.exports = async function verifyMergeBoundary(page, item, generation) {
         let text = '';
         for (let p=0; p<doc.getCellParagraphCount(...address,cellIndex); p++)
           text += doc.getTextInCell(...address,cellIndex,p,0,0xffffffff);
-        source.push({key:key(text),fragments});
+        const storedLines = [];
+        if (fragments.some(f => previous.includes(f))) {
+          for (let p=0; p<doc.getCellParagraphCount(...address,cellIndex); p++) {
+            const offset = JSON.stringify([{controlIndex:c.controlIndex,cellIndex,cellParaIndex:p}]);
+            const metrics = JSON.parse(doc.getParagraphLineMetrics(0,c.para,offset));
+            storedLines.push(metrics.stored ? metrics.lines.length : null);
+          }
+        }
+        source.push({key:key(text),fragments,storedLines});
       }
     }
     assert.ok(previous.length, 'Expected a native page boundary immediately before a vertical merge');
@@ -56,7 +64,7 @@ module.exports = async function verifyMergeBoundary(page, item, generation) {
       printed.get(k).push(c);
     }
     let fixed = 0, found = 0, samePage = 0;
-    const precedingHeightErrors = [];
+    const precedingHeightErrors = [], preceding = [];
     for (const c of source) {
       if (!c.key || counts.get(c.key)!==1 || c.fragments.length!==1 || c.fragments[0].rowSpan!==1) continue;
       fixed++;
@@ -66,9 +74,36 @@ module.exports = async function verifyMergeBoundary(page, item, generation) {
       const b = c.fragments[0], match = matches[0];
       if (match.pageIndex!==b.pageIndex) continue;
       samePage++;
-      if (previous.includes(b)) precedingHeightErrors.push(Math.round((match.height-b.h)*100)/100);
+      if (previous.includes(b)) {
+        precedingHeightErrors.push(Math.round((match.height-b.h)*100)/100);
+        preceding.push({key:c.key, stored:c.storedLines});
+      }
     }
     assert.ok(precedingHeightErrors.length, 'Expected an unambiguous cell in the row preceding the merged group');
+    const lineCounts = await page.locator('.print-layout.preview .print-content').evaluateAll((sheets, expected) => {
+      const normalize = s => s.normalize('NFKC').replace(/[\s\u0000-\u001f\ufffc]/gu, '');
+      const cells = sheets.flatMap(s => [...s.querySelectorAll('td,th')]);
+      return expected.map(({key,stored}) => {
+        const cell = cells.find(c => normalize(c.textContent) === key);
+        const actual = [...cell.children].filter(el => el.tagName==='P').map(p => {
+          const walker = document.createTreeWalker(p,NodeFilter.SHOW_TEXT), lines = new Set();
+          const range = document.createRange();
+          while(walker.nextNode()) {
+            let offset=0;
+            for(const ch of walker.currentNode.data) {
+              const from=offset; offset+=ch.length;
+              if(!ch.trim()) continue;
+              range.setStart(walker.currentNode,from); range.setEnd(walker.currentNode,offset);
+              const r=range.getBoundingClientRect();
+              if(r.width>0 && r.height>0) lines.add(Math.round(r.bottom));
+            }
+          }
+          return lines.size;
+        });
+        return {stored,actual};
+      });
+    },preceding);
+    console.log('WINDOWS_PRECEDING_ROW_LINES '+JSON.stringify({generation,lineCounts}));
     console.log('WINDOWS_MERGE_BOUNDARY '+JSON.stringify({generation,referencePages:doc.pageCount(),pages:pages.length,
       fixed,found,samePage,precedingHeightErrors}));
   } finally {doc.free();}
