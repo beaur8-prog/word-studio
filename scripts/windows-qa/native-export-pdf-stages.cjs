@@ -123,8 +123,9 @@ async function saveTwoDocxAndReopen(app, page, item, directory, selectStage) {
     await page.evaluate(() => document.fonts.ready);
     if (process.env.WINDOWS_PAIRED_HWP_STARTS || process.env.WINDOWS_CHECK_ADJACENT_GRIDS === '1' || process.env.WINDOWS_CHECK_COLUMN_RUNS === '1' || process.env.WINDOWS_CHECK_CONTENT_ROWS === '1' || process.env.WINDOWS_CHECK_NESTED_TERMINAL === '1' || process.env.WINDOWS_CHECK_INITIAL_FORM === '1' || process.env.WINDOWS_CHECK_REPEATED_HEADER === '1') {
       selectStage('reopened-preview-menu-' + generation);
-      await page.getByRole('button', { name:'보기', exact:true }).click();
-      await page.getByRole('button', { name:'인쇄 미리보기', exact:true }).click();
+      await page.locator('.tabs').getByRole('button', { name:'보기', exact:true }).click({timeout:180000});
+      selectStage('reopened-preview-command-' + generation);
+      await page.locator('.ribbon').getByRole('button', { name:'인쇄 미리보기', exact:true }).click({timeout:180000});
       selectStage('reopened-preview-render-' + generation);
       await page.locator('.print-layout.preview .print-page').first().waitFor({timeout: 240000});
       selectStage('reopened-preview-source-starts-' + generation);
@@ -551,7 +552,7 @@ async function main() {
         console.log('WINDOWS_NATIVE_EDITOR_SETTLED ' + JSON.stringify({scale:requestedScale, states:traced}));
       }
       if (process.env.WINDOWS_NATIVE_DOCX_DIR && process.env.WINDOWS_NATIVE_DOCX_AFTER_PRINT !== '1') {
-        if (process.env.WINDOWS_PAIRED_HWP_STARTS) {
+        if (process.env.WINDOWS_PAIRED_HWP_STARTS && process.env.WINDOWS_SCORE_REOPENS_ONLY !== '1') {
           stage = 'original-preview-menu';
           await page.getByRole('button', { name:'보기', exact:true }).click();
           await page.getByRole('button', { name:'인쇄 미리보기', exact:true }).click();

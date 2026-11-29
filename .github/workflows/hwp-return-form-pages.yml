@@ -20,10 +20,11 @@ jobs:
         with: {dotnet-version: '8.0.x'}
       - run: npm ci
       - run: node node_modules/electron/install.js
-      - name: Measure the preview and saved DOCX in the corrected ribbon sequence
+      - name: Save the large source before inspecting both reopened DOCX previews
         shell: pwsh
         env:
           WINDOWS_FORCE_DEVICE_SCALE: '1'
+          WINDOWS_SCORE_REOPENS_ONLY: '1'
           WINDOWS_NATIVE_DOCX_AFTER_PRINT: '1'
           WINDOWS_NATIVE_DOCX_SAVE_TRACE: '1'
         run: |
