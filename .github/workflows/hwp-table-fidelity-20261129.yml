@@ -7,6 +7,8 @@ on:
       - .github/workflows/hwp-return-form-pages.yml
       - scripts/windows-qa/compare-editor-grid.cjs
       - scripts/windows-qa/native-export-pdf-stages.cjs
+      - scripts/windows-qa/compare-paired-starts.py
+      - scripts/windows-qa/measure-hwp-paragraph-starts.cjs
 permissions:
   contents: read
 jobs:

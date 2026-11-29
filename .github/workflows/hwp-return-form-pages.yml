@@ -1,4 +1,4 @@
-name: Compare one public form on the same Windows runner
+name: Compare public Hangul pagination on the same Windows runner
 on:
   push:
     branches: [codex/hwp-table-fidelity-qa-20261129]
@@ -8,7 +8,7 @@ permissions:
 jobs:
   compare:
     runs-on: windows-latest
-    timeout-minutes: 35
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -16,22 +16,25 @@ jobs:
           fetch-depth: 12
       - uses: actions/setup-node@v4
         with: {node-version: '22', cache: npm}
+      - uses: actions/setup-dotnet@v4
+        with: {dotnet-version: '8.0.x'}
       - run: npm ci
       - run: node node_modules/electron/install.js
-      - name: Measure the same verified form in each packaged renderer
+      - name: Compare original and corrected converters on the same Windows runner
         shell: pwsh
         env:
           WINDOWS_FORCE_DEVICE_SCALE: '1'
+          WINDOWS_NATIVE_DOCX_AFTER_PRINT: '1'
         run: |
-          $folder = "$env:RUNNER_TEMP/form"
-          python scripts/windows-qa/fetch-public-inputs.py hwp-2 $folder --ids 05-return-form
+          $folder = "$env:RUNNER_TEMP/input"
+          python scripts/windows-qa/fetch-public-inputs.py hwp-2 $folder --ids 02-work-rules
           if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
           $env:WINDOWS_PUBLIC_QA_INVENTORY = "$folder/inventory.json"
           $inventory = @(Get-Content $env:WINDOWS_PUBLIC_QA_INVENTORY -Raw | ConvertFrom-Json)
           if ($inventory.Count -ne 1 -or -not $inventory[0].verified) {throw 'Expected one verified input'}
           $builds = [ordered]@{
-            ad17cd35525f96aab7cbb2b651070660a6df1380 = '7dce0645084f50855723dd2bfbe44460dddc3570'
-            '8085ed0f131243faa3871ad51a9cc78804f1e5b8' = '3cb728a651de4e41dbf272231bfbf03b8bf45e00'
+            'ed052b9f' = '8fe1a15ca69da7e3932f1f858f33944541262514'
+            'f4e01376' = '318b0fcb41d83968c4a39a212989137d9c793484'
           }
           foreach ($build in $builds.GetEnumerator()) {
             $rev = $build.Key
@@ -41,36 +44,14 @@ jobs:
             npm run package:win:dir
             if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
             $env:WORD_STUDIO_EXECUTABLE = (Resolve-Path 'release/windows/Word Studio/Word Studio.exe').Path
-            $env:WINDOWS_FORM_GRID_BASELINE = "$env:RUNNER_TEMP/base-grid.json"
-            $env:WINDOWS_FORM_GRID_CHANGED = "$env:RUNNER_TEMP/differing.json"
-            function Measure-Form([string]$mode) {
-              $env:WINDOWS_COMPARE_FORM_GRID = $mode
-              $env:WINDOWS_NATIVE_PRINT_GEOMETRY = "$env:RUNNER_TEMP/geometry-$rev-$($mode.Replace(':','-')).json"
-              Write-Host "FORM_RENDERER $rev $mode"
-              node scripts/windows-qa/native-export-pdf-stages.cjs
-              if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
-              $pages = @(Get-Content $env:WINDOWS_NATIVE_PRINT_GEOMETRY -Raw | ConvertFrom-Json)
-              $ps = @($pages | ForEach-Object { $_.paragraphs } | ForEach-Object { $_ })
-              if ($mode -eq 'baseline') {
-                $ps | ConvertTo-Json -Depth 6 | Set-Content "$env:RUNNER_TEMP/base-paragraphs.json"
-              } else {
-                $old = @(Get-Content "$env:RUNNER_TEMP/base-paragraphs.json" -Raw | ConvertFrom-Json)
-                for ($i = 0; $i -lt [Math]::Min($ps.Count,$old.Count); $i++) {
-                  if ($old[$i].key -eq $ps[$i].key -and $old[$i].lines -ne $ps[$i].lines) {
-                    Write-Host "FORM_CHANGED_BANDS $mode $i $($old[$i].lines) $($ps[$i].lines)"
-                  }
-                }
-              }
-              foreach ($p in $pages) {
-                Write-Host "FORM_PAGE $rev $mode $($p.index) paragraphs=$($p.paragraphs.Count) runs=$($p.ink.Count)"
-              }
-            }
-            if ($build.Value -eq '7dce0645084f50855723dd2bfbe44460dddc3570') {
-              Measure-Form 'baseline'
-            } else {
-              Measure-Form 'before'
-              $indices = @(Get-Content $env:WINDOWS_FORM_GRID_CHANGED -Raw | ConvertFrom-Json)
-              if ($indices -notcontains 1) {throw 'Expected the isolated grid in the paired captures'}
-              Measure-Form '1:3'
-            }
+            $env:WINDOWS_PAIRED_HWP_STARTS = "$env:RUNNER_TEMP/starts-$rev.json"
+            $env:WINDOWS_NATIVE_DOCX_DIR = "$env:RUNNER_TEMP/docx-$rev"
+            Write-Host "WINDOWS_PAIRED_SOURCE $rev"
+            node scripts/windows-qa/native-export-pdf-stages.cjs
+            if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+            dotnet run --project scripts/word-openxml-validator -- $env:WINDOWS_NATIVE_DOCX_DIR 2 *> "$env:RUNNER_TEMP/sdk-$rev.log"
+            if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+            Write-Host "WINDOWS_PAIRED_SDK $rev 2"
           }
+          python scripts/windows-qa/compare-paired-starts.py "$env:RUNNER_TEMP/starts-ed052b9f.json" "$env:RUNNER_TEMP/starts-f4e01376.json"
+          exit $LASTEXITCODE

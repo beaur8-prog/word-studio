@@ -615,6 +615,7 @@ async function main() {
       console.log('WINDOWS_NATIVE_PDF_RESULT ' + JSON.stringify({ id: item.id, readerPages, editorPages,
         previewPages, pdfPages: pages, totalMilliseconds: Date.now() - started,
         timings: Object.fromEntries(Object.entries(markers).map(([key, value]) => [key, value - started])) }));
+      if (process.env.WINDOWS_PAIRED_HWP_STARTS) await require('./measure-hwp-paragraph-starts.cjs')(page,item,process.env.WINDOWS_PAIRED_HWP_STARTS);
       if (process.env.WINDOWS_CHECK_ADJACENT_GRIDS === '1') {
         if (pages !== readerPages || pages !== previewPages) throw Error('Original PDF or preview differs from source pagination');
         await require('./verify-adjacent-grids.cjs')(page, item, 0);
