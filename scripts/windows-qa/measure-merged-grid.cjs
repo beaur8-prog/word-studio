@@ -25,9 +25,13 @@ module.exports = async function measureMergedGrid(page, source, generation) {
   const width = grid[0].length;
   assert.ok(grid.every(row => row.length===width && Array.from(row).every(i=>Number.isInteger(i))));
   const header = [...new Set(grid[0])].map(i=>source[i].key);
-  const sheets = await page.locator('.print-layout.preview .print-page').evaluateAll(nodes => nodes.map(s =>
-    [...s.querySelectorAll('.print-content table')].map(t =>
-      [...t.rows].map(r=>[...r.cells].map(c=>({text:c.textContent,cols:c.colSpan,rows:c.rowSpan}))))));
+  const sheets = await page.locator('.print-layout.preview .print-page').evaluateAll(nodes => nodes.map(s => {
+    const paper=s.getBoundingClientRect(), zoom=paper.width/parseFloat(getComputedStyle(s).width);
+    return [...s.querySelectorAll('.print-content table')].map(t => [...t.rows].map(r=>[...r.cells].map(c=>{
+      const box=c.getBoundingClientRect();
+      return {text:c.textContent,cols:c.colSpan,rows:c.rowSpan,y:(box.top-paper.top)/zoom,height:box.height/zoom};
+    })));
+  }));
   const headerPages = new Set(), rows = [];
   let physicalTables=0, physicalId=0;
   for (const [p,tables] of sheets.entries()) for (const table of tables) {
@@ -39,7 +43,7 @@ module.exports = async function measureMergedGrid(page, source, generation) {
       let col = 0;
       for (const c of cells) {
         while (slots[col]) col++;
-        const cell = {id:physicalId++,text:key(c.text),page:p};
+        const cell = {id:physicalId++,text:key(c.text),page:p,y:c.y,height:c.height};
         for (let rr=r; rr<r+c.rows; rr++) {
           const target = occupied[rr] ??= [];
           for (let cc=col; cc<col+c.cols; cc++) {
@@ -56,7 +60,7 @@ module.exports = async function measureMergedGrid(page, source, generation) {
   }
   assert.ok(physicalTables>=2,'Expected fragments of the same repeated-header table');
   const headerCells=new Set(grid[0]);
-  let nodes=0, solutions=0, result;
+  let nodes=0, solutions=0, result, physicalOwners;
   function align(i, logical, owners, stories) {
     assert.ok(++nodes<50000,'Grid is too ambiguous to measure');
     if (i===rows.length) {
@@ -65,7 +69,7 @@ module.exports = async function measureMergedGrid(page, source, generation) {
       for (const row of rows) for (const cell of row) occupied[owners.get(cell.id)].add(cell.page);
       const vector=occupied.map(set=>[...set].sort((a,b)=>a-b));
       if (result) assert.deepEqual(vector,result,'Cell page agreement has multiple possible assignments');
-      result=vector; solutions++; return;
+      result=vector; physicalOwners=owners; solutions++; return;
     }
     for (const r of (i ? [logical,logical+1] : [1])) {
       const target=grid[r];
@@ -87,6 +91,20 @@ module.exports = async function measureMergedGrid(page, source, generation) {
   }
   align(0,0,new Map(),source.map(()=>''));
   assert.ok(solutions,'Could not reconstruct every logical cell and its text');
+  // One ordinary cell per logical row gives a distinct vertical boundary.
+  // Select by native grid coordinates to avoid mixing merged owner heights.
+  const cellsById=new Map();
+  for(const r of rows) for(const cell of r) cellsById.set(cell.id,cell);
+  const measures=[];
+  for(let r=1;r<grid.length;r++) {
+    const idx=grid[r].find(i=>source[i].fragments[0].row===r && source[i].fragments[0].rowSpan===1);
+    if(idx===undefined) continue;
+    const native=source[idx].fragments.map(f=>[f.pageIndex,Math.round(f.y*10)/10,Math.round(f.h*10)/10]);
+    const actual=[...cellsById.values()].filter(c=>physicalOwners.get(c.id)===idx)
+      .map(c=>[c.page,Math.round(c.y*10)/10,Math.round(c.height*10)/10]);
+    measures.push({row:r,native,actual});
+  }
+  console.log('WINDOWS_MERGED_ROW_GEOMETRY '+JSON.stringify({generation,measures}));
   const equal=(a,b)=>a.size===b.length && b.every(page=>a.has(page));
   const matches=result.map((pages,i)=>equal(expected[i],pages));
   const exact=matches.filter(Boolean).length;

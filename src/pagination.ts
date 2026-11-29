@@ -6,7 +6,7 @@ import { canSplitProtectedMergedRows, protectedTablePlacement } from './table-fr
 import { editorLayoutResume, editorLayoutSuspended } from './editor-layout-task';
 import { wordFlowHasWrappingAnchors, wordKeepParagraph, wordKeepPrefixHeight } from './word-keep-policy';
 import { prefersIntactCenteredRow, rowCanContinue, rowSplitPolicy } from './row-split-policy';
-import { matchesHwpIntactMerge, matchesHwpIntactTopRow } from './hwp-intact-row';
+import { matchesHwpIntactTopRow } from './hwp-intact-row';
 import { documentScale } from './document-scale';
 import { Extension } from '@tiptap/core';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
@@ -409,9 +409,7 @@ export const Pagination = Extension.create({
                 }
                 // A permitted merge may be shorter than a whole sheet but
                 // still need a row-boundary break after preceding content.
-                if (piece.mergedRows && y + piece.height > end + .5 &&
-                    !(piece.header && piece.height + measureRepeatAt(page + 1) + reserve(page + 1, []) <= usable + .5 &&
-                      matchesHwpIntactMerge(piece.mergedRows,piece.height,scale))) {
+                if (piece.mergedRows && y + piece.height > end + .5) {
                   const protectedRows = piece.protectedRows === true;
                   const header = protectedRows ? piece.protectedHeader : undefined;
                   const measureHeader = (target: number) => target > page && header ? header.height + header.topGap : 0;

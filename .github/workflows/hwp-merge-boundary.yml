@@ -34,10 +34,10 @@ jobs:
           $env:WINDOWS_PUBLIC_QA_INVENTORY = "$folder/inventory.json"
           $inventory = @(Get-Content $env:WINDOWS_PUBLIC_QA_INVENTORY -Raw | ConvertFrom-Json)
           if ($inventory.Count -ne 1 -or -not $inventory[0].verified) {throw 'Expected one verified public input'}
-          foreach ($version in @('baseline','current')) {
+          foreach ($version in @('baseline','current','merged')) {
             $env:QA_VERSION = $version
-            $revision = if ($version -eq 'baseline') { '71aa903840e787678978d60c63ab2604c467629c' } else { $env:GITHUB_SHA }
-            $expected = if ($version -eq 'baseline') { '7d892fbfec1aa8c94c8d441ca5bcb20e077f4989' } else { '197b3e1d0c432758e3bad9ba96a0bdc324db0429' }
+            $revision = if ($version -eq 'baseline') { '71aa903840e787678978d60c63ab2604c467629c' } elseif ($version -eq 'merged') { '5582cb1bcdaf966833eeb79a9cddac1e75da44e0' } else { $env:GITHUB_SHA }
+            $expected = if ($version -eq 'baseline') { '7d892fbfec1aa8c94c8d441ca5bcb20e077f4989' } elseif ($version -eq 'merged') { '197b3e1d0c432758e3bad9ba96a0bdc324db0429' } else { '9d7918cff44a7f719a2a11ce9be669cc9642b6f4' }
             git restore --source=$revision --staged --worktree src
             if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
             $tree = git write-tree

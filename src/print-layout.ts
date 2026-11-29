@@ -15,7 +15,7 @@ import { layoutWordAutoFitTables } from './word-table-autofit';
 import { preparePrintFonts, type PrintFontRequest } from './print-fonts';
 import { wordKeepChains, wordKeepParagraph, wordKeepPrefixHeight, wordFlowHasWrappingAnchors, wordWidowSplitBounds } from './word-keep-policy';
 import { prefersIntactCenteredRow, rowSplitPolicy } from './row-split-policy';
-import { matchesHwpIntactMerge, matchesHwpIntactTopRow } from './hwp-intact-row';
+import { matchesHwpIntactTopRow } from './hwp-intact-row';
 import { layoutTextBoxes } from './textbox-frame';
 import { keepShortWordParagraphTogether, paragraphLineOffsets, paragraphTextWalker, prepareParagraphEnds, splitText } from './paragraph-fragments';
 import { canSplitProtectedMergedRows, centeredCellFits, hasCenteredOrdinaryCell, hasHwpCellLines, measureCenteredCell, multiParagraphHwpOwners, ordinaryHwpTerminalCells, protectedTablePlacement, tableFragmenter } from './table-fragments';
@@ -599,13 +599,6 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
         sourceTableOverhang = firstTableOverhang(part.table, group[0], content, continuationProof!, pageNumber, !!wordLayout.hwpNativeExport);
       const split = () => {
         const paper = content.getBoundingClientRect();
-        if (headers.length && (bodyRows || content.children.length > 1) && group.length === 2 &&
-            group[0].hasAttribute('data-hwp-intact-top-row')) {
-          const table = part.table.getBoundingClientRect();
-          const height = table.bottom - group[0].getBoundingClientRect().top;
-          const repeat = part.body.rows[headers.length-1].getBoundingClientRect().bottom - table.top;
-          if (height + repeat <= paper.height + .5 && matchesHwpIntactMerge(group,height,1)) return;
-        }
         const overhang = activeHwpTableOverhang(sourceTableOverhang, part.table, content);
         if (overhang) {
           const original = group[0].cloneNode(true) as HTMLTableRowElement;
