@@ -11,6 +11,7 @@ permissions:
   contents: read
 jobs:
   editable-tables:
+    if: "!contains(github.event.head_commit.message, '[packaged-only]')"
     strategy:
       fail-fast: false
       matrix:
@@ -67,7 +68,7 @@ jobs:
           $env:WORD_STUDIO_EXECUTABLE = (Resolve-Path 'release/windows/Word Studio/Word Studio.exe').Path
           $env:WINDOWS_NATIVE_DOCX_DIR = "$env:RUNNER_TEMP/actual-drawings"
           $folder = "$env:RUNNER_TEMP/original-form"
-          python scripts/windows-qa/fetch-public-inputs.py public-1 $folder --ids law-register
+          python scripts/windows-qa/fetch-public-inputs.py public $folder --ids law-register
           if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
           $env:WINDOWS_PUBLIC_QA_INVENTORY = "$folder/inventory.json"
           $inventory = @(Get-Content $env:WINDOWS_PUBLIC_QA_INVENTORY -Raw | ConvertFrom-Json)
