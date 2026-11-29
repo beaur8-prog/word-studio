@@ -121,11 +121,12 @@ async function saveTwoDocxAndReopen(app, page, item, directory, selectStage) {
     }
     await page.locator('.busy-indicator').waitFor({state: 'hidden', timeout: 180000});
     await page.evaluate(() => document.fonts.ready);
-    if (process.env.WINDOWS_CHECK_ADJACENT_GRIDS === '1' || process.env.WINDOWS_CHECK_COLUMN_RUNS === '1' || process.env.WINDOWS_CHECK_CONTENT_ROWS === '1' || process.env.WINDOWS_CHECK_NESTED_TERMINAL === '1' || process.env.WINDOWS_CHECK_INITIAL_FORM === '1') {
+    if (process.env.WINDOWS_PAIRED_HWP_STARTS || process.env.WINDOWS_CHECK_ADJACENT_GRIDS === '1' || process.env.WINDOWS_CHECK_COLUMN_RUNS === '1' || process.env.WINDOWS_CHECK_CONTENT_ROWS === '1' || process.env.WINDOWS_CHECK_NESTED_TERMINAL === '1' || process.env.WINDOWS_CHECK_INITIAL_FORM === '1') {
       await page.getByRole('button', { name:'보기', exact:true }).click();
       await page.getByRole('button', { name:'인쇄 미리보기', exact:true }).click();
       await page.locator('.print-layout.preview .print-page').first().waitFor();
-      if (process.env.WINDOWS_CHECK_ADJACENT_GRIDS === '1') await require('./verify-adjacent-grids.cjs')(page, item, generation);
+      if (process.env.WINDOWS_PAIRED_HWP_STARTS) await require('./measure-hwp-paragraph-starts.cjs')(page,item,process.env.WINDOWS_PAIRED_HWP_STARTS + '.save-' + generation);
+      else if (process.env.WINDOWS_CHECK_ADJACENT_GRIDS === '1') await require('./verify-adjacent-grids.cjs')(page, item, generation);
       else if (process.env.WINDOWS_CHECK_COLUMN_RUNS === '1') await require('./verify-column-run-lines.cjs')(page, item, generation);
       else if (process.env.WINDOWS_CHECK_NESTED_TERMINAL === '1') await require('./verify-nested-terminal.cjs')(page, item, generation);
       else if (process.env.WINDOWS_CHECK_INITIAL_FORM === '1') await require('./verify-first-form.cjs')(page, item, generation);
@@ -615,7 +616,10 @@ async function main() {
       console.log('WINDOWS_NATIVE_PDF_RESULT ' + JSON.stringify({ id: item.id, readerPages, editorPages,
         previewPages, pdfPages: pages, totalMilliseconds: Date.now() - started,
         timings: Object.fromEntries(Object.entries(markers).map(([key, value]) => [key, value - started])) }));
-      if (process.env.WINDOWS_PAIRED_HWP_STARTS) await require('./measure-hwp-paragraph-starts.cjs')(page,item,process.env.WINDOWS_PAIRED_HWP_STARTS);
+      if (process.env.WINDOWS_PAIRED_HWP_STARTS) {
+        stage = 'paired-cell-source-starts';
+        await require('./measure-hwp-paragraph-starts.cjs')(page,item,process.env.WINDOWS_PAIRED_HWP_STARTS);
+      }
       if (process.env.WINDOWS_CHECK_ADJACENT_GRIDS === '1') {
         if (pages !== readerPages || pages !== previewPages) throw Error('Original PDF or preview differs from source pagination');
         await require('./verify-adjacent-grids.cjs')(page, item, 0);

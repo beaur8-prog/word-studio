@@ -34,7 +34,7 @@ jobs:
           if ($inventory.Count -ne 1 -or -not $inventory[0].verified) {throw 'Expected one verified input'}
           $builds = [ordered]@{
             'ed052b9f' = '8fe1a15ca69da7e3932f1f858f33944541262514'
-            'f4e01376' = '318b0fcb41d83968c4a39a212989137d9c793484'
+            'HEAD' = 'd40acefe937ccdf2e1d20cf3c5da2565eaae094d'
           }
           foreach ($build in $builds.GetEnumerator()) {
             $rev = $build.Key
@@ -53,5 +53,8 @@ jobs:
             if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
             Write-Host "WINDOWS_PAIRED_SDK $rev 2"
           }
-          python scripts/windows-qa/compare-paired-starts.py "$env:RUNNER_TEMP/starts-ed052b9f.json" "$env:RUNNER_TEMP/starts-f4e01376.json"
-          exit $LASTEXITCODE
+          foreach ($stage in @('','.save-1','.save-2')) {
+            Write-Host "WINDOWS_PAIRED_STAGE original$stage"
+            python scripts/windows-qa/compare-paired-starts.py "$env:RUNNER_TEMP/starts-ed052b9f.json$stage" "$env:RUNNER_TEMP/starts-HEAD.json$stage"
+            if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+          }

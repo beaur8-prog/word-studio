@@ -625,6 +625,7 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
   }
   const beforeByCell = new Map<number, number[]>();
   const flowOwnerCells = new Set<number>();
+  const terminalFlowOwnerCells = new Set<number>();
   if (declaredCellBreak && !tableProperties.hasCaption) for (const [row, own] of cellsByRow) {
     if (own.length < 2 || mergesByRow.has(row) || own.some(cell => !(cell.height > 0) || cell.colSpan !== 1 || cell.isHeader)) continue;
     const boxes = boxesByRow.get(row);
@@ -802,18 +803,21 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
           const measured = own.map((cell, index) => sourcePaintedCellBefore(doc, [section, para, control, cell.index],
             splitCellLines, pitches, index ? otherCell : firstCell, px(cell.paddingTop), px(cell.paddingBottom)));
           const gap = measured[0]?.before[0];
+          // When one cell fills the first sheet through its line spacing and
+          // the other fills the continuation through its final glyph, only
+          // that last paragraph determines the end of the row.
+          const terminalOwner = repeatedPair && usedHeight > storedHeight + tolerance
+            ? measured.findIndex((profile, index) => {
+              const peer = measured[1 - index];
+              return profile?.fillsRow && !profile.fillsFirstLineAdvance && peer?.fillsFirstLineAdvance &&
+                !peer.fillsRow && !profile.terminalBlank && !peer.terminalBlank &&
+                [profile, peer].every(story => story.cuts.length === 1 &&
+                  !story.cuts[0].continuedLine && story.cuts[0].paragraph === 1);
+            }) : -1;
           if (gap && measured.every(profile => profile?.before.every(value => value === gap)) &&
-              measured.some((profile, index) => {
+              (terminalOwner >= 0 || measured.some((profile, index) => {
                 const peer = measured[1 - index];
                 if (!profile?.fillsRow || !peer) return false;
-                // In a growing row, one cell can fill the first sheet through the
-                // end of its line spacing and its peer can fill the second sheet
-                // through the last glyph. Both restart at an intact paragraph.
-                if (repeatedPair && usedHeight > storedHeight + tolerance &&
-                    peer.fillsFirstLineAdvance && !profile.fillsFirstLineAdvance && !peer.fillsRow &&
-                    !profile.terminalBlank && !peer.terminalBlank &&
-                    [profile, peer].every(story => story.cuts.length === 1 &&
-                      !story.cuts[0].continuedLine && story.cuts[0].paragraph === 1)) return true;
                 if (measuredRepeatedFragments && firstCell.length === 3)
                   return !profile.cuts[0].continuedLine && profile.cuts[1].continuedLine &&
                     peer.cuts.length === 1 && peer.cuts[0].continuedLine && peer.terminalBlank;
@@ -831,8 +835,9 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
                 // before a new paragraph on the second sheet.
                 return grows && continuationHasAnotherParagraph && peer.cuts[0].paragraph + 1 < peer.before.length &&
                   profile.cuts[0].paragraph + peer.cuts[0].paragraph === 1;
-              })) {
+              }))) {
             own.forEach((cell, index) => beforeByCell.set(cell.index, measured[index]!.before));
+            if (terminalOwner >= 0) terminalFlowOwnerCells.add(own[terminalOwner].index);
           }
         }
         if (repeatedPair && usedHeight > storedHeight + tolerance && own.length === dims.colCount &&
@@ -1296,7 +1301,8 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
           const text = outer - px(c.paddingLeft + c.paddingRight) - properties.marginLeft - properties.marginRight + Math.min(0, properties.indent);
           if (text > 0 && text <= outer && outer <= 10000) {
             reference.cellWidth = { outer, text: Math.round(text * 1000) / 1000 };
-            if (flowOwnerCells.has(index) && reference.ends.length > 1 && !reference.origin && !reference.nestedHanging)
+            if ((flowOwnerCells.has(index) || final && terminalFlowOwnerCells.has(index)) &&
+                reference.ends.length > 1 && !reference.origin && !reference.nestedHanging)
               reference.splitCell = true;
             tag = tag.replace(wrap[0], ` ${hwpSourceWrapAttribute}="${escape(JSON.stringify(reference))}"`);
           }

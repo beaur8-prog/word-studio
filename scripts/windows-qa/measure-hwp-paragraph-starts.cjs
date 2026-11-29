@@ -8,12 +8,18 @@ module.exports = async function measureStarts(page,item,output) {
   await core.default({module_or_path:await readFile(path.join(path.dirname(require.resolve('@rhwp/core')),'rhwp_bg.wasm'))});
   const doc=new core.HwpDocument(await readFile(item.path));
   try {
+    const starts=[0];
+    for(let section=0;section<doc.getSectionCount();section++)
+      starts.push(starts.at(-1)+doc.getParagraphCount(section));
+    const tables=new Set(JSON.parse(doc.getControls()).filter(c=>c.list===0&&c.ctrlId==='tbl')
+      .map(c=>[c.para,c.controlIndex].join('/')));
     const paragraphs=new Map();
     for(let i=0;i<doc.pageCount();i++){
       for(const run of JSON.parse(doc.getPageTextLayout(i)).runs){
         const cell=run.cellPath?.[0];
         if(run.headerFooter || run.cellPath?.length!==1 || !Number.isInteger(run.parentParaIdx) ||
-            !Number.isInteger(cell.cellParaIndex) || !compact(run.text)) continue;
+            !Number.isInteger(cell.cellParaIndex) || !compact(run.text) ||
+            !tables.has([starts[run.secIdx]+run.parentParaIdx,cell.controlIndex].join('/'))) continue;
         const address=[run.secIdx,run.parentParaIdx,cell.controlIndex,cell.cellIndex,cell.cellParaIndex];
         const key=address.join('/');if(paragraphs.has(key))continue;
         const story=doc.getTextInCellByPath(run.secIdx,run.parentParaIdx,JSON.stringify(run.cellPath),0,0xffffffff);
