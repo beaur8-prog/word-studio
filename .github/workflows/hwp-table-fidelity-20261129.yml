@@ -23,8 +23,10 @@ jobs:
         with: {dotnet-version: '8.0.x'}
       - run: npm ci
       - run: npx playwright install --with-deps chromium
+      - name: Verify that source soft wraps retain the original grid
+        run: node --test --test-name-pattern="fractional cell boundaries" tests/hwp-editing.test.cjs
       - name: Verify grid resize, merged cells, diagonal paint and two actual saves
-        run: npx playwright test tests/cell-diagonals.spec.ts tests/hwp-measured-grid.spec.ts tests/docx-grid-budget.spec.ts tests/hwp-native-merged-grid-width.spec.ts --reporter=line --workers=1
+        run: npx playwright test tests/cell-diagonals.spec.ts tests/hwp-measured-grid.spec.ts tests/hwp-intact-cell-before.spec.ts tests/hwp-native-merged-grid-width.spec.ts --reporter=line --workers=1
       - name: Validate all generated DOCX files
         shell: pwsh
         run: |
@@ -57,8 +59,8 @@ jobs:
         run: |
           $env:WORD_STUDIO_EXECUTABLE = (Resolve-Path 'release/windows/Word Studio/Word Studio.exe').Path
           $env:WINDOWS_NATIVE_DOCX_DIR = "$env:RUNNER_TEMP/actual-drawings"
-          $shards = @{ '02-work-rules'='hwp-2'; '03-health-table'='hwp-3'; '07-english-exam'='hwp-1'; '09-korean-exam'='hwp-3' }
-          foreach ($case in @('02-work-rules','03-health-table','07-english-exam','09-korean-exam')) {
+          $shards = @{ '01-employment-contract'='hwp-1'; '02-work-rules'='hwp-2'; '05-return-form'='hwp-2' }
+          foreach ($case in @('01-employment-contract','02-work-rules','05-return-form')) {
             $folder = "$env:RUNNER_TEMP/original-$case"
             python scripts/windows-qa/fetch-public-inputs.py $shards[$case] $folder --ids $case
             if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
@@ -67,8 +69,13 @@ jobs:
             if ($inventory.Count -ne 1 -or -not $inventory[0].verified) {throw 'Missing byte-pinned input'}
             node scripts/windows-qa/native-export-pdf-stages.cjs
             if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+            $mode = if ($case -eq '02-work-rules') { 'spacing' } else { 'grid' }
+            $first = Join-Path $env:WINDOWS_NATIVE_DOCX_DIR "textbox-save-$case-native-1.docx"
+            $second = Join-Path $env:WINDOWS_NATIVE_DOCX_DIR "textbox-save-$case-native-2.docx"
+            python scripts/windows-qa/verify-hwp-table-roundtrip.py $mode $first $second
+            if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
           }
-          dotnet run --project scripts/word-openxml-validator -- $env:WINDOWS_NATIVE_DOCX_DIR 8 *> "$env:RUNNER_TEMP/native-sdk.log"
+          dotnet run --project scripts/word-openxml-validator -- $env:WINDOWS_NATIVE_DOCX_DIR 6 *> "$env:RUNNER_TEMP/native-sdk.log"
           $status = $LASTEXITCODE
-          Write-Host "Windows actual app Open XML validation, 8 files, exit $status"
+          Write-Host "Windows actual app Open XML validation, 6 files, exit $status"
           exit $status

@@ -1356,3 +1356,41 @@ test('whole-paragraph peers must supply the measured end of every source fragmen
   assert.equal(sourceWholeParagraphPeerRow([long, { ...middle, terminalBlank: true }], three), false);
   assert.equal(sourceWholeParagraphPeerRow([long, { ...middle, cuts: [{ paragraph: 1, continuedLine: true }] }], three), false);
 });
+
+test('fractional cell boundaries require a single source line in every cell paragraph', async () => {
+  const { HwpDocument, editableHwp } = await setup;
+  for (const wrapped of [false, true]) {
+    const author = HwpDocument.createEmpty();
+    try {
+      author.createBlankDocument();
+      const label = wrapped ? 'A line that must wrap inside a narrow column'.repeat(3) : 'One';
+      author.pasteHtml(0, 0, 0, '<table style="width:151px"><tr><td style="width:70px"><p>' +
+        label + '</p></td><td style="width:81px"><p>Two</p></td></tr></table>');
+      const table = JSON.parse(author.getControls()).find(control => control.ctrlId === 'tbl');
+      const address = [0, table.para, table.controlIndex];
+      const widths = [5291, 6059];
+      for (const [cell, width] of widths.entries())
+        author.setCellProperties(...address, cell, JSON.stringify({ width }));
+      author.setTableProperties(...address, JSON.stringify({ tableWidth: widths[0] + widths[1] }));
+      author.reflowLinesegs();
+      for (const bytes of [author.exportHwpx(), author.exportHwp()]) {
+        const reader = new HwpDocument(bytes);
+        try {
+          const stored = JSON.parse(reader.getParagraphLineMetrics(0, address[1], JSON.stringify([
+            { controlIndex: address[2], cellIndex: 0, cellParaIndex: 0 },
+          ])));
+          assert.equal(stored.lines.length > 1, wrapped);
+          const cells = JSON.parse(reader.getTableCellBboxes(...address));
+          assert.equal(cells.length, 2);
+          for (const [i, cell] of cells.entries()) assert.ok(Math.abs(widths[i] / 75 - cell.w) <= .11);
+          const html = editableHwp(reader).html;
+          assert.equal(html.includes('data-hwp-measured-grid='), !wrapped);
+          if (!wrapped) {
+            const grid = [...html.matchAll(/ colwidth="([^"]+)"/g)].map(match => Math.round(Number(match[1]) * 15));
+            assert.deepEqual(grid, [1058, 1212]);
+          }
+        } finally { reader.free(); }
+      }
+    } finally { author.free(); }
+  }
+});

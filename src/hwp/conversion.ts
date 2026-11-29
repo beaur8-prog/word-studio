@@ -643,14 +643,46 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
       const measuredRepeatedFragments = repeatedFragments && usedHeight < storedHeight - tolerance;
       const measuredTwoFragments = repeatedPair && usedHeight < storedHeight - tolerance;
       const measuredStablePair = repeatedPair && Math.abs(usedHeight - storedHeight) <= tolerance;
-      const alignedFragments = firstCell.length >= 2 && otherCell.length === firstCell.length &&
+      const alignedWithin = (allowFirstOverhang: boolean) => firstCell.length >= 2 && otherCell.length === firstCell.length &&
         firstCell.every((fragment, index) => {
           const other = otherCell[index], page = sourceBody(fragment.pageIndex);
+          const overhang = allowFirstOverhang && firstTableOverhang?.row === row && index === 0
+            ? firstTableOverhang.overhang : undefined;
+          const bottom = overhang && overhang.page === fragment.pageIndex + 1 ? page.top + overhang.end : page.bottom;
           return other.pageIndex === fragment.pageIndex && fragment.h > 0 &&
             (!index || fragment.pageIndex === firstCell[index - 1].pageIndex + 1) &&
             Math.abs(other.y - fragment.y) <= tolerance && Math.abs(other.h - fragment.h) <= tolerance &&
-            page.columns === 1 && fragment.y >= page.top - tolerance && fragment.y + fragment.h <= page.bottom + tolerance;
+            page.columns === 1 && fragment.y >= page.top - tolerance && fragment.y + fragment.h <= bottom + tolerance;
         });
+      const alignedFragments = alignedWithin(false);
+      if (tableProperties.repeatHeader && firstCell.length === 2 && own.length === dims.colCount &&
+          (alignedFragments || firstTableOverhang?.row === row && alignedWithin(true))) {
+        // Both stories carry their first paragraph across the break. The
+        // stored line starts and the Reader's painted positions independently
+        // verify each paragraph's spacing, even when consecutive gaps differ.
+        const fragments = [firstCell, otherCell];
+        const profiles = own.map((cell, index) => sourcePaintedCellBefore(doc, [section, para, control, cell.index],
+          splitCellLines, pitches, fragments[index], px(cell.paddingTop), px(cell.paddingBottom), true));
+        const coversFirstFragment = own.every((cell, index) => {
+          const profile = profiles[index], first = fragments[index][0];
+          if (!profile || profile.terminalBlank || profile.cuts.length !== 1 ||
+              profile.cuts[0].paragraph !== 0 || !profile.cuts[0].continuedLine) return false;
+          const lines = splitCellLines.get(`${section}:${para}:${control}:${cell.index}:0`);
+          const last = lines?.filter(line => line.page === first.pageIndex).at(-1);
+          return last && Math.abs(first.y + first.h - px(cell.paddingBottom) - last.y - last.h) <= tolerance;
+        });
+        if (coversFirstFragment && profiles.some(profile => profile?.fillsRow) &&
+            profiles.some(profile => profile?.before.some(value => value !== profile.before[0]))) {
+          // The first paragraph already straddles the source cut. Its
+          // initial spacing cannot be added until the splitter admits the
+          // same first line; the remaining paragraphs all start after it.
+          own.forEach((cell, index) => {
+            const gaps = profiles[index]!.before;
+            beforeByCell.set(cell.index, [0, ...gaps.slice(1)]);
+          });
+          continue;
+        }
+      }
       // This table already has a first-fragment plan. Later whole-paragraph
       // boundaries still need their own repeated headers and painted evidence.
       if (alignedFragments && firstTableFragment && row > firstTableFragment.row && firstCell.length <= 3 &&
@@ -1104,7 +1136,26 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
   const runRepairs: string[] = [];
   const nativeGrid = tableProperties.treatAsChar && hwpNativeGrid(tableProperties.tableWidth, columns, cells);
   const physicalColumns = !tableProperties.cellSpacing && measuredHwpColumns(cells, dims.colCount, tableProperties.tableWidth, pageBoxes);
-  const gridPage = physicalColumns ? JSON.parse(doc.getPageInfo(pageBoxes[0].pageIndex)) : undefined;
+  // A fractional column correction can move a word across an existing
+  // soft wrap even when the new cell edge exactly matches the source.
+  // Apply the measured grid to simple, single-line cell stories first.
+  const simpleStories = physicalColumns && cells.every(cell => {
+    try {
+      const count = doc.getCellParagraphCount(section, para, control, cell.index);
+      for (let index = 0; index < count; index++) {
+        const path = JSON.stringify([{ controlIndex: control, cellIndex: cell.index, cellParaIndex: index }]);
+        const metrics = JSON.parse(doc.getParagraphLineMetrics(section, para, path));
+        if (metrics.controlCount !== 0 || metrics.lines?.length !== 1) return false;
+        const lines = splitCellLines.get([section, para, control, cell.index, index].join(':'));
+        if (lines?.length === 1) continue;
+        if (lines?.length || doc.getTextInCellByPath(section, para, path, 0, 0xffffffff).trim()) return false;
+      }
+      return count > 0;
+    } catch {
+      return false;
+    }
+  });
+  const gridPage = simpleStories ? JSON.parse(doc.getPageInfo(pageBoxes[0].pageIndex)) : undefined;
   const bodyWidth = gridPage?.columns?.length === 1 ? Number(gridPage.columns[0].width) : 0;
   const measured = physicalColumns && bodyWidth > 0 && pageBoxes.every(b => b.x >= 0 && b.x + b.w <= gridPage.width + .1)
     ? Math.round(tableProperties.tableWidth / 5) + ' ' + Math.round(bodyWidth * 15) : undefined;
