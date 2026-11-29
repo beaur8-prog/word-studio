@@ -33,7 +33,7 @@ export type HwpForcedBodyEnd = { baseline: number; room: number; width: number; 
   font: number; hanging: number; preceding: string; precedingLines: number };
 export type HwpSourceWrap = { fingerprint: string; ends: number[]; origin?: HwpSourceOrigin; cellWidth?: HwpSourceCellWidth;
   bodyWidth?: number; columnWidth?: number; columnPitches?: [number, number]; scaleRun?: HwpSourceScaleRun; nestedHanging?: HwpNestedHangingScale; singleCellLine?: true; singleHeaderLine?: true;
-  scaledCellLine?: HwpScaledCellLine; splitCell?: true; splitRowEnd?: true; singleBodyFallback?: true; columnCellHeight?: number;
+  scaledCellLine?: HwpScaledCellLine; splitCell?: true; singleBodyFallback?: true; columnCellHeight?: number;
   columnCellPitch?: number; columnCellStories?: number; expandedRowHeight?: number; expandedRowLine?: { hanging: number; pitch: number; scale: number }; authoredBodyLines?: HwpAuthoredBodyLines;
   authoredColumnRuns?: HwpColumnRuns;
   authoredNativeLine?: HwpAuthoredNativeLine;
@@ -168,7 +168,6 @@ export function parseHwpSourceWrap(value: unknown): HwpSourceWrap | undefined {
           !Number.isFinite(scaledCellLine.rowHeight) || scaledCellLine.rowHeight < scaledCellLine.size || scaledCellLine.rowHeight > 180)) return;
       if (splitCell !== undefined && (splitCell !== true || !cellWidth || origin || nestedHanging ||
           source.ends.length < 2)) return;
-      if (source.splitRowEnd !== undefined && (source.splitRowEnd !== true || !splitCell)) return;
       if (columnCellHeight !== undefined && (!cellWidth || origin || nestedHanging || splitCell ||
           !Number.isFinite(columnCellHeight) || columnCellHeight <= 0 || columnCellHeight > 10000 ||
           columnCellPitch === undefined && source.ends.length !== 2)) return;
@@ -287,7 +286,6 @@ export function parseHwpSourceWrap(value: unknown): HwpSourceWrap | undefined {
           spacer: authoredPageHead.spacer, next: authoredPageHead.next } }),
         ...(cellWidth && { cellWidth: { outer: cellWidth.outer, text: cellWidth.text } }),
         ...(splitCell && { splitCell: true as const }),
-        ...(source.splitRowEnd && { splitRowEnd: true as const }),
         ...(bodyWidth !== undefined && { bodyWidth }),
         ...(columnWidth !== undefined && { columnWidth }),
         ...(columnPitches && { columnPitches: [columnPitches[0], columnPitches[1]] as [number, number] }),

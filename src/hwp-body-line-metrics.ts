@@ -1,3 +1,4 @@
+import { dispatchLayoutDecorations } from './editor-layout-decorations';
 import { editorLayoutResume, editorLayoutSuspended } from './editor-layout-task';
 import { Extension } from '@tiptap/core';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
@@ -761,7 +762,7 @@ export const HwpBodyLineMetrics = Extension.create({
           const next = values.join(',');
           if (signature !== next || lastDocument !== view.state.doc) {
             signature = next; lastDocument = view.state.doc;
-            view.dispatch(view.state.tr.setMeta(hwpBodyLineMetricsKey, DecorationSet.create(view.state.doc, decorations)).setMeta('addToHistory', false));
+            dispatchLayoutDecorations(view, hwpBodyLineMetricsKey, DecorationSet.create(view.state.doc, decorations));
           }
         });
       };

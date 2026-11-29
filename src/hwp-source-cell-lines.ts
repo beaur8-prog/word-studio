@@ -1180,9 +1180,8 @@ export function layoutHwpCompactCellFaces(table: HTMLTableElement, missingBody: 
 
 /** Try the original line ends of an otherwise unchanged, one-line-short
  * paragraph after its table established a natural first-page break. */
-export function restoreHwpContinuedTableLines(row: HTMLTableRowElement, flow: 'matched-fragment' | 'reopened-grid' | 'split-row-end') {
+export function restoreHwpContinuedTableLines(row: HTMLTableRowElement, priorFragmentMatches: boolean) {
   if (row.dataset.wordRowRule === 'exact') return;
-  const priorFragmentMatches = flow === 'matched-fragment';
   const range = document.createRange();
   for (const cell of row.cells) {
     if (cell.tagName !== 'TD' || cell.rowSpan !== 1 || cell.colSpan !== 1 ||
@@ -1193,8 +1192,6 @@ export function restoreHwpContinuedTableLines(row: HTMLTableRowElement, flow: 'm
       const reference = parseHwpSourceWrap(element.dataset.hwpSourceWrap);
       const text = element.textContent ?? '';
       if (!reference?.cellWidth || reference.ends.length < 2 ||
-          (flow === 'split-row-end' && !reference.splitRowEnd) ||
-          (reference.splitRowEnd && element !== cell.lastElementChild) ||
           (!priorFragmentMatches && (!reference.splitCell || row.cells.length !== 2)) ||
           hwpWrapFingerprint(text) !== reference.fingerprint ||
           reference.ends.at(-1) !== normalizeHwpWrapText(text).length ||
