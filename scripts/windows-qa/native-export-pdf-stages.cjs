@@ -121,7 +121,7 @@ async function saveTwoDocxAndReopen(app, page, item, directory, selectStage) {
     }
     await page.locator('.busy-indicator').waitFor({state: 'hidden', timeout: 180000});
     await page.evaluate(() => document.fonts.ready);
-    if (process.env.WINDOWS_PAIRED_HWP_STARTS || process.env.WINDOWS_CHECK_ADJACENT_GRIDS === '1' || process.env.WINDOWS_CHECK_COLUMN_RUNS === '1' || process.env.WINDOWS_CHECK_CONTENT_ROWS === '1' || process.env.WINDOWS_CHECK_NESTED_TERMINAL === '1' || process.env.WINDOWS_CHECK_INITIAL_FORM === '1' || process.env.WINDOWS_CHECK_REPEATED_HEADER === '1') {
+    if (process.env.WINDOWS_PAIRED_HWP_STARTS || process.env.WINDOWS_CHECK_ADJACENT_GRIDS === '1' || process.env.WINDOWS_CHECK_COLUMN_RUNS === '1' || process.env.WINDOWS_CHECK_CONTENT_ROWS === '1' || process.env.WINDOWS_CHECK_NESTED_TERMINAL === '1' || process.env.WINDOWS_CHECK_INITIAL_FORM === '1' || process.env.WINDOWS_CHECK_REPEATED_HEADER === '1' || process.env.WINDOWS_CHECK_BOTTOM_TABLES === '1') {
       selectStage('reopened-preview-menu-' + generation);
       await page.locator('.tabs').getByRole('button', { name:'보기', exact:true }).click({timeout:180000});
       selectStage('reopened-preview-command-' + generation);
@@ -133,6 +133,7 @@ async function saveTwoDocxAndReopen(app, page, item, directory, selectStage) {
       else if (process.env.WINDOWS_CHECK_ADJACENT_GRIDS === '1') await require('./verify-adjacent-grids.cjs')(page, item, generation);
       else if (process.env.WINDOWS_CHECK_COLUMN_RUNS === '1') await require('./verify-column-run-lines.cjs')(page, item, generation);
       else if (process.env.WINDOWS_CHECK_NESTED_TERMINAL === '1') await require('./verify-nested-terminal.cjs')(page, item, generation);
+      else if (process.env.WINDOWS_CHECK_BOTTOM_TABLES === '1') await require('./verify-bottom-notices.cjs')(page, item, generation);
       else if (process.env.WINDOWS_CHECK_REPEATED_HEADER === '1') await require('./verify-repeated-header.cjs')(page, item, generation);
       else if (process.env.WINDOWS_CHECK_INITIAL_FORM === '1') await require('./verify-first-form.cjs')(page, item, generation);
       else await require('./verify-content-row-heights.cjs')(page, item, generation);
@@ -649,6 +650,10 @@ async function main() {
       if (process.env.WINDOWS_CHECK_NESTED_TERMINAL === '1') {
         if (pages !== readerPages || pages !== previewPages) throw Error('Source/PDF pagination differs');
         await require('./verify-nested-terminal.cjs')(page, item, 0);
+      }
+      if (process.env.WINDOWS_CHECK_BOTTOM_TABLES === '1') {
+        if (pages !== readerPages || pages !== previewPages) throw Error('Source/PDF pagination differs');
+        await require('./verify-bottom-notices.cjs')(page, item, 0);
       }
       if (process.env.WINDOWS_CHECK_REPEATED_HEADER === '1') {
         if (pages !== readerPages || pages !== previewPages) throw Error('Source/PDF pagination differs');

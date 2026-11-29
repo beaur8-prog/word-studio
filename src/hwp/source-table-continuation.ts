@@ -6,51 +6,6 @@ import { hwpWrapFingerprint, normalizeHwpWrapText } from '../hwp-text-advances';
 
 type Cell = { index: number; row: number; col: number; rowSpan: number; colSpan: number; isHeader?: boolean };
 type CellBox = { cellIdx: number; pageIndex: number; row: number; y: number; h: number };
-/** A centered table can allow cell breaks without using any. Confirm each
- * physical row and the authored clearance above every repeated header. */
-export function sourceUnsplitHeaderStarts(
-  cells: readonly (Cell & { height: number; verticalAlign: number; textDirection: number })[],
-  boxesByRow: ReadonlyMap<number, readonly CellBox[]>, columns: number, outerTop: number,
-  body: (page: number) => { columns: number | undefined; top: number },
-): Set<number> | undefined {
-  if (!(outerTop > 0 && Number.isFinite(outerTop)) || columns < 2 || cells.length % columns || cells.some(cell =>
-    cell.rowSpan !== 1 || cell.colSpan !== 1 || cell.verticalAlign !== 1 || cell.textDirection ||
-    Boolean(cell.isHeader) !== (cell.row === 0))) return;
-  const byIndex = new Map(cells.map(cell => [cell.index, cell]));
-  const headers = boxesByRow.get(0);
-  if (!headers || headers.length <= columns) return;
-  const headerByPage = new Map(headers.filter(box => byIndex.get(box.cellIdx)?.col === 0).map(box => [box.pageIndex, box]));
-  if (headers.length !== headerByPage.size * columns || headerByPage.size < 2) return;
-  const seenHeaders = new Set<string>();
-  const initial = Math.min(...headerByPage.keys());
-  for (const box of headers) {
-    const first = headerByPage.get(box.pageIndex), page = body(box.pageIndex);
-    const key = `${box.pageIndex}:${box.cellIdx}`;
-    if (!byIndex.get(box.cellIdx)?.isHeader || seenHeaders.has(key)) return;
-    seenHeaders.add(key);
-    if (!first || page.columns !== 1 || Math.abs(box.y - first.y) > .1 || Math.abs(box.h - first.h) > .1 ||
-        (box.pageIndex !== initial && Math.abs(box.y - page.top - outerTop) > .1)) return;
-  }
-  const starts = new Set<number>();
-  let previous = initial;
-  for (let row = 1; row < cells.length / columns; row++) {
-    const boxes = boxesByRow.get(row);
-    if (boxes?.length !== columns || new Set(boxes.map(box => box.cellIdx)).size !== columns) return;
-    const first = boxes[0], header = headerByPage.get(first.pageIndex);
-    if (!header || boxes.some(box => {
-      const cell = byIndex.get(box.cellIdx);
-      return !cell || cell.row !== row || box.pageIndex !== first.pageIndex ||
-        Math.abs(box.y - first.y) > .1 || Math.abs(box.h - first.h) > .1 || Math.abs(box.h - cell.height / 75) > .1;
-    })) return;
-    if (first.pageIndex !== previous) {
-      if (first.pageIndex !== previous + 1 || Math.abs(first.y - header.y - header.h) > .15) return;
-      starts.add(row);
-    }
-    previous = first.pageIndex;
-  }
-  return starts.size === headerByPage.size - 1 ? starts : undefined;
-}
-
 type TextRun = {
   text: string; x: number; y: number; w: number; h: number; secIdx: number; paraIdx: number; parentParaIdx: number; headerFooter?: boolean;
   cellPath?: { controlIndex: number; cellIndex: number; cellParaIndex: number }[];

@@ -237,9 +237,8 @@ export const ImportedFormat = Extension.create({
         hwpTableTopGap: { default: null,
           parseHTML: (el: HTMLElement) => hwpTableTopGap(el.dataset.hwpTableTopGap) ?? null,
           renderHTML: (a: Record<string, unknown>) => {
-            const anchor = tableAnchor(a.tableAnchor), gap = hwpTableTopGap(a.hwpTableTopGap, anchor);
-            if (!gap) return {};
-            return { 'data-hwp-table-top-gap': String(gap), ...(!anchor ? { style: `margin-top:${gap}px` } : {}) };
+            const gap = !tableAnchor(a.tableAnchor) && hwpTableTopGap(a.hwpTableTopGap);
+            return gap ? { 'data-hwp-table-top-gap': String(gap), style: `margin-top:${gap}px` } : {};
           },
         },
         tableAlignment: { default: null, parseHTML: (el: HTMLElement) => el.style.marginLeft === 'auto' ? el.style.marginRight === 'auto' ? 'center' : 'right' : null,
@@ -273,7 +272,7 @@ export class StudioTableView extends TableView {
     else delete this.table.dataset.cellTablePosition;
     const firstRow = this.node.firstChild;
     const repeated = firstRow?.childCount && firstRow.content.content.every(cell => cell.type.name === 'tableHeader');
-    const gap = repeated && hwpTableTopGap(this.node.attrs.hwpTableTopGap, anchor);
+    const gap = repeated && !anchor && hwpTableTopGap(this.node.attrs.hwpTableTopGap);
     if (gap) this.table.dataset.hwpTableTopGap = String(gap); else delete this.table.dataset.hwpTableTopGap;
     const centered = this.node.attrs.hwpCenteredBorders;
     const inlineGrid = isHwpInlineBorderMode(centered) && !anchor;

@@ -391,14 +391,14 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
             const inlineBottom = hwpInlineTableBottom(sourceTable.getAttributeNS(paragraphTableNamespace, 'inlineOuterBottom'));
             if (!stored && !floating && inlineBottom !== undefined && !table.closest('td,th'))
               table.setAttribute(hwpInlineTableBottomAttribute, String(inlineBottom));
-            const topGap = hwpTableTopGap(sourceTable.getAttributeNS(paragraphTableNamespace, 'topGap'), stored);
+            const topGap = hwpTableTopGap(sourceTable.getAttributeNS(paragraphTableNamespace, 'topGap'));
             const repeat = child(child(child(sourceTable, 'tr'), 'trPr'), 'tblHeader');
             const borders = sourceTable.getAttributeNS(paragraphTableNamespace, 'centeredBorders');
             if (!floating && !stored && isHwpInlineBorderMode(borders)) table.dataset.hwpCenteredBorders = borders;
             if (!floating && repeat && !['0', 'false', 'off'].includes(val(repeat))) {
               const continuation = sourceTable.getAttributeNS(paragraphTableNamespace, 'continuation');
               if (parseHwpTableContinuation(continuation)) table.dataset.hwpTableContinuation = continuation!;
-              if (topGap) table.dataset.hwpTableTopGap = String(topGap);
+              if (topGap && !stored) table.dataset.hwpTableTopGap = String(topGap);
               if ((!stored || stored.reference === 'paragraph' && !stored.wrap) &&
                   (borders === '1' || borders === 'inline' || borders === 'continuation'))
                 table.dataset.hwpCenteredBorders = borders === '1' ? 'true' : borders;
@@ -427,6 +427,8 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
             }
             const overlayPosition = sourceTable.getAttributeNS(paragraphTableNamespace, 'overlayPosition');
             if (stored?.overlay && floating && overlayPosition && overlayPosition.length < 500 &&
+              (!stored.avoidText || val(child(child(sourceTable, 'tblPr'), 'tblOverlap'), 'val') === 'never' &&
+                Number(val(floating, 'leftFromText')) > 0 && Number(val(floating, 'rightFromText')) > 0) &&
               val(floating, 'horzAnchor') === 'page' && val(floating, 'vertAnchor') === 'page' &&
               !val(floating, 'tblpXSpec') && !val(floating, 'tblpYSpec')) {
               try {

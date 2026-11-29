@@ -48,6 +48,7 @@ import { layoutParagraphBorderBoxes } from './paragraph-border-box-layout';
 import { imageOutsidePaper, imageFloating } from './image-floating';
 import { layoutFurnitureImages, tableStoryExtent } from './furniture-layout';
 import { layoutTableAnchors, tableAnchor } from './table-anchor';
+import { layoutHwpBottomTableLines } from './hwp-bottom-table-lines';
 import { paragraphFitBottom } from './paragraph-fit';
 import { splitListItem, wholeListItem } from './list-fragments';
 import { canHideEmptyPageLine, hiddenEmptyLineClass } from './page-empty-lines';
@@ -523,9 +524,8 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
       if (continuation && next.dataset.tableAnchor) {
         const anchor = tableAnchor(next.dataset.tableAnchor);
         if (anchor?.reference === 'paragraph') {
-          const y = headers.length ? hwpTableTopGap(table.dataset.hwpTableTopGap, anchor) ?? 0 : 0;
-          next.dataset.tableAnchor = JSON.stringify({ ...anchor, y });
-          next.style.marginTop = `${y}px`;
+          next.dataset.tableAnchor = JSON.stringify({ ...anchor, y: 0 });
+          next.style.marginTop = '0px';
           if (wordLayout.hwpNativeExport && !anchor.wrap &&
               (anchor.horizontal === 'margin' || next.dataset.hwpCenteredBorders === 'continuation'))
             next.setAttribute('data-print-native-continued-table', '');
@@ -1067,6 +1067,7 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
       layoutHwpFittedCellLineEnds(host);
     }
     signal?.throwIfAborted();
+    layoutHwpBottomTableLines(host);
     positionPaperImagesInPrintColumns(host);
     if (wordLayout.nativeDesktop) {
       for (const group of host.querySelectorAll<HTMLElement>('.print-content > [data-column-count]:only-child')) {

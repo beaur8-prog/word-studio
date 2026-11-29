@@ -33,7 +33,7 @@ import { hwpBookmark, hwpExplicitTabStops, hwpTabAttribute, stageHwpTextNavigati
 import { measuredGridAttribute } from '../hwp-measured-grid';
 import { hwpTableGrid, measuredHwpColumns, widthsPreserveSoftWrap } from './table-grid';
 import { sourceCentersContinuedBorders, sourceCentersMultilineRowBorders, sourceCentersTableBorders } from './source-centered-table-borders';
-import { sourceAlignedHeaderEnds, sourceContinuedRowReserve, sourceEmptyMergeCuts, sourceFirstTableOverhang, sourceIntactTopRow, sourceTableContinuation, sourceUnsplitHeaderStarts } from './source-table-continuation';
+import { sourceAlignedHeaderEnds, sourceContinuedRowReserve, sourceEmptyMergeCuts, sourceFirstTableOverhang, sourceIntactTopRow, sourceTableContinuation } from './source-table-continuation';
 import { hwpIntactRowAttribute, type HwpIntactRow } from '../hwp-intact-row';
 import { sourceCenteredCellLabels, sourceCompactContinuedCell } from './source-centered-cell-labels';
 import { sourceCellCaptionLine, sourceScaledCellLine, type NativeCellInkRun } from './source-caption-cell-line';
@@ -63,7 +63,7 @@ import { restoreNativeTableFragment } from './export-native-table-fragment';
 import { stageHwpTables } from './export-tables';
 import { tableCaptionDefinitions, renderTableCaptions, restoreTableCaptions } from './table-captions';
 import { hwpInlineTableBottom, hwpInlineTableBottomAttribute, hwpInlineTableTop, hwpInlineTableTopAttribute, hwpTableTopGap } from '../table-anchor-data';
-import { hwpMarginCenteredTableAnchor } from './table-position';
+import { bottomTableParagraphGaps, hwpBottomColumnTableAnchor, hwpMarginCenteredTableAnchor } from './table-position';
 import { elementRanges, topLevelHwpPasteBlocks } from './markup-ranges';
 import { stageHwpCharacterStyles } from './export-character-width';
 import { planHwpGridRows } from './export-grid-rows';
@@ -479,14 +479,7 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
   }
   // Remember an intact centered row placed immediately after a native page
   // break inside this table. CELL still permits splitting after an edit.
-  const anchoredOuterTop = hwpTableTopGap(px(Number(tableProperties.outerTop)));
-  const wholeRowStarts = anchoredOuterTop && declaredCellBreak && tableProperties.repeatHeader && !tableProperties.hasCaption &&
-    tableProperties.textWrap === 'TopAndBottom' && tableProperties.horzRelTo === 'Para' && tableProperties.horzAlign === 'Left' &&
-    tableProperties.vertRelTo === 'Para' && tableProperties.vertAlign === 'Top' && tableProperties.vertOffset === 0 &&
-    tableProperties.restrictInPage && !tableProperties.allowOverlap && tableProperties.cellSpacing === 0
-    ? sourceUnsplitHeaderStarts(cells, boxesByRow, dims.colCount, anchoredOuterTop, sourceBody) : undefined;
-  if (wholeRowStarts) repeatTop = anchoredOuterTop;
-  const intactCenteredRows = new Set<number>(wholeRowStarts);
+  const intactCenteredRows = new Set<number>();
   const headerBoxes = boxesByRow.get(0);
   if (declaredCellBreak && tableProperties.repeatHeader && !tableProperties.hasCaption &&
     cellsByRow.get(0)?.some(cell => cell.isHeader) && headerBoxes) {
@@ -2484,6 +2477,21 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
           const pd: PageDef = JSON.parse(doc.getPageDef(section));
           if (c.ctrlId === 'tbl' && !inlineTable) {
             const props = JSON.parse(doc.getTableProperties(section, para, c.controlIndex));
+            if (columnCount > 1 && props.textWrap === 'TopAndBottom' && props.vertRelTo === 'Page' && props.vertAlign === 'Bottom') {
+              const position = controlPosition(section, para, c.controlIndex);
+              const anchor = position && hwpBottomColumnTableAnchor(doc, props, section, para, c.controlIndex, position);
+              if (anchor) {
+                controlHtml = controlHtml.replace(/^<table\b/, `<table data-table-anchor="${escape(JSON.stringify(anchor))}"`);
+                const gaps = bottomTableParagraphGaps(doc, section, para, c.controlIndex);
+                if (gaps && gaps.length === controlHtml.match(/<p\b/g)?.length) {
+                  let paragraph = 0;
+                  controlHtml = controlHtml.replace(/<p\b[^>]*>/g, tag => {
+                    const gap = gaps[paragraph++];
+                    return gap ? cssStyle(tag, `margin-top:${gap}px;`) : tag;
+                  });
+                }
+              }
+            }
             if (props.textWrap === 'InFrontOfText' && ['Page', 'Paper'].includes(props.vertRelTo) && props.vertAlign === 'Bottom' && !props.hasCaption) {
               const position = controlPosition(section, para, c.controlIndex);
               const pages = new Set(JSON.parse(doc.getTableCellBboxes(section, para, c.controlIndex)).map((b: any) => b.pageIndex));
