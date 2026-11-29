@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 
 test('pagination preserves a native cell caret while its selectionchange is pending', async ({ page }) => {
+  page.on('console', m => { if(m.text().startsWith('trace ')) console.log(m.text()); });
   await page.goto('/');
   await page.locator('input[type=file]').first().setInputFiles({ name: 'pending-caret.html', mimeType: 'text/html',
     buffer: Buffer.from('<p>LEAD</p><table><tr><td><p>FIRST</p></td><td><p>TARGET</p></td></tr></table>') });
@@ -9,6 +10,13 @@ test('pagination preserves a native cell caret while its selectionchange is pend
   await expect(target).toHaveText('TARGET');
   await field.evaluate(async el => {
     const editor = (el as any).editor;
+    const trace=(name:string)=>{
+      const sel=document.getSelection()!, target=sel.focusNode;
+      const current=target&&el.contains(target)?editor.view.posAtDOM(target,sel.focusOffset):null;
+      console.log('trace '+JSON.stringify({name,current,model:editor.state.selection.head,time:performance.now(),focused:editor.view.hasFocus()}));
+    };
+    document.addEventListener('selectionchange',()=>trace('selectionchange'));
+    editor.on('transaction',({transaction}:any)=>trace('transaction '+Object.keys(transaction.meta).join(',')));
     editor.commands.setTextSelection(1);
     editor.view.focus();
     const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
@@ -17,11 +25,11 @@ test('pagination preserves a native cell caret while its selectionchange is pend
     const text = document.createTreeWalker(el.querySelectorAll('td')[1], NodeFilter.SHOW_TEXT).nextNode()!;
     // Deliver the browser caret just before the queued document layout. The
     // browser reports selectionchange after both same-frame callbacks.
-    requestAnimationFrame(() => document.getSelection()!.collapse(text, 1));
+    requestAnimationFrame(() => {document.getSelection()!.collapse(text, 1);trace('collapsed');});
     editor.view.dispatch(editor.state.tr.insert(editor.state.doc.content.size, editor.schema.nodes.pageBreak.create()));
-    await frame();
-    await frame();
-    await frame();
+    await frame();trace('frame1');
+    await frame();trace('frame2');
+    await frame();trace('frame3');
   });
   await page.keyboard.insertText('!');
   await expect(target).toHaveText('T!ARGET');
