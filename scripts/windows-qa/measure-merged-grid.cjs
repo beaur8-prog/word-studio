@@ -1,5 +1,8 @@
 'use strict';
 const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const {createHash} = require('node:crypto');
 
 const key = text => text.normalize('NFKC').replace(/[\s\u0000-\u001f\ufffc]/gu, '');
 
@@ -85,7 +88,30 @@ module.exports = async function measureMergedGrid(page, source, generation) {
   align(0,0,new Map(),source.map(()=>''));
   assert.ok(solutions,'Could not reconstruct every logical cell and its text');
   const equal=(a,b)=>a.size===b.length && b.every(page=>a.has(page));
-  const exact=result.filter((pages,i)=>equal(expected[i],pages)).length;
+  const matches=result.map((pages,i)=>equal(expected[i],pages));
+  const exact=matches.filter(Boolean).length;
+  if (process.env.WINDOWS_PAIRED_CELL_OCCUPANCY==='1') {
+    const binding=createHash('sha256').update(JSON.stringify(source.map((cell,i)=>[
+      cell.key,cell.fragments[0].row,cell.fragments[0].col,cell.fragments[0].rowSpan,
+      cell.fragments[0].colSpan,[...expected[i]].sort((a,b)=>a-b),
+    ]))).digest('hex');
+    const baselineFile=path.join(process.env.RUNNER_TEMP,'cell-occupancy-'+generation+'.json');
+    if (process.env.QA_VERSION==='baseline') {
+      await fs.writeFile(baselineFile,JSON.stringify({binding,matches}),{flag:'wx'});
+    } else {
+      const baseline=JSON.parse(await fs.readFile(baselineFile,'utf8'));
+      assert.equal(binding,baseline.binding,'Native reference changed in paired cell comparison');
+      assert.equal(matches.length,baseline.matches.length);
+      const gainedByRow={}, lostByRow={};
+      matches.forEach((matched,i)=>{
+        if (matched===baseline.matches[i]) return;
+        const counts=matched?gainedByRow:lostByRow;
+        const row=source[i].fragments[0].row;
+        counts[row]=(counts[row]??0)+1;
+      });
+      console.log('WINDOWS_PAIRED_CELL_CHANGES '+JSON.stringify({generation,gainedByRow,lostByRow}));
+    }
+  }
   console.log('WINDOWS_MERGED_GRID '+JSON.stringify({generation,rows:grid.length,columns:width,cells:source.length,
     physicalTables,physicalRows:rows.length,exact,solutions}));
 };
