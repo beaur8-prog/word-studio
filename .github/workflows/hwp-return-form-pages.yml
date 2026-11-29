@@ -1,0 +1,52 @@
+name: Compare one public form on the same Windows runner
+on:
+  push:
+    branches: [codex/hwp-table-fidelity-qa-20261129]
+    paths: [.github/workflows/hwp-return-form-pages.yml]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 6
+      - uses: actions/setup-node@v4
+        with: {node-version: '22', cache: npm}
+      - run: npm ci
+      - run: node node_modules/electron/install.js
+      - name: Measure the same verified form in each packaged renderer
+        shell: pwsh
+        env:
+          WINDOWS_FORCE_DEVICE_SCALE: '1'
+        run: |
+          $folder = "$env:RUNNER_TEMP/form"
+          python scripts/windows-qa/fetch-public-inputs.py hwp-2 $folder --ids 05-return-form
+          if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+          $env:WINDOWS_PUBLIC_QA_INVENTORY = "$folder/inventory.json"
+          $inventory = @(Get-Content $env:WINDOWS_PUBLIC_QA_INVENTORY -Raw | ConvertFrom-Json)
+          if ($inventory.Count -ne 1 -or -not $inventory[0].verified) {throw 'Expected one verified input'}
+          $builds = [ordered]@{
+            ad17cd35525f96aab7cbb2b651070660a6df1380 = '7dce0645084f50855723dd2bfbe44460dddc3570'
+            '8085ed0f131243faa3871ad51a9cc78804f1e5b8' = '3cb728a651de4e41dbf272231bfbf03b8bf45e00'
+          }
+          foreach ($build in $builds.GetEnumerator()) {
+            $rev = $build.Key
+            if ((git rev-parse "${rev}:src") -ne $build.Value) {throw 'Renderer tree mismatch'}
+            git restore --source $rev --staged --worktree -- src
+            if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+            npm run package:win:dir
+            if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+            $env:WORD_STUDIO_EXECUTABLE = (Resolve-Path 'release/windows/Word Studio/Word Studio.exe').Path
+            $env:WINDOWS_NATIVE_PRINT_GEOMETRY = "$env:RUNNER_TEMP/geometry-$rev.json"
+            Write-Host "FORM_RENDERER $rev"
+            node scripts/windows-qa/native-export-pdf-stages.cjs
+            if ($LASTEXITCODE -ne 0) {exit $LASTEXITCODE}
+            $pages = @(Get-Content $env:WINDOWS_NATIVE_PRINT_GEOMETRY -Raw | ConvertFrom-Json)
+            foreach ($p in $pages) {
+              Write-Host "FORM_PAGE $rev $($p.index) paragraphs=$($p.paragraphs.Count) runs=$($p.ink.Count)"
+            }
+          }

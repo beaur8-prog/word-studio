@@ -2,6 +2,9 @@ name: Editable Hangul table validation
 on:
   push:
     branches: [codex/hwp-table-fidelity-qa-20261129]
+    paths-ignore:
+      - .github/workflows/hwp-table-fidelity-20261129.yml
+      - .github/workflows/hwp-return-form-pages.yml
 permissions:
   contents: read
 jobs:
