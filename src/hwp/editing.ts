@@ -20,7 +20,8 @@ import { parseTabStops } from '../document-tabs';
 import { paintHwpProgress, type HwpProgressReporter } from './progress';
 import { hwpCellAdvance, parseHwpCellLine } from '../hwp-cell-line';
 import { unwrapHwpCellPrefixes } from '../hwp-cell-terminal';
-import { parseHwpBodyLine } from '../hwp-body-line';
+import { encodeHwpBodyLine, parseHwpBodyLine } from '../hwp-body-line';
+import { questionPairTypography } from '../hwp-question-pair';
 import { tableAnchor } from '../table-anchor';
 import { sealHwpRowReserves } from '../hwp-row-reserve';
 import { nativeBoxAnchor, prepareHwpExportTextBoxes } from './export-textbox-projection';
@@ -155,6 +156,15 @@ export function importEditableHwp(source: EditableHwp, name: string): StudioDocu
     node.replaceWith(fragment);
   }
   sealHwpRowReserves(root);
+  // Only native HWP import may bind a new witness. Reparsing an edited DOCX
+  // must retain its original typography signature.
+  for (const p of root.querySelectorAll<HTMLElement>('p[data-hwp-body-line^="17 "]')) {
+    const line = parseHwpBodyLine(p.dataset.hwpBodyLine);
+    if (line?.questionPair && !line.questionPair.typography) {
+      const typography = questionPairTypography(p);
+      p.dataset.hwpBodyLine = encodeHwpBodyLine({ ...line, questionPair: typography ? { ...line.questionPair, typography } : undefined });
+    }
+  }
   return { format: 'word-studio', version: 1, id: crypto.randomUUID(), title: name.replace(/\.(hwp|hwpx)$/i, ''),
     content: parseDocumentHtml(root.innerHTML), page: source.page, comments: [], updatedAt: new Date().toISOString() };
 }
@@ -229,7 +239,7 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
         const box = table.getBoundingClientRect();
         // Resolve the current body edge before the page fragment is detached.
         table.dataset.tableAnchor = JSON.stringify({ x: box.left - paper.left,
-          y: Math.max(0, paper.bottom - box.bottom), bottom: 0, overlay: 'paper-bottom' });
+          y: Math.max(0, paper.bottom - box.bottom), bottom: 0, overlay: 'paper-bottom', ...(anchor.avoidText ? {avoidText:true} : {}) });
       }
       for (const image of sheet.querySelectorAll<HTMLElement>('.print-content img[data-image-floating]')) {
         const g = imageFloating(image.dataset.imageFloating); if (!g) continue;

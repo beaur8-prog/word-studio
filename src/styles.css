@@ -744,11 +744,15 @@ button:hover:not(:disabled) {
   color: #242932;
   caret-color: #2864a8;
 }
+.tiptap p[data-word-cell-scale-hanging] { text-indent: var(--word-cell-scale-indent) !important; }
 .tiptap p[data-hwp-editor-single-cell-line],
 .tiptap p[data-hwp-editor-single-cell-line] :is(span,strong,b,em,i) {
   white-space: pre !important;
 }
 .tiptap p[data-hwp-editor-single-cell-line] { text-indent: var(--hwp-editor-single-line-indent) !important; }
+.tiptap p[data-hwp-editor-intact-tail],
+.tiptap p[data-hwp-editor-intact-tail] span { font-family: "KoPub돋움체 Light", "Noto Sans KR" !important; }
+.tiptap p[data-hwp-editor-intact-tail] > span:last-child { word-break: keep-all; }
 /* Imported Word body paragraphs keep trailing spaces on a filled line. */
 .tiptap p[data-word-hanging-spaces] { white-space: pre-wrap; }
 .tiptap p[data-word-floating-spaces] {
@@ -895,6 +899,13 @@ table[data-hwp-centered-borders-active="true"] > :is(thead, tbody) > tr > :is(td
   background: #edf2f7;
   text-align: left;
   color: #365471;
+}
+.tiptap :is(td,th):is([data-cell-tl2br],[data-cell-tr2bl])::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: var(--cell-tl2br, linear-gradient(transparent, transparent)), var(--cell-tr2bl, linear-gradient(transparent, transparent));
 }
 .tiptap td > p,
 .tiptap th > p {
@@ -1163,6 +1174,11 @@ table[data-hwp-centered-borders-active="true"] > :is(thead, tbody) > tr > :is(td
 .print-page { position: relative; box-sizing: border-box; background: white; color: #242932; margin: 0 auto 24px; box-shadow: 0 4px 22px #0003; overflow: hidden; }
 .print-layout .print-content { position: absolute; padding: 0; min-height: 0; box-sizing: border-box; color: #242932; font-size: 11pt; overflow: visible; }
 .print-content > :first-child { margin-top: 0; }
+:is(.tiptap, .tiptap > .document-section-content:first-child > .section-editable) > .tableWrapper:first-child:has(> table[data-hwp-centered-borders="initialFormRows"]),
+.print-page[data-page="1"] .print-content > table[data-hwp-centered-borders="initialFormRows"]:first-child {
+  margin-top: var(--hwp-first-table-top, 0px);
+}
+table[data-hwp-grid-origin-active] { translate: var(--hwp-grid-origin-shift) 0; }
 .print-content table { width: 100%; }
 .print-header, .print-footer { position: absolute; color: #737c86; font: 9pt 'Malgun Gothic', sans-serif; white-space: pre-wrap; overflow: hidden; }
 .print-footer { display: flex; justify-content: space-between; gap: 20px; }
@@ -2179,6 +2195,8 @@ table[data-hwp-centered-borders-active="true"] > :is(thead, tbody) > tr > :is(td
   }
   /* Positioned cells paint their fill over collapsed borders in Chromium PDF. */
   body.studio-printing .print-content td, body.studio-printing .print-content th { position: static !important; }
+  /* Keep the printed diagonals anchored to the four corners of their cell. */
+  body.studio-printing .print-content :is(td,th):is([data-cell-tl2br],[data-cell-tr2bl]) { position: relative !important; }
   body.studio-printing .print-content p, body.studio-printing .print-content h1, body.studio-printing .print-content h2, body.studio-printing .print-content h3 { orphans: 1; widows: 1; break-after: auto; }
   /* Positioned list labels otherwise paint their body text after later
      static paragraphs. Keep sibling blocks in document order for PDF readers

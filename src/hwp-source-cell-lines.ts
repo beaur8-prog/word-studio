@@ -271,6 +271,53 @@ const singleLineTypography = ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle
   'fontVariantCaps', 'fontVariantLigatures', 'fontFeatureSettings', 'fontVariationSettings', 'fontKerning',
   'letterSpacing', 'wordSpacing', 'verticalAlign', 'lineHeight', 'direction', 'writingMode', 'textTransform'] as const;
 export const hwpEditorSingleLine = 'data-hwp-editor-single-cell-line';
+export const hwpEditorIntactTail = 'data-hwp-editor-intact-tail';
+
+/** Try a missing-face fallback on a copy of the whole row. The last source
+ * line must be a single styled word, and inserting an editable decoration
+ * must recover both native line ends and the row height. */
+export function editorHwpIntactTail(p: HTMLElement, zoom: number): boolean {
+  const proof = parseHwpSourceWrap(p.dataset.hwpSourceWrap), source = proof?.cellWidthFallback;
+  const intact = source?.intactRow, cell = p.parentElement, row = cell?.parentElement;
+  if (!intact?.textWidth || !proof?.cellWidth || !source || !source.hanging || source.hardBreak || intact.paragraphs ||
+      proof.ends.length !== 2 || intact.columns !== 1 || !(cell instanceof HTMLTableCellElement) ||
+      !(row instanceof HTMLTableRowElement) || cell.rowSpan !== 1 || cell.colSpan !== 1 || cell.children.length !== 1 ||
+      !p.lastElementChild?.matches('span') || p.querySelector(':not(span),[id],[contenteditable]') ||
+      authoredCellParagraphScale(p as HTMLParagraphElement) !== source.scale) return false;
+  const table = row.closest('table'), grid = table?.querySelector(':scope > colgroup');
+  if (!table || !grid || !fixedSingleLineTable(table) || ![...row.cells].some(c => c.colSpan > 1) ||
+      [...row.cells].some(c => c.rowSpan !== 1) || row.querySelector('table,img,svg,[data-flow-widget]') ||
+      [...row.cells].reduce((columns,c) => columns + c.colSpan, 0) !== grid.children.length) return false;
+  const literal = p.textContent ?? '', tail = p.lastElementChild.textContent ?? '';
+  if (hwpWrapFingerprint(literal) !== proof.fingerprint || !/^[가-힣]+$/u.test(tail) ||
+      normalizeHwpWrapText(literal.slice(0,-tail.length)).length !== proof.ends[0] ||
+      normalizeHwpWrapText(literal).length !== proof.ends[1] ||
+      [...p.children].some(el => getComputedStyle(el).fontFamily.split(',')[0].trim().replace(/^['"]|['"]$/g,'') !== hwpCompactCellFace)) return false;
+  const box = cell.getBoundingClientRect(), width = p.getBoundingClientRect().width / zoom;
+  const css = getComputedStyle(p), bounds = getComputedStyle(cell);
+  const tolerance = parseFloat(bounds.borderLeftWidth) + parseFloat(bounds.borderRightWidth) + .65;
+  if (!(zoom > 0) || css.direction !== 'ltr' || css.writingMode !== 'horizontal-tb' || css.textAlign !== 'justify' ||
+      Math.abs(box.width / zoom - proof.cellWidth.outer) > tolerance ||
+      Math.abs(width + source.hanging - intact.textWidth) > tolerance ||
+      Math.abs(parseFloat(css.marginLeft) - source.hanging) > .15 ||
+      !p.hasAttribute(hwpEditorIntactTail) && (paragraphLineOffsets(p).length || box.height / zoom >= intact.height)) return false;
+
+  const host = document.createElement('div'), copy = table.cloneNode(false) as HTMLTableElement;
+  const trial = row.cloneNode(true) as HTMLTableRowElement, target = trial.cells[cell.cellIndex].firstElementChild as HTMLElement;
+  const tableWidth = table.getBoundingClientRect().width / zoom;
+  host.className = 'tiptap'; host.inert = true; host.setAttribute('aria-hidden','true');
+  host.style.cssText = `position:fixed;visibility:hidden;left:-100000px;top:0;width:${tableWidth}px;min-height:0;padding:0`;
+  copy.style.width = `${tableWidth}px`;
+  copy.append(grid.cloneNode(true)); copy.createTBody().append(trial);
+  target.setAttribute(hwpEditorIntactTail,'true');
+  host.append(copy); document.body.append(host);
+  try {
+    layoutHwpCellLines(target);
+    const projected = trial.cells[cell.cellIndex].getBoundingClientRect();
+    return Math.abs(projected.width - box.width / zoom) < .1 && Math.abs(projected.height - intact.height) < .5 &&
+      matchesStoredWrap(target, literal, proof.ends) && horizontalInkFits(target, document.createRange(), projected, source.scale / 100);
+  } finally { host.remove(); }
+}
 
 /** Measure in unscaled CSS pixels without editing a ProseMirror-owned node. */
 export function editorHwpSingleCellLine(p: HTMLElement, scale: number): number | undefined {
@@ -335,6 +382,7 @@ export function editorHwpSingleCellLine(p: HTMLElement, scale: number): number |
  * at the unchanged measured column width. Changing the print copy leaves
  * all literal whitespace and the editable model in their original order. */
 const nativeSingleCellSpace = 'data-print-native-cell-whitespace';
+const nativeSingleCellIndent = 'data-print-native-cell-indent';
 
 export function layoutHwpSingleCellLines(table: HTMLTableElement, measureForNative = false) {
   const candidates = table.querySelectorAll<HTMLParagraphElement>(`td > p[${hwpSourceWrapAttribute}*="singleCellLine"],th > p[${hwpSourceWrapAttribute}*="singleHeaderLine"]`);
@@ -346,15 +394,29 @@ export function layoutHwpSingleCellLines(table: HTMLTableElement, measureForNati
     const { cell, box, bounds, inline } = candidate;
     const previous = inline.map(node => node.style.whiteSpace);
     inline.forEach(node => { node.style.whiteSpace = 'pre'; });
+    const previousIndent = p.style.textIndent;
     const fresh = p.getBoundingClientRect(), cellBox = cell.getBoundingClientRect();
+    range.selectNodeContents(p);
+    const advance = range.getBoundingClientRect();
+    // A centered line wider than its content box can be start-aligned by
+    // Chromium. Apply the editor's centering rule before testing actual ink.
+    let centered = false;
+    if ((advance.left < cellBox.left || advance.right > cellBox.right) &&
+        advance.width <= cellBox.width && getComputedStyle(p).textAlign === 'center' &&
+        !horizontalInkFits(p, range, cellBox)) {
+      p.style.textIndent = `${(fresh.left + fresh.right - advance.left - advance.right) / 2}px`;
+      centered = true;
+    }
     range.selectNodeContents(p);
     const glyphs = [...range.getClientRects()].filter(rect => rect.width > 0 && rect.height > 0);
     if (fresh.width !== box.width || fresh.height >= box.height || cellBox.width !== bounds.width ||
         paragraphLineOffsets(p).length || !glyphs.length ||
         glyphs.some(rect => rect.top < cellBox.top - .5 || rect.bottom > cellBox.bottom + .5) ||
         !horizontalInkFits(p, range, cellBox)) {
+      if (centered) p.style.textIndent = previousIndent;
       inline.forEach((node, index) => { node.style.whiteSpace = previous[index]; });
     } else if (measureForNative) {
+      if (centered) p.setAttribute(nativeSingleCellIndent, previousIndent);
       inline.forEach((node, index) => node.setAttribute(nativeSingleCellSpace, previous[index]));
     }
   }
@@ -362,6 +424,10 @@ export function layoutHwpSingleCellLines(table: HTMLTableElement, measureForNati
 
 /** Restore source whitespace styling before detaching the editable native body. */
 export function clearHwpSingleCellLineProjection(root: Element) {
+  for (const node of root.querySelectorAll<HTMLElement>(`[${nativeSingleCellIndent}]`)) {
+    node.style.textIndent = node.getAttribute(nativeSingleCellIndent) ?? '';
+    node.removeAttribute(nativeSingleCellIndent);
+  }
   for (const node of root.querySelectorAll<HTMLElement>(`[${nativeSingleCellSpace}]`)) {
     node.style.whiteSpace = node.getAttribute(nativeSingleCellSpace) ?? '';
     node.removeAttribute(nativeSingleCellSpace);
@@ -723,6 +789,34 @@ function tryWrap(paragraph: HTMLElement, reference: HwpSourceWrap, sourceBreaks:
   return restore;
 }
 
+function releaseMeasuredMergedCellLeading(cell: HTMLTableCellElement, sourceHeight: number) {
+  const p = cell.lastElementChild;
+  if (!(p instanceof HTMLParagraphElement) || [...cell.children].some(el => el.tagName !== 'P')) return;
+  const proof = parseHwpSourceWrap(p.dataset.hwpSourceWrap), tail = proof?.expandedMergedTail;
+  const row = cell.parentElement!;
+  if (!tail || proof.expandedMergedSpan !== cell.colSpan || proof.expandedRowHeight !== sourceHeight ||
+      hwpWrapFingerprint(JSON.stringify([...cell.children].map(el => el.textContent))) !== tail.story ||
+      parseFloat(getComputedStyle(p).marginBottom)) return;
+  const excess = row.getBoundingClientRect().height - sourceHeight;
+  if (excess <= 1 / 64 || excess > tail.leading) return;
+  const pad = parseFloat(getComputedStyle(cell).paddingBottom);
+  const ink = () => measuredHwpInkAtLineOffsets(p, paragraphLineOffsets(p), parseFloat(getComputedStyle(p).lineHeight), true);
+  const originalInk = ink();
+  if (originalInk?.length !== proof.ends.length) return;
+  const room = cell.getBoundingClientRect().bottom - pad - Math.max(...originalInk.map(line => line.bottom));
+  // A fallback face can descend past the native glyph, including after DOCX
+  // rounds the line metrics. Keep the full measured bottom padding in that case.
+  const release = Math.min(excess, room);
+  if (release <= 1 / 64) return;
+  const previous = p.style.marginBottom;
+  p.style.marginBottom = `-${release}px`;
+  const undo = () => { p.style.marginBottom = previous; };
+  const after = ink(), bottom = cell.getBoundingClientRect().bottom - pad;
+  if (Math.abs(row.getBoundingClientRect().height - (sourceHeight + excess - release)) <= 2 / 64 &&
+      after?.length === proof.ends.length && after.every(line => line.bottom <= bottom + 1 / 64)) return undo;
+  undo();
+}
+
 /** Restore text expansion witnessed in a complete source row before page
  * splitting. Never set a row height or change the editable paragraph. */
 export function layoutHwpExpandedCellRows(table: HTMLTableElement) {
@@ -734,7 +828,7 @@ export function layoutHwpExpandedCellRows(table: HTMLTableElement) {
     const cells = [...row.cells];
     if (cells.length < 2 || row.dataset.wordRowRule === 'exact' ||
         row.querySelector('table,img,svg,[data-note-reference]') ||
-        cells.some(cell => cell.tagName !== 'TD' || cell.rowSpan !== 1 || cell.colSpan !== 1)) continue;
+        cells.some(cell => cell.tagName !== 'TD' || cell.rowSpan !== 1)) continue;
     const oldHeight = row.getBoundingClientRect().height;
     const edits: { paragraph: HTMLParagraphElement; cell: HTMLTableCellElement; original: Node[] }[] = [];
     let sourceHeight = 0, minimumPitch = Infinity;
@@ -743,10 +837,14 @@ export function layoutHwpExpandedCellRows(table: HTMLTableElement) {
       for (const paragraph of cell.querySelectorAll<HTMLParagraphElement>(`:scope > p[${hwpSourceWrapAttribute}]`)) {
         const proof = parseHwpSourceWrap(paragraph.dataset.hwpSourceWrap), text = paragraph.textContent ?? '';
         const height = proof?.expandedRowHeight, width = proof?.cellWidth, witnessed = proof?.expandedRowLine;
+        const mergedSpan = proof?.expandedMergedSpan;
+        if (mergedSpan ? cell.colSpan !== mergedSpan : cells.some(peer => peer.colSpan !== 1)) continue;
         if (!height || !width || !(height > oldHeight) || !plainGrid && !witnessed ||
             hwpWrapFingerprint(text) !== proof.fingerprint || normalizeHwpWrapText(text).length !== proof.ends.at(-1) ||
-            !plainHwpSourceParagraph(paragraph) || paragraph.querySelector(excludedInline) ||
-            paragraphLineOffsets(paragraph).length + 2 !== proof.ends.length) continue;
+            !plainHwpSourceParagraph(paragraph) || paragraph.querySelector(excludedInline)) continue;
+        const lines = paragraphLineOffsets(paragraph).length + 1;
+        const sameCount = mergedSpan && lines === proof.ends.length && !matchesStoredWrap(paragraph, text, proof.ends);
+        if (!sameCount && lines + 1 !== proof.ends.length) continue;
         const box = paragraph.getBoundingClientRect(), cellBox = cell.getBoundingClientRect();
         const cellCss = getComputedStyle(cell), style = getComputedStyle(paragraph), pitch = parseFloat(style.lineHeight);
         const precision = .05 + 1 / 15 + 2 / 64;
@@ -756,9 +854,15 @@ export function layoutHwpExpandedCellRows(table: HTMLTableElement) {
             style.textAlign !== 'justify' || Math.abs(hanging - witnessed.hanging) > precision ||
             Math.abs(parseFloat(style.marginLeft) - hanging) > precision || parseFloat(style.marginRight) ||
             Math.abs(pitch - witnessed.pitch) > precision || authoredCellParagraphScale(paragraph) !== witnessed.scale)) continue;
-        const matchesMeasure = Math.abs(width.outer - cellBox.width) <= borderWidth + precision &&
-          Math.abs(width.text - box.width - hanging) <= borderWidth + precision;
-        if (!(pitch > 0) || !matchesMeasure && (witnessed || !matchesRoundedCellMeasure(cell, width, cellBox, box)) ||
+        // A merged span may absorb column rounding while its text inset stays unchanged.
+        const delta = cellBox.width - width.outer;
+        const mergedMeasure = mergedSpan && Math.abs(delta) <= .5 + borderWidth + precision &&
+          Math.abs(width.text + delta - box.width) <= borderWidth + precision;
+        const matchesMeasure = mergedSpan ? mergedMeasure :
+          Math.abs(width.outer - cellBox.width) <= borderWidth + precision &&
+          Math.abs(width.text - box.width - hanging) <= borderWidth + precision ||
+          !witnessed && matchesRoundedCellMeasure(cell, width, cellBox, box);
+        if (!(pitch > 0) || !matchesMeasure ||
             style.direction !== 'ltr' || style.writingMode !== 'horizontal-tb' || style.transform !== 'none' ||
             sourceHeight && Math.abs(height - sourceHeight) > precision) continue;
 
@@ -766,7 +870,7 @@ export function layoutHwpExpandedCellRows(table: HTMLTableElement) {
         paragraph.replaceChildren(...original.map(node => node.cloneNode(true)));
         const cuts = sourceLineBoundaries(paragraph, proof.ends.slice(0, -1));
         if (!cuts) { paragraph.replaceChildren(...original); continue; }
-        if (witnessed) {
+        if (witnessed || sameCount) {
           const measured = lineOpportunities(paragraph, cuts, range);
           for (const marker of measured.querySelectorAll('wbr')) marker.replaceWith(document.createElement('br'));
           paragraph.replaceChildren(measured);
@@ -778,7 +882,8 @@ export function layoutHwpExpandedCellRows(table: HTMLTableElement) {
           }
         }
         const ends = paragraphLineOffsets(paragraph), after = paragraph.getBoundingClientRect();
-        if (paragraph.textContent !== text || after.width !== box.width || !(after.height > box.height) ||
+        if (paragraph.textContent !== text || Math.abs(after.width - box.width) > (mergedSpan ? 1 / 64 : 0) ||
+            (sameCount ? Math.abs(after.height - box.height) > precision : after.height <= box.height) ||
             ends.length + 1 !== proof.ends.length || ends.some((end, i) => end !== cuts[i + 1].offset + i + 1)) {
           paragraph.replaceChildren(...original);
           continue;
@@ -788,6 +893,7 @@ export function layoutHwpExpandedCellRows(table: HTMLTableElement) {
         edits.push({ paragraph, cell, original });
       }
     }
+    const undoLeading = edits.length ? cells.map(cell => releaseMeasuredMergedCellLeading(cell, sourceHeight)) : [];
     const newHeight = row.getBoundingClientRect().height;
     // A short row must recover to within half a source line, rather than
     // gaining partial or extra lines. A covered row must keep all painted text.
@@ -801,7 +907,55 @@ export function layoutHwpExpandedCellRows(table: HTMLTableElement) {
           return [...range.getClientRects()].some(rect => rect.width > 0 && rect.height > 0 &&
             (rect.top < top || rect.bottom > bottom)) || !horizontalInkFits(paragraph, range, bounds);
         })) {
+      for (const undo of undoLeading) undo?.();
       for (const { paragraph, original } of edits) paragraph.replaceChildren(...original);
+    }
+  }
+}
+
+/** Try the original character width only when a whole hanging paragraph has
+ * overflowed onto another line. Let the ordinary row flow decide pagination. */
+export function layoutHwpPaintedHangingLines(table: HTMLTableElement) {
+  const paragraphs = table.querySelectorAll<HTMLParagraphElement>(`td > p[${hwpSourceWrapAttribute}*="scaledCellLine"]`);
+  if (!paragraphs.length || !fixedSingleLineTable(table)) return;
+  const range = document.createRange();
+  for (const p of paragraphs) {
+    const proof = parseHwpSourceWrap(p.dataset.hwpSourceWrap), source = proof?.scaledCellLine;
+    const cell = p.parentElement, row = cell?.parentElement;
+    if (!proof?.cellWidth || proof.ends.length < 2 || !source?.hanging ||
+        !(cell instanceof HTMLTableCellElement) || !(row instanceof HTMLTableRowElement) ||
+        cell.closest('table') !== table || cell.rowSpan !== 1 || cell.colSpan !== 1 || cell.children.length < 2 ||
+        row.dataset.wordRowRule === 'exact' || !plainHwpSourceParagraph(p, false, true) ||
+        p.querySelector(excludedInline) || authoredCellParagraphScale(p) !== source.scale) continue;
+    const text = p.textContent ?? '';
+    if (hwpWrapFingerprint(text) !== proof.fingerprint || normalizeHwpWrapText(text).length !== proof.ends.at(-1)) continue;
+    const css = getComputedStyle(p), cellCss = getComputedStyle(cell);
+    const before = p.getBoundingClientRect(), bounds = cell.getBoundingClientRect();
+    const tolerance = parseFloat(cellCss.borderLeftWidth) + parseFloat(cellCss.borderRightWidth) + .65;
+    if (css.transform !== 'none' || css.textAlign !== 'left' || css.direction !== 'ltr' ||
+        css.writingMode !== 'horizontal-tb' || Math.abs(parseFloat(css.textIndent) + source.hanging) > .15 ||
+        Math.abs(parseFloat(css.marginLeft) - source.hanging) > .15 || parseFloat(css.marginRight) ||
+        Math.abs(bounds.width - proof.cellWidth.outer) > tolerance ||
+        Math.abs(before.width - proof.cellWidth.text) > tolerance ||
+        bounds.height < source.rowHeight - .5 || paragraphLineOffsets(p).length + 1 <= proof.ends.length) continue;
+    const copy = p.cloneNode(true) as HTMLParagraphElement;
+    p.replaceWith(copy);
+    let retain = false;
+    try {
+      copy.style.cssText += ';' + cellCharacterScaleDimensions(source.scale, source.hanging);
+      layoutHwpCellLines(copy);
+      const after = copy.getBoundingClientRect(), fitted = cell.getBoundingClientRect();
+      const left = fitted.left + parseFloat(cellCss.borderLeftWidth) / 2;
+      const right = fitted.right - parseFloat(cellCss.borderRightWidth) / 2;
+      range.selectNodeContents(copy);
+      const rects = [...range.getClientRects()].filter(rect => rect.width > 0 && rect.height > 0);
+      retain = copy.textContent === text && matchesStoredWrap(copy, text, proof.ends) &&
+        Math.abs(after.width - before.width) <= .15 && after.height < before.height &&
+        fitted.width === bounds.width && fitted.height <= bounds.height && fitted.height >= source.rowHeight - .5 &&
+        rects.length > 0 && rects.every(r => r.top >= fitted.top && r.bottom <= fitted.bottom) &&
+        horizontalInkFits(copy, range, {left, right}, source.scale / 100);
+    } finally {
+      if (!retain) copy.replaceWith(p);
     }
   }
 }
@@ -868,7 +1022,7 @@ export function layoutHwpCellWidthFallbacks(table: HTMLTableElement, measureForN
     const cell = p.parentElement, row = cell?.parentElement, intact = source?.intactRow;
     if (!proof?.cellWidth || !source || measureForNative && intact || !(cell instanceof HTMLTableCellElement) || cell.tagName !== 'TD' ||
         !(row instanceof HTMLTableRowElement) || cell.closest('table') !== table || cell.rowSpan !== 1 ||
-        cell.colSpan !== (intact?.columns ?? 1) || intact && rowSplitPolicy(row.dataset) === 'allow' ||
+        cell.colSpan !== (intact?.columns ?? 1) ||
         row.dataset.wordRowRule === 'exact' ||
         p.querySelector(':not(span,br),[id],[data-word-overlap],[data-docx-tab],[data-document-field],[data-flow-widget]') ||
         p.querySelectorAll('br').length !== Number(!!source.hardBreak) ||
@@ -981,10 +1135,13 @@ export function layoutHwpCellWidthFallbacks(table: HTMLTableElement, measureForN
     if (!measured) continue;
     const { proof, source, cell, row, intact, cellStyle, cellBefore, prior, rowBefore, factor, alreadyScaled, linePolicy, text } = measured;
     if (intact?.paragraphs) {
-      recoverPair(measured);
+      if (rowSplitPolicy(row.dataset) !== 'allow') recoverPair(measured);
       continue;
     }
-    if (paragraphLineOffsets(p).length <= proof.ends.length - 1) continue;
+    const currentBreaks = paragraphLineOffsets(p).length;
+    const naturalExpansion = !!intact && !source.hardBreak && source.hanging > 0 && proof.ends.length === 2 &&
+      cell.children.length === 1 && currentBreaks === 0 && intact.height > rowBefore.height;
+    if (!naturalExpansion && (intact && rowSplitPolicy(row.dataset) === 'allow' || currentBreaks <= proof.ends.length - 1)) continue;
     const original = p.style.cssText;
     const styled = faceRuns(p), families = styled.map(el => el.style.fontFamily);
     const nativeGeometry = measureForNative && !alreadyScaled ? nativeCellMeasureProperties.map(property =>
@@ -1026,7 +1183,8 @@ export function layoutHwpCellWidthFallbacks(table: HTMLTableElement, measureForN
           right: bounds.right - parseFloat(cellStyle.borderRightWidth) / 2 }
         : bounds;
       if (Math.abs(after.width - prior.width) <= precision && bounds.width === cellBefore.width &&
-          rowHeight <= rowBefore.height && (!intact || Math.abs(rowHeight - intact.height) <= .5) && after.height < prior.height &&
+          (naturalExpansion ? rowHeight > rowBefore.height && after.height > prior.height : rowHeight <= rowBefore.height && after.height < prior.height) &&
+          (!intact || Math.abs(rowHeight - intact.height) <= .5) &&
           matchesEnds(candidate, proof, text) && paint.length && paint.every(rect => rect.top >= bounds.top && rect.bottom <= bounds.bottom) &&
           horizontalInkFits(candidate,range,ink,factor)) {
         if (measureForNative) {
@@ -1161,8 +1319,9 @@ export function layoutHwpCompactCellFaces(table: HTMLTableElement, missingBody: 
 
 /** Try the original line ends of an otherwise unchanged, one-line-short
  * paragraph after its table established a natural first-page break. */
-export function restoreHwpContinuedTableLines(row: HTMLTableRowElement, priorFragmentMatches: boolean) {
+export function restoreHwpContinuedTableLines(row: HTMLTableRowElement, flow: 'matched-fragment' | 'reopened-grid' | 'split-row-end') {
   if (row.dataset.wordRowRule === 'exact') return;
+  const priorFragmentMatches = flow === 'matched-fragment';
   const range = document.createRange();
   for (const cell of row.cells) {
     if (cell.tagName !== 'TD' || cell.rowSpan !== 1 || cell.colSpan !== 1 ||
@@ -1173,6 +1332,8 @@ export function restoreHwpContinuedTableLines(row: HTMLTableRowElement, priorFra
       const reference = parseHwpSourceWrap(element.dataset.hwpSourceWrap);
       const text = element.textContent ?? '';
       if (!reference?.cellWidth || reference.ends.length < 2 ||
+          (flow === 'split-row-end' && !reference.splitRowEnd) ||
+          (reference.splitRowEnd && element !== cell.lastElementChild) ||
           (!priorFragmentMatches && (!reference.splitCell || row.cells.length !== 2)) ||
           hwpWrapFingerprint(text) !== reference.fingerprint ||
           reference.ends.at(-1) !== normalizeHwpWrapText(text).length ||

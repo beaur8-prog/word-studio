@@ -207,3 +207,117 @@ test('a headerless HWP grid keeps its stroke centres through two DOCX saves', as
     expect(exported).toContain('<w:top w:type="dxa" w:w="90"/>');
   }
 });
+
+test('content-sized inline rows require a painted witness in every row', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { sourceCentersTableBorders } = await import('/src/hwp/source-centered-table-borders');
+    const doc = {
+      getPageInfo: () => JSON.stringify({ height: 200, marginTop: 0, marginHeader: 0, marginBottom: 0, marginFooter: 0 }),
+      getCellParagraphCount: (_section: number, _paragraph: number, _control: number, cell: number) => cell === 3 ? 2 : 1,
+      getParagraphLineMetrics: () => JSON.stringify({ stored: true, controlCount: 0, lines: [{ textHeight: 10 }] }),
+      getTextInCellByPath: () => 'Sample',
+    } as unknown as Parameters<typeof sourceCentersTableBorders>[0];
+    const table = { treatAsChar: true, repeatHeader: true, pageBreak: 2, cellSpacing: 0, hasCaption: false,
+      vertRelTo: 'Para', vertAlign: 'Top', textWrap: 'TopAndBottom' };
+    const cells = [0, 1, 2, 3].map(index => ({ index, row: Math.floor(index / 2), height: index < 2 ? 900 : 150,
+      rowSpan: 1, colSpan: 1, isHeader: false, textDirection: 0, diagonalSlash: 0, diagonalBackSlash: 0,
+      paddingTop: 75, paddingBottom: 75, borderTop: { type: 1 }, borderBottom: { type: 1 } }));
+    const boxes = cells.map(c => ({ cellIdx: c.index, row: c.row, pageIndex: 0, y: c.row ? 32 : 20, h: c.row ? 22 : 12 }));
+    const painted = new Map<string, { page: number; h: number; y: number }[]>(['0:0:0:0:0', '0:0:0:1:0', '0:0:0:2:0', '0:0:0:3:0', '0:0:0:3:1']
+      .map((key, i) => [key, [{ page: 0, h: 10, y: [21, 21, 38, 33, 43][i] }]]));
+    const classify = () => sourceCentersTableBorders(doc, 0, 0, 0, table, cells, boxes, () => true, painted);
+    const content = classify();
+    painted.set('0:0:0:3:1', [{ page: 0, h: 10, y: 42 }]);
+    const noWitness = classify();
+    // Previously classified uniform rows keep their original interpretation.
+    for (const cell of cells) cell.height = boxes[cell.index].h * 75;
+    cells[2].paddingTop = cells[2].paddingBottom = 450;
+    return [content, noWitness, classify()];
+  });
+  expect(result).toEqual(['contentRows', false, 'inline']);
+});
+
+test('wrapped table cell heights use stored and painted positions on the same sheet', async ({ page }) => {
+  await page.goto('/');
+  const values = await page.evaluate(async () => {
+    const { intactWrappedCellHeight } = await import('/src/hwp/source-centered-table-borders');
+    const cell = { isHeader: false, rowSpan: 1, paddingTop: 375, paddingBottom: 375 };
+    const box = { pageIndex: 2, y: 90, h: 44 };
+    const lines = [
+      { verticalPosition: 3, textStart: 0, textHeight: 14 },
+      { verticalPosition: 23, textStart: 9, textHeight: 14 },
+    ];
+    const ink = [{ y: 95, h: 14, page: 2, charStart: 0 }, { y: 115, h: 14, page: 2, charStart: 9 }];
+    return [
+      intactWrappedCellHeight(cell, [box], lines, ink),
+      ...[{ y: 114 }, { page: 3 }, { charStart: 10 }, { h: 12 }].map(change =>
+        intactWrappedCellHeight(cell, [box], lines, [ink[0], { ...ink[1], ...change }])),
+      intactWrappedCellHeight(cell, [box, box], lines, ink),
+      intactWrappedCellHeight(cell, [{ ...box, h: 48 }], lines, ink),
+      intactWrappedCellHeight({ ...cell, isHeader: true }, [box], lines, ink),
+    ].map(value => value ?? null);
+  });
+  expect(values).toEqual([34, null, null, null, null, null, null, null]);
+});
+
+test('a continued row measures its upper inset against the header repeated above it', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { layoutHwpCenteredTableBorders, layoutHwpRepeatedHeaderEdge } = await import('/src/hwp-centered-table-borders');
+    const table = document.createElement('table');
+    table.dataset.hwpCenteredBorders = 'continuation';
+    table.style.borderCollapse = 'collapse';
+    for (const [i, tag] of ['th', 'td', 'td'].entries()) {
+      const row = table.insertRow();
+      for (let col = 0; col < 2; col++) {
+        const cell = document.createElement(tag);
+        cell.style.cssText = 'padding:5px;border-top:none;border-bottom:' + (i === 1 ? 'none' : '2px solid black');
+        cell.append(document.createElement('p'));
+        row.append(cell);
+      }
+    }
+    document.body.append(table);
+    try {
+      layoutHwpCenteredTableBorders(table);
+      const body = table.rows[2].cells[0];
+      const inset = (side: string) => body.style.getPropertyValue('--hwp-centered-padding-' + side);
+      const before = [inset('top'), inset('bottom')];
+      table.deleteRow(1);
+      layoutHwpRepeatedHeaderEdge(table, 1);
+      return [before, [inset('top'), inset('bottom')], body.style.paddingTop];
+    } finally {
+      table.remove();
+    }
+  });
+  expect(result).toEqual([['5px', '4px'], ['4px', '4px'], '5px']);
+});
+
+test('a continuing vertical merge must cover whole consecutive measured rows on both pages', async ({ page }) => {
+  await page.goto('/');
+  const results = await page.evaluate(async () => {
+    const { sourceCentersTableBorders } = await import('/src/hwp/source-centered-table-borders');
+    const doc = {
+      getCellParagraphCount: () => 1,
+      getParagraphLineMetrics: () => JSON.stringify({ stored: true, controlCount: 0, lines: [{ textHeight: 10 }] }),
+      getTextInCellByPath: () => 'Label',
+    } as unknown as Parameters<typeof sourceCentersTableBorders>[0];
+    const table = { pageBreak: 1, repeatHeader: true, cellSpacing: 0, vertRelTo: 'Para', vertAlign: 'Top', textWrap: 'TopAndBottom' };
+    const cells = [0, 1, 2, 1].map((row, index) => ({ index, row, height: index === 3 ? 3000 : 1500,
+      rowSpan: index === 3 ? 2 : 1, colSpan: 1, isHeader: index === 0, textDirection: 0,
+      diagonalSlash: 0, diagonalBackSlash: 0, paddingTop: 75, paddingBottom: 75,
+      borderTop: { type: 1 }, borderBottom: { type: 1 } }));
+    const boxes = [[0,0,0,0], [0,0,1,0], [1,1,0,20], [2,2,1,20], [3,1,0,20], [3,1,1,20]]
+      .map(([cellIdx,row,pageIndex,y]) => ({ cellIdx, row, pageIndex, y, h: 20 }));
+    const label = { page: 0, y: 21, h: 10 };
+    const read = () => sourceCentersTableBorders(doc, 0, 0, 0, table, cells, boxes, () => true, new Map([['0:0:0:3:0', [label]]]));
+    const valid = read();
+    boxes[5].h--;
+    const incomplete = read();
+    boxes[5].h++; boxes[5].pageIndex++;
+    const skipped = read();
+    boxes[5].pageIndex--; label.y = 38;
+    return [valid, incomplete, skipped, read()];
+  });
+  expect(results).toEqual([true, false, false, false]);
+});

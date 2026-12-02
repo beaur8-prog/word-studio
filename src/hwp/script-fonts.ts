@@ -1,6 +1,10 @@
+import { hwpWordSpaceAttribute } from '../hwp-word-space';
+import { authoredTrackingTwips, hwpSourceTrackingAttribute } from './source-tracking';
 import type { HwpDocument } from '@rhwp/core';
+import type { UnderlinedSpaces } from './source-underlined-spaces';
 import { hwpLatinFont, hwpLatinFontAttribute } from '../hwp-latin-font';
 import { characterScaleProperty } from '../character-scale';
+import type { HwpLatinPaintRange } from './source-mixed-latin';
 import { hwpSingleBodyFace, hwpSourceSpacesAttribute, hwpSourceWrapAttribute, hwpWrapFingerprint, normalizeHwpWrapText, parseHwpSourceWrap, type HwpSourceOrigin } from '../hwp-text-advances';
 
 /** The native HTML bridge combines script-specific faces into a CSS fallback
@@ -9,6 +13,7 @@ import { hwpSingleBodyFace, hwpSourceSpacesAttribute, hwpSourceWrapAttribute, hw
 export type HwpScriptTypography = {
   fonts: readonly string[];
   base?: number;
+  baseTracking?: number;
   sizes?: readonly number[];
   tracking?: readonly (number | null)[];
   widths?: readonly number[];
@@ -42,7 +47,9 @@ export function sourceFontRuns(serialized: string, start: number, source: string
       }) : undefined;
       const widths = Array.isArray(char.ratios) ? char.ratios.slice(0, 7).map(percent =>
         Number.isInteger(percent) && percent >= 50 && percent <= 200 && percent !== 100 ? percent : 0) : undefined;
-      typography = { fonts, base, sizes, tracking, widths };
+      const baseTracking = includeSizes && Number.isInteger(spacings[0]) && spacings[0] < 0 && spacings[0] >= -50
+        ? spacings[0] : undefined;
+      typography = { fonts, base, sizes, tracking, widths, ...(baseTracking !== undefined && { baseTracking }) };
       cache.set(run.charShapeId, typography);
     }
     return { ...typography, charShapeId: run.charShapeId, start: offsets[run.startOffset - start] ?? source.length, end: offsets[run.endOffset - start] ?? source.length };
@@ -154,7 +161,7 @@ export function nativeLineTypography(doc: Pick<HwpDocument, 'getCharShapeRuns' |
   if (end === length) return hwpWrapFingerprint(JSON.stringify(shape));
 }
 
-type BodyLineWitness = { origin: HwpSourceOrigin; hanging: number; tailRightMargin?: number; nativeSingle?: string; painted: readonly { y: number; charStart?: number }[] };
+type BodyLineWitness = { continuedBody?: boolean; origin: HwpSourceOrigin; hanging: number; terminalBodyBottom?: number; tailRightMargin?: number; nativeSingle?: string; painted: readonly { y: number; charStart?: number }[] };
 type ColumnPaintLine = { y: number; h: number; page: number; charStart?: number };
 
 /** Record a complete authored paragraph from one physical text area. The
@@ -191,18 +198,25 @@ function preserveHwpMeasuredLineEnds(html: string, text: string, readLines: () =
           lines.some((line, i) => line.textStart !== body.painted[i].charStart ||
             Math.abs(line.height - size) > .04 || Math.abs(line.textHeight - size) > .04 ||
             Math.abs(line.height + line.spacing - pitch) > .04 ||
-            i > 0 && Math.abs(body.painted[i].y - body.painted[i - 1].y - pitch) > .2)) return html;
+            i > 0 && (body.continuedBody ? lines.length !== 2 ||
+              Math.abs(line.verticalPosition - lines[i - 1].verticalPosition - pitch) > .04 :
+              Math.abs(body.painted[i].y - body.painted[i - 1].y - pitch) > .2))) return html;
       const earlier = previous && parseHwpSourceWrap(decode(previous[1]));
       // The new proof carries its own physical position. It must leave any
       // already supported HWP source measurement available as it was.
       if (previous && (!earlier || earlier.cellWidth || earlier.columnWidth !== undefined ||
           earlier.fingerprint !== fingerprint || earlier.ends.length !== ends.length ||
           earlier.ends.some((end, index) => end !== ends[index]))) return html;
+      const bodyBottom = body.terminalBodyBottom, last = lines.at(-1)!;
+      const terminalInk = bodyBottom !== undefined && lines.length > 1 && last.baseline > 0 && last.baseline <= size &&
+        lines.every(line => Math.abs(line.baseline - last.baseline) <= .04) &&
+        bodyBottom >= body.painted.at(-1)!.y + size - .05 && bodyBottom < body.painted.at(-1)!.y + pitch
+        ? { bodyBottom, baseline: last.baseline } : undefined;
       const witness = { origin: body.origin, width, hanging: body.hanging, size, pitch };
       geometry = singleNative ? { ...earlier, authoredNativeLine: { ...witness,
         top: lines[0].verticalPosition, ascent: lines[0].baseline, typography: singleNative } }
         : body.tailRightMargin ? { ...earlier, authoredTailInk: { ...witness, rightMargin: body.tailRightMargin } }
-        : { ...earlier, authoredBodyLines: witness };
+        : { ...earlier, authoredBodyLines: { ...witness, ...(terminalInk && { terminalInk }) } };
     } else {
       geometry = { columnWidth: width };
       const [first, last] = lines;
@@ -232,6 +246,69 @@ export function preserveHwpColumnLineEnds(html: string, text: string, readLines:
 
 export function preserveHwpBodyLineEnds(html: string, text: string, readLines: () => string, witness: BodyLineWitness) {
   return preserveHwpMeasuredLineEnds(html, text, readLines, witness);
+}
+
+/** The native HTML rounds tracking to a tenth of a CSS pixel. When that
+ * lands halfway between DOCX twips, an integral distance in the original
+ * character shape can still be represented exactly in both formats. */
+type SourceTrackingShape = { fontSize?: number; relativeSizes?: number[]; spacings?: number[]; ratios?: number[] };
+
+function uniformTracking(shape: SourceTrackingShape) {
+  const size = shape.fontSize, percent = shape.spacings?.[0];
+  if (!size || !Number.isSafeInteger(size) || !percent || !Number.isInteger(percent) || percent < -50 || percent >= 0 ||
+      shape.spacings?.length !== 7 || !shape.spacings.every(n => n === percent) ||
+      shape.relativeSizes?.length !== 7 || !shape.relativeSizes.every(n => n === 100)) return;
+  return {size, twips:size * percent / 500};
+}
+
+const literalTrackingSpan = /<span\b[^>]*\bstyle="([^"]*)"[^>]*>[^<>]*<\/span>/gi;
+const nonTrackingMarkup = /<(?!\/?(?:p|span)\b)/i;
+
+function tagWithAuthoredTracking(tag: RegExpMatchArray, size: number, twips: number) {
+  const spacing = /\bletter-spacing:(-[\d.]+px)\b/.exec(tag[1])?.[1];
+  const fontSize = /\bfont-size:([\d.]+pt)\b/.exec(tag[1])?.[1];
+  const value = size + ':' + twips;
+  return authoredTrackingTwips(value, fontSize, spacing) === undefined ? tag[0] :
+    tag[0].replace('<span', `<span ${hwpSourceTrackingAttribute}="${value}"`);
+}
+
+export function restoreUniformCellTracking(html: string, text: string, shape: SourceTrackingShape) {
+  const source = uniformTracking(shape);
+  if (!source || !Number.isSafeInteger(source.twips) || nonTrackingMarkup.test(html) || hwpRunText(html) !== text) return html;
+  const tag = [...html.matchAll(literalTrackingSpan)].find(match => hwpRunText(match[0]) === text);
+  if (!tag) return html;
+  const pixels = Number(/\bletter-spacing:(-[\d.]+)px\b/.exec(tag[1])?.[1]);
+  if (Math.abs(pixels * 15 - source.twips - .5) > .000001) return html;
+  return html.slice(0, tag.index) + tagWithAuthoredTracking(tag, source.size, source.twips) +
+    html.slice(tag.index + tag[0].length);
+}
+
+/** One stored, compressed cell line can contain several authored distances.
+ * Match every full literal run with its native scalar range before preserving
+ * each run's own nearest DOCX twip. The original CSS still governs the view. */
+export function restoreMixedCellTracking(html: string, text: string, runs: readonly HwpFontRun[],
+  read: (scalarOffset: number) => SourceTrackingShape) {
+  if (runs.length < 2 || nonTrackingMarkup.test(html) || hwpRunText(html) !== text) return html;
+  const tags = [...html.matchAll(literalTrackingSpan)];
+  if (tags.length !== runs.length) return html;
+  let unit = 0, scalar = 0, position = 0, result = '';
+  const distances = new Set<number>();
+  let firstSize = 0, firstRatio = 0;
+  for (const [i, run] of runs.entries()) {
+    const tag = tags[i], literal = hwpRunText(tag[0]);
+    if (run.start !== unit || run.end <= unit || literal !== text.slice(unit, run.end)) return html;
+    const shape = read(scalar), source = uniformTracking(shape), ratio = shape.ratios?.[0];
+    if (!source || !ratio || !Number.isInteger(ratio) || ratio < 50 || ratio >= 100 ||
+        shape.ratios?.length !== 7 || !shape.ratios.every(n => n === ratio) ||
+        (i > 0 && (source.size !== firstSize || ratio !== firstRatio))) return html;
+    firstSize = source.size; firstRatio = ratio;
+    distances.add(source.twips);
+    result += html.slice(position, tag.index) + tagWithAuthoredTracking(tag, source.size, source.twips);
+    position = tag.index + tag[0].length;
+    unit = run.end;
+    scalar += [...literal].length;
+  }
+  return unit === text.length && distances.size > 1 ? result + html.slice(position) : html;
 }
 
 /** Recover the Latin metrics of a literal single-shape story whose bridge
@@ -265,8 +342,13 @@ export function restoreUniformLatinMetrics(html: string, text: string, run: HwpF
   };
 }
 
+// ColumnDef is a layout marker. The clipboard emits a comment for it, but
+// the character-shape ranges and the selectable story both count text only.
+export const hwpRunObject = /<(?:img|table)\b|<!--\s*rhwp:(?!\s*셀 안 ColumnDef\s+컨트롤)/i;
+
 export function restoreScriptFonts(html: string, source: string, runs: readonly HwpFontRun[], inColumns = false,
-  latinFaces?: readonly (string | undefined)[]): string {
+  latinFaces?: readonly (string | undefined)[], underlinedSpaces?: UnderlinedSpaces,
+  mixedLatin?: readonly HwpLatinPaintRange[]): string {
   const nativeLatin = (run: HwpFontRun) => latinFaces?.[run.charShapeId ?? -1] || run.fonts[1];
   const differentFaces = runs.some(run => run.fonts.some(font => font && font !== run.fonts[0]) ||
     !!nativeLatin(run) && nativeLatin(run) !== run.fonts[0]);
@@ -278,17 +360,17 @@ export function restoreScriptFonts(html: string, source: string, runs: readonly 
   if (!source || !(differentFaces || differentSizes || differentTracking || differentWidths)) return html;
   // Such fragments contain non-text positions and possibly very large image
   // payloads. Text-only ranges on either side are restored separately.
-  if (/<(?:img|table)\b|<!--\s*rhwp:/i.test(html)) return html;
+  if (hwpRunObject.test(html)) return html;
   const tokens = textTokens(html);
   // Controls/field labels can have different logical positions from HTML.
   // Keep those fragments untouched rather than assigning a face by a guess.
   if (tokens.map(token => token.text || '').join('') !== source) return html;
-  let offset = 0, index = 0, previousLanguage = 0;
+  let offset = 0, index = 0, previousLanguage = 0, latinIndex = 0;
   return tokens.map(token => {
     if (token.text === undefined) return token.raw;
     if (/^<br\b/i.test(token.raw)) { offset++; previousLanguage = 0; return token.raw; }
     let output = '', pending = '', selected = '', selectedSize = 0, selectedWidth = 0, selectedTracking: number | null = null;
-    let selectedLatin: string | undefined;
+    let selectedLatin: string | undefined, selectedSpace: number | undefined;
     const flush = () => {
       if (!pending) return;
       // Quote each face so a document font name cannot inject a CSS property.
@@ -298,15 +380,22 @@ export function restoreScriptFonts(html: string, source: string, runs: readonly 
         (selectedWidth ? `${characterScaleProperty}:${selectedWidth};` : '');
       const style = css ? ` style="${css}"` : '';
       const size = selectedSize ? ` data-hwp-script-size="${selectedSize}pt"` : '';
+      const space = selectedSpace !== undefined && selectedTracking !== null
+        ? ` ${hwpWordSpaceAttribute}="${Math.round(selectedSize * 2)} ${Math.round(selectedTracking * 20)} ${selectedSpace}"` : '';
       const latin = selectedLatin ? ` ${hwpLatinFontAttribute}="${escape(selectedLatin)}"` : '';
-      output += style || size || latin ? `<span${style}${size}${latin}>${escape(pending)}</span>` : escape(pending);
+      output += style || size || latin ? `<span${style}${size}${latin}${space}>${escape(pending)}</span>` : escape(pending);
       pending = '';
     };
     for (const char of token.text) {
-      const script = language(char) ?? previousLanguage;
-      previousLanguage = script;
+      previousLanguage = language(char) ?? previousLanguage;
       while (index < runs.length && runs[index].end <= offset) index++;
       const run = runs[index]?.start <= offset ? runs[index] : undefined;
+      const field = run && underlinedSpaces?.get(run);
+      const paintedSpace = field !== undefined;
+      const script = paintedSpace ? 0 : previousLanguage;
+      while (mixedLatin && latinIndex < mixedLatin.length && offset >= mixedLatin[latinIndex].end) latinIndex++;
+      const paint = mixedLatin?.[latinIndex];
+      const latinMetrics = script === 1 && paint && paint.start <= offset ? paint : undefined;
       const font = differentFaces && run ? run.fonts[script] || run.fonts[0] : '';
       // Select the known base face too. The native bridge combines Korean and
       // Latin into a CSS fallback list; inheriting that list makes a missing
@@ -318,14 +407,14 @@ export function restoreScriptFonts(html: string, source: string, runs: readonly 
       // Use the same half-point and twip values when importing, editing and
       // saving an ordinary column. Otherwise a small size quantization at
       // the first save can create or remove a line at a forced boundary.
-      const size = columnMetrics && sourceSize ? Math.max(.5, Math.round(sourceSize * 2) / 2) : sourceSize;
+      const size = field?.sizePt ?? latinMetrics?.size ?? (columnMetrics && sourceSize ? Math.max(.5, Math.round(sourceSize * 2) / 2) : sourceSize);
       const rate = differentTracking ? run?.tracking?.[script] ?? null : null;
       const spacingSize = size || (run?.base ?? 0) / 100;
-      const tracking = rate === null ? null : Math.round(spacingSize * rate / 5) / 20;
+      const tracking = field?.trackingPt ?? latinMetrics?.tracking ?? (rate === null ? null : Math.round(spacingSize * rate / 5) / 20);
       const width = (differentWidths && run?.widths?.[script]) || 0;
-      const latin = script === 0 && next && run ? hwpLatinFont(run.fonts[0], nativeLatin(run)) : undefined;
-      if (next !== selected || size !== selectedSize || tracking !== selectedTracking || width !== selectedWidth || latin !== selectedLatin) {
-        flush(); selected = next; selectedSize = size; selectedTracking = tracking; selectedWidth = width; selectedLatin = latin;
+      const latin = !paintedSpace && script === 0 && next && run ? hwpLatinFont(run.fonts[0], nativeLatin(run)) : undefined;
+      if (next !== selected || size !== selectedSize || tracking !== selectedTracking || width !== selectedWidth || latin !== selectedLatin || latinMetrics?.spaceTwips !== selectedSpace) {
+        flush(); selected = next; selectedSize = size; selectedTracking = tracking; selectedWidth = width; selectedLatin = latin; selectedSpace = latinMetrics?.spaceTwips;
       }
       pending += char; offset += char.length;
     }

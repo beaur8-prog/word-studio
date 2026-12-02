@@ -4,17 +4,17 @@ import { paragraphLineOffsets } from './paragraph-fragments';
 import { rowSplitPolicy } from './row-split-policy';
 import { hwpSourceWrapAttribute, hwpWrapFingerprint } from './hwp-text-advances';
 
-type HwpRowReserve = { kind: 1 | 2 | 3 | 4; authoredHeight: number; observedHeight: number; signature: string; headHeight?: number };
+type HwpRowReserve = { kind: 1 | 2 | 3 | 4 | 5; authoredHeight: number; observedHeight: number; signature: string; headHeight?: number };
 
 export function hwpRowReserve(value: unknown): HwpRowReserve | null {
   if (typeof value !== 'string' || value.length > 64) return null;
-  const match = /^([1234]) (\d+(?:\.\d+)?) (\d+(?:\.\d+)?)(?: (\d+(?:\.\d+)?))? ([a-f0-9]{8}|[a-f0-9]{16})$/.exec(value);
+  const match = /^([12345]) (\d+(?:\.\d+)?) (\d+(?:\.\d+)?)(?: (\d+(?:\.\d+)?))? ([a-f0-9]{8}|[a-f0-9]{16})$/.exec(value);
   if (!match || match[5].length !== (match[1] === '1' ? 8 : 16)) return null;
   const authoredHeight = Number(match[2]), observedHeight = Number(match[3]), headHeight = Number(match[4]);
   const kind = Number(match[1]) as HwpRowReserve['kind'];
   if (kind === 4 ? !(headHeight > 0 && headHeight < observedHeight) : match[4] !== undefined) return null;
   return observedHeight > 0 && observedHeight <= 2000 && authoredHeight > 0 && authoredHeight <= 2000 &&
-    (kind === 3 || observedHeight < authoredHeight) ? { kind, authoredHeight, observedHeight, signature: match[5],
+    (kind === 5 ? observedHeight > authoredHeight : kind === 3 || observedHeight < authoredHeight) ? { kind, authoredHeight, observedHeight, signature: match[5],
       ...(kind === 4 && { headHeight }) } : null;
 }
 
@@ -95,8 +95,7 @@ export function printedHwpContainerHeight(row: HTMLTableRowElement) {
   return reserve.observedHeight;
 }
 
-/** Reserve the measured logical cell while drawing both full borders. */
-export function reserveHwpInlineStrokes(table: HTMLTableElement) {
+export function inlineContainerHeight(table: HTMLTableElement) {
   const row = table.rows[0], cell = row?.cells[0];
   if (!row || !cell || table.dataset.tableAnchor || table.style.zoom ||
       table.parentElement?.closest('td,th,[data-column-count]:not([data-column-count="1"])') ||
@@ -104,6 +103,14 @@ export function reserveHwpInlineStrokes(table: HTMLTableElement) {
   const reserve = hwpRowReserve(row.dataset.hwpRowReserve), minimum = cssPixels(row.style.height);
   if (reserve?.kind !== 3 || minimum === null || Math.abs(reserve.authoredHeight - minimum) > .1 ||
       row.dataset.wordRowRule === 'exact' || containerSignature(row, true) !== reserve.signature) return;
+  return reserve.observedHeight;
+}
+
+/** Reserve the measured logical cell while drawing both full borders. */
+export function reserveHwpInlineStrokes(table: HTMLTableElement) {
+  const height = inlineContainerHeight(table);
+  if (!height) return;
+  const cell = table.rows[0].cells[0];
   const blank = (element: Element | null): element is HTMLParagraphElement => {
     if (!(element instanceof HTMLParagraphElement) || element.textContent?.trim() ||
         element.matches('[data-list-glyph],[data-word-list-id]') ||
@@ -126,7 +133,7 @@ export function reserveHwpInlineStrokes(table: HTMLTableElement) {
   const paint = document.createRange(); paint.selectNodeContents(before);
   const previousBottom = Math.max(before.getBoundingClientRect().bottom,
     ...[...paint.getClientRects()].filter(rect => rect.width > 0 && rect.height > 0).map(rect => rect.bottom));
-  if (Math.abs(observedCell.height - reserve.observedHeight) > .12 || !(top > 0 && bottom > 0) ||
+  if (Math.abs(observedCell.height - height) > .12 || !(top > 0 && bottom > 0) ||
       bottom > marginBottom || box.top - top < previousBottom) return;
   table.style.marginTop = `${marginTop - top}px`;
   table.style.marginBottom = `${marginBottom - bottom}px`;
@@ -194,18 +201,41 @@ function continuedRowSignature(row: HTMLTableRowElement) {
   return hwpWrapFingerprint(JSON.stringify(geometry));
 }
 
+function mergeTailSignature(row: HTMLTableRowElement) {
+  const table = row.closest('table');
+  if (!table || table.dataset.hwpHeaderEdge !== 'true' || table.dataset.hwpCenteredBorders !== 'continuation') return;
+  const owners = [...table.rows].slice(0, row.rowIndex).flatMap((previous, index) =>
+    [...previous.cells].filter(cell => cell.rowSpan > 1 && index + cell.rowSpan === row.rowIndex + 1));
+  if (owners.length !== 1 || owners[0].colSpan !== 1 || owners[0].textContent?.trim() || owners[0].querySelector('img,svg,table,br')) return;
+  const cells = [...row.cells];
+  if (cells.length < 2 || cells.some(cell => cell.tagName !== 'TD' || cell.rowSpan !== 1 || cell.colSpan !== 1 ||
+    cell.style.verticalAlign !== 'middle' || !cell.hasAttribute('colwidth') || cell.querySelector('img,svg,table,br,[data-document-field]'))) return;
+  const data = cells.map(cell => [cell.getAttribute('colwidth'), ...[...cell.children].map(p => p.textContent)]);
+  return hwpWrapFingerprint(JSON.stringify([owners[0].rowSpan, owners[0].getAttribute('colwidth'), data]));
+}
+
+export function layoutHwpMergedTails(table: HTMLTableElement) {
+  for (const row of table.querySelectorAll<HTMLTableRowElement>('tr[data-hwp-row-reserve^="5 "]')) {
+    const reserve = hwpRowReserve(row.dataset.hwpRowReserve), minimum = cssPixels(row.style.height);
+    if (row.closest('table') !== table || reserve?.kind !== 5 || minimum === null || row.dataset.wordRowRule === 'exact' ||
+        row.dataset.rowSplit !== 'allow' || Math.abs(reserve.authoredHeight - minimum) > .1 ||
+        mergeTailSignature(row) !== reserve.signature) continue;
+    row.style.height = reserve.observedHeight + 'px';
+  }
+}
+
 /** Attach the plain cell geometry once on the genuine source-import path. */
 export function sealHwpRowReserves(root: HTMLElement) {
   for (const row of root.querySelectorAll<HTMLTableRowElement>('tr[data-hwp-row-reserve]')) {
     const draft = row.dataset.hwpRowReserve;
     const inlineStroke = draft?.startsWith('3 ') === true;
-    const continued = draft?.startsWith('4 ');
+    const continued = draft?.startsWith('4 '), tail = draft?.startsWith('5 ');
     const isContainer = inlineStroke || draft?.startsWith('2 '), cells = !isContainer && !continued && terminalCells(row);
-    const proof = continued ? continuedRowSignature(row)
+    const proof = tail ? mergeTailSignature(row) : continued ? continuedRowSignature(row)
       : isContainer ? containerSignature(row, inlineStroke) : cells && signature(cells);
     if (proof && hwpRowReserve(`${draft} ${proof}`)) {
       row.dataset.hwpRowReserve = `${draft} ${proof}`;
-      if (!isContainer) row.dataset.hwpRowContinued = 'true';
+      if (!isContainer && !tail) row.dataset.hwpRowContinued = 'true';
     } else if (!hwpRowReserve(draft)) delete row.dataset.hwpRowReserve;
   }
 }

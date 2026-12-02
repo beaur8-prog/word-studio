@@ -46,7 +46,7 @@ export function parseHwpNestedTableLayout(value: unknown): HwpNestedTableLayout 
     const layout = JSON.parse(value) as HwpNestedTableLayout;
     if (!layout || !integer(layout.blocks, 4, 2048) || typeof layout.fingerprint !== 'string' || !/^[0-9a-f]{16}$/.test(layout.fingerprint) ||
       !Array.isArray(layout.gaps) || !layout.gaps.length || layout.gaps.length > layout.blocks - 1 ||
-      !Array.isArray(layout.cuts) || !layout.cuts.length || layout.cuts.length > 64) return;
+      !Array.isArray(layout.cuts) || layout.cuts.length > 64) return;
     if (!layout.gaps.every((g, i) => Array.isArray(g) && g.length === 4 &&
       integer(g[0], i ? layout.gaps[i - 1][0] + 1 : 0, layout.blocks - 2) &&
       gapValue(g[1]) && gapValue(g[2]) && g[1] + g[2] > 0 && (g[3] === null || gapValue(g[3])))) return;

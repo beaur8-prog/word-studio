@@ -73,3 +73,36 @@ for (const mode of modes) {
     }
   });
 }
+
+test('a centered label follows its witnessed row only while text, alignment and column spans agree', async ({ page }) => {
+  await page.goto('/');
+  const results = await page.evaluate(async () => {
+    const { matchesHwpIntactTopRow, hwpIntactRowAttribute, parseHwpIntactRow } = await import('/src/hwp-intact-row');
+    const { hwpWrapFingerprint } = await import('/src/hwp-text-advances');
+    const table = document.createElement('table');
+    table.innerHTML = '<tbody><tr><td colspan="2"><p>항목</p></td><td><p>공통</p></td></tr></tbody>';
+    document.body.append(table);
+    try {
+      const row = table.rows[0];
+      row.dataset.rowSplit = 'allow';
+      row.style.height = '32px';
+      for (const cell of row.cells) cell.style.verticalAlign = 'middle';
+      const proof = { height: 32, widths: [...row.cells].map(cell => cell.getBoundingClientRect().width),
+        fingerprint: hwpWrapFingerprint(JSON.stringify([['항목'], ['공통']])), centeredSpans: [2, 1] };
+      row.setAttribute(hwpIntactRowAttribute, JSON.stringify(proof));
+      const matches = () => matchesHwpIntactTopRow(row, 32, 1);
+      const original = matches();
+      row.cells[1].firstElementChild!.textContent = '공통X';
+      const edited = matches();
+      row.cells[1].firstElementChild!.textContent = '공통';
+      row.cells[0].style.verticalAlign = 'top';
+      const aligned = matches();
+      row.cells[0].style.verticalAlign = 'middle';
+      row.cells[0].colSpan = 1;
+      return [original, edited, aligned, matches(), !!parseHwpIntactRow(JSON.stringify({ ...proof, centeredSpans: [0, 1] }))];
+    } finally {
+      table.remove();
+    }
+  });
+  expect(results).toEqual([true, false, false, false, false]);
+});

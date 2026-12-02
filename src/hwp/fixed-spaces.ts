@@ -1,5 +1,10 @@
 import { hwpWrapFingerprint, parseHwpSourceWrap } from '../hwp-text-advances';
 
+export function hwpFixedSpaceLiteral(source: string, positions: ReadonlySet<number>) {
+  if ([...positions].some(i => !Number.isInteger(i) || i < 0 || source[i] !== '\u2007')) return source;
+  return source.replace(/\u2007/g, (char, offset: number) => positions.has(offset) ? '\u2005' : char);
+}
+
 /** The reader exposes HWP fwSpace as U+2007, whose digit-width glyph is
  * wider than the native quarter-em control. Use the matching Unicode space
  * only at serialized fwSpace positions; literal figure spaces stay intact.
@@ -45,7 +50,7 @@ export function restoreHwpFixedSpaces(html: string, source: string, positions: r
   return converted.replace(/^(<p\b[^>]*\sdata-hwp-source-wrap=")([^"]+)"/, (raw, opening: string, encoded: string) => {
     const witness = parseHwpSourceWrap(decode(encoded));
     if (witness?.fingerprint !== hwpWrapFingerprint(source)) return raw;
-    const literal = source.replace(/\u2007/g, (char, offset: number) => selected.has(offset) ? '\u2005' : char);
+    const literal = hwpFixedSpaceLiteral(source, selected);
     const updated = JSON.stringify({ ...witness, fingerprint: hwpWrapFingerprint(literal) })
       .replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     return opening + updated + '"';

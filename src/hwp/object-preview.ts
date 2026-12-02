@@ -96,7 +96,7 @@ export async function rasterizeHwpObject(raw: string, width: number, height: num
   const paintText = (op: any) => {
     if (op.rotation || op.isVertical || op.charOverlap) throw Error('Unsupported object text orientation');
     const b = box(op.bbox), s = op.paintStyle ?? op.style;
-    if (s.outlineType || s.emboss || s.engrave || s.shadowType || s.emphasisDot) throw Error('Unsupported object text effect');
+    if (s.outlineType || s.emboss || s.engrave || (s.shadowType && s.shadowType !== 2) || s.emphasisDot) throw Error('Unsupported object text effect');
     const text = op.displayText ?? op.text;
     if (typeof text !== 'string' || text.length > 32768) throw Error('Invalid object text');
     ctx.font = font(s); ctx.fillStyle = color(s.color) ?? '#000000'; ctx.textBaseline = 'alphabetic';
@@ -107,9 +107,24 @@ export async function rasterizeHwpObject(raw: string, width: number, height: num
       if (!(natural > 0 && advance > 0)) throw Error('Invalid object text advance');
       ctx.save(); ctx.translate(x, y); ctx.scale(advance / natural, 1); ctx.fillText(value, 0, 0); ctx.restore();
     };
-    if (Array.isArray(positions) && positions.length === glyphs.length + 1) {
-      glyphs.forEach((glyph, i) => draw(glyph, b.x + number(positions[i]), number(positions[i + 1]) - number(positions[i])));
-    } else draw(text, b.x, b.width);
+    const drawRun = () => {
+      if (Array.isArray(positions) && positions.length === glyphs.length + 1) {
+        glyphs.forEach((glyph, i) => draw(glyph, b.x + number(positions[i]), number(positions[i + 1]) - number(positions[i])));
+      } else draw(text, b.x, b.width);
+    };
+    if (s.shadowType === 2) {
+      // The reader draws a second, offset run behind the foreground run.
+      // Apply the offset in page space, before scaling individual glyphs.
+      const ink = color(s.shadowColor);
+      if (!ink) throw Error('Missing object shadow color');
+      ctx.save();
+      try {
+        ctx.translate(number(s.shadowOffsetX), number(s.shadowOffsetY));
+        ctx.fillStyle = ink;
+        drawRun();
+      } finally { ctx.restore(); }
+    }
+    drawRun();
     if (s.underline && s.underline !== 'none' || s.strikethrough) {
       ctx.strokeStyle = color(s.underline && s.underline !== 'none' ? s.underlineColor : s.strikeColor) ?? ctx.fillStyle;
       ctx.lineWidth = Math.max(.5, s.fontSize / 18); ctx.setLineDash([]);

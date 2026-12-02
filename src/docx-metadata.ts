@@ -1,3 +1,9 @@
+import { activeHwpWordSpace, hwpWordSpace, hwpWordSpaceAttribute, hwpWordSpaceNamespace, quarterEmSpaceFace } from './hwp-word-space';
+import { columnEndRuns } from './hwp-column-runs';
+import { parseHwpSplitRowMinimum } from './hwp-split-row-minimum';
+import { restoredHwpCellTop } from './hwp-cell-top-leading';
+import { projectedHwpQuestionSpacing } from './hwp-question-pair';
+import { isHwpInlineBorderMode } from './hwp-table-border-mode';
 import { activeHwpLatinFont, hwpLatinFontAttribute, hwpLatinFontNamespace } from './hwp-latin-font';
 import { hwpNativeGridAttribute, parseHwpNativeGrid } from './hwp-native-grid';
 import { hwpRelatedTableLayoutAttribute, parseHwpRelatedTableLayout } from './hwp-related-table-layout';
@@ -9,6 +15,7 @@ import { paragraphBorderBoxAttribute } from './paragraph-border-box';
 import { flattenDocxCheckboxes, restoreDocxCheckboxInputs } from './docx-checkboxes';
 import { encodeDocxXmlParts } from './docx-package-text';
 import { cellTablePosition } from './cell-table-position';
+import { measuredGridAttribute, measuredGridFits } from './hwp-measured-grid';
 import { tablePixelGrid } from './table-grid-widths';
 import { rowSplitPolicy } from './row-split-policy';
 import { hwpGridRowHeightNamespace } from './docx-table-cell';
@@ -139,7 +146,7 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
   let sequence = 900000;
   const numbering = new WeakMap<Element, ReturnType<typeof format.numbering>>();
   for (const p of all(body, 'p')) numbering.set(p, format.numbering(p));
-  const markers = new Map<string, { kind: string; id?: string; parts?: string[]; paragraph?: Element; cell?: Element; style?: string; eastAsianStyle?: string; page?: PageSettings; nextPage?: PageSettings; boundaryCarrier?: boolean; width?: number; height?: number; alt?: string; floating?: string; reflection?: string; reflectionEnd?: string; latinFont?: string }>();
+  const markers = new Map<string, { kind: string; id?: string; parts?: string[]; paragraph?: Element; cell?: Element; style?: string; eastAsianStyle?: string; page?: PageSettings; nextPage?: PageSettings; boundaryCarrier?: boolean; width?: number; height?: number; alt?: string; floating?: string; reflection?: string; reflectionEnd?: string; wordSpace?: string; latinFont?: string }>();
   const bookmark = (name: string) => {
     const fragment = body.createDocumentFragment();
     const id = String(++sequence);
@@ -220,8 +227,16 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
     const reflection = literal ? readWordReflection(wordChild(run, 'rPr')) : undefined;
     if (!style && !reflection) continue;
     const latinFont = run.namespaceURI === W ? run.getAttributeNS(hwpLatinFontNamespace, 'face') : null;
+    const space = run.namespaceURI === W ? hwpWordSpace(run.getAttributeNS(hwpWordSpaceNamespace, 'advance')) : undefined;
+    let wordSpace: string | undefined;
+    if (space && run.children.length === 2 && /^ +$/.test(wordChild(run,'t')?.textContent ?? '')) {
+      const props = wordChild(run,'rPr'), fonts = wordChild(props,'rFonts');
+      if (val(fonts,'ascii') === quarterEmSpaceFace && val(fonts,'hAnsi') === quarterEmSpaceFace &&
+          val(wordChild(props,'sz')) === String(space.halfPoints) && val(wordChild(props,'spacing')) === String(space.expanded) &&
+          !wordChild(props,'w')) wordSpace = space.value;
+    }
     const start = `ws_marker_${sequence}`;
-    markers.set(start, { kind: 'runStart', style, eastAsianStyle: format.run(run, 'eastAsia'), latinFont: latinFont && latinFont.length <= 2000 ? latinFont : undefined }); run.before(bookmark(start));
+    markers.set(start, { kind: 'runStart', style, wordSpace, eastAsianStyle: format.run(run, 'eastAsia'), latinFont: latinFont && latinFont.length <= 2000 ? latinFont : undefined }); run.before(bookmark(start));
     const end = `ws_marker_${sequence}`;
     markers.set(end, { kind: 'runEnd' }); run.after(bookmark(end));
     if (reflection) Object.assign(markers.get(start)!, { reflection, reflectionEnd: end });
@@ -314,8 +329,16 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
           if (parentList?.tagName === 'OL' && parentList.firstElementChild === item) parentList.setAttribute('start', String(list.value));
         }
         const cell = p.closest<HTMLElement>('td,th');
+        const sourceWrap = parseHwpSourceWrap(marker.paragraph.getAttributeNS(hwpSourceSpacesNamespace, 'wrap'));
         if (cell && marker.cell) {
           format.cell(cell, marker.cell);
+          if (sourceWrap?.cellTopLeading) {
+            const standardTop = child(child(child(marker.cell, 'tcPr'), 'tcMar'), 'top');
+            const authoredTop = restoredHwpCellTop(marker.cell.getAttributeNS(hwpCellLineNamespace, 'authoredTop'),
+              val(standardTop, 'w'), val(standardTop, 'type'));
+            if (authoredTop === sourceWrap.cellTopLeading.top) cell.style.paddingTop = authoredTop + 'px';
+            else delete sourceWrap.cellTopLeading;
+          }
           const leadingLabels = marker.cell.getAttributeNS(hwpCenteredCellLabelsNamespace, 'leading');
           if (cell instanceof HTMLTableCellElement && cell.tagName === 'TD' && cell.style.verticalAlign === 'middle' &&
               cell.rowSpan === 1 && cell.colSpan === 1 &&
@@ -389,14 +412,17 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
             const inlineBottom = hwpInlineTableBottom(sourceTable.getAttributeNS(paragraphTableNamespace, 'inlineOuterBottom'));
             if (!stored && !floating && inlineBottom !== undefined && !table.closest('td,th'))
               table.setAttribute(hwpInlineTableBottomAttribute, String(inlineBottom));
-            const topGap = hwpTableTopGap(sourceTable.getAttributeNS(paragraphTableNamespace, 'topGap'));
+            const topGap = hwpTableTopGap(sourceTable.getAttributeNS(paragraphTableNamespace, 'topGap'), stored);
             const repeat = child(child(child(sourceTable, 'tr'), 'trPr'), 'tblHeader');
             const borders = sourceTable.getAttributeNS(paragraphTableNamespace, 'centeredBorders');
-            if (!floating && !stored && borders === 'inline') table.dataset.hwpCenteredBorders = 'inline';
+            if (!floating && !stored && isHwpInlineBorderMode(borders)) table.dataset.hwpCenteredBorders = borders;
             if (!floating && repeat && !['0', 'false', 'off'].includes(val(repeat))) {
               const continuation = sourceTable.getAttributeNS(paragraphTableNamespace, 'continuation');
               if (parseHwpTableContinuation(continuation)) table.dataset.hwpTableContinuation = continuation!;
-              if (topGap && !stored) table.dataset.hwpTableTopGap = String(topGap);
+              if (topGap) table.dataset.hwpTableTopGap = String(topGap);
+              if (stored?.reference === 'paragraph' && !stored.wrap && borders === 'continuation' &&
+                  !table.closest('td,th') && sourceTable.getAttributeNS(paragraphTableNamespace, 'headerEdge') === '1')
+                table.dataset.hwpHeaderEdge = 'true';
               if ((!stored || stored.reference === 'paragraph' && !stored.wrap) &&
                   (borders === '1' || borders === 'inline' || borders === 'continuation'))
                 table.dataset.hwpCenteredBorders = borders === '1' ? 'true' : borders;
@@ -425,6 +451,8 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
             }
             const overlayPosition = sourceTable.getAttributeNS(paragraphTableNamespace, 'overlayPosition');
             if (stored?.overlay && floating && overlayPosition && overlayPosition.length < 500 &&
+              (!stored.avoidText || val(child(child(sourceTable, 'tblPr'), 'tblOverlap'), 'val') === 'never' &&
+                Number(val(floating, 'leftFromText')) > 0 && Number(val(floating, 'rightFromText')) > 0) &&
               val(floating, 'horzAnchor') === 'page' && val(floating, 'vertAnchor') === 'page' &&
               !val(floating, 'tblpXSpec') && !val(floating, 'tblpYSpec')) {
               try {
@@ -506,14 +534,14 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
           tableOffsetParagraphs.set(p, marker.paragraph);
         p.setAttribute('data-word-line-rule', format.lineRule(marker.paragraph));
         const sourceSpaces = marker.paragraph.getAttributeNS(hwpSourceSpacesNamespace, 'fixed') === '1';
-        const sourceWrap = parseHwpSourceWrap(marker.paragraph.getAttributeNS(hwpSourceSpacesNamespace, 'wrap'));
         if (sourceSpaces) p.setAttribute(hwpSourceSpacesAttribute, 'true');
         const wordCell = marker.paragraph.parentElement;
         const nestedWordCell = wordCell?.localName === 'tc' && wordCell.parentElement?.parentElement?.parentElement?.localName === 'tc';
         if (sourceWrap && ((sourceWrap.inlineTextBox || sourceWrap.floatingTextBox) ? textBoxStory && wordCell?.localName === 'body' :
             sourceWrap.nestedHanging ? nestedWordCell :
-            sourceWrap.columnWidth !== undefined || sourceWrap.authoredBodyLines || sourceWrap.noteTerminal ? wordCell?.localName === 'body' :
-            sourceWrap.columnCellHeight !== undefined || sourceWrap.expandedRowHeight !== undefined || sourceWrap.authoredCellFace || sourceWrap.cellWidthFallback ? wordCell?.localName === 'tc' && !nestedWordCell :
+            sourceWrap.columnWidth !== undefined || sourceWrap.authoredBodyLines || sourceWrap.authoredColumnRuns || sourceWrap.noteTerminal ? wordCell?.localName === 'body' :
+            sourceWrap.columnCellHeight !== undefined || sourceWrap.expandedRowHeight !== undefined || sourceWrap.authoredCellFace ||
+              sourceWrap.authoredCellRuns || sourceWrap.cellInk || sourceWrap.cellTopLeading || sourceWrap.cellWidthFallback || sourceWrap.scaledCellLine && sourceWrap.ends.length > 1 ? wordCell?.localName === 'tc' && !nestedWordCell :
             sourceSpaces || sourceWrap.ends.length === 1 && wordCell?.localName === 'tc'))
           p.setAttribute(hwpSourceWrapAttribute, JSON.stringify(sourceWrap));
         const storedBodyLine = marker.paragraph.getAttributeNS(hwpBodyLineNamespace, 'bodyLine');
@@ -531,10 +559,19 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
             const exactSpacing = val(spacing, 'lineRule') === 'exact' && stored.line === Math.round((line?.base ?? 0) * 15);
             const validEmpty = !line?.empty || p.tagName === 'P' && !p.textContent && exactSpacing;
             const validPrecision = !line?.precisePitch || p.tagName === 'P' && exactSpacing;
-            if (line && validEmpty && validPrecision && Boolean(line.cell) === Boolean(p.closest('td,th')) &&
+            const pair = line?.questionPair;
+            const projected = pair && line && projectedHwpQuestionSpacing(pair, line.base, 0, pair.afterTwips, Math.round(line.base * 15));
+            const validPair = !pair || pair.typography && sourceWrap?.columnPitches && sourceWrap.ends.length === 2 &&
+              p.tagName === 'P' && !Number(val(spacing,'before')) && projected && stored.rule === 'exact' &&
+              stored.line === projected.line && Number(val(spacing,'after')) === projected.after;
+            const validColumnEnd = stored.columnRunEnd === undefined || stored.columnRunEnd === true && line &&
+              columnEndRuns(line, sourceWrap) && p.tagName === 'P' && stored.rule === 'exact' &&
+              stored.line === Math.round(line.font * 15) && !Number(val(spacing, 'before')) && !Number(val(spacing, 'after'));
+            if (line && validEmpty && validPrecision && validPair && validColumnEnd && Boolean(line.cell) === Boolean(p.closest('td,th')) &&
               val(spacing, 'lineRule') === stored.rule && Number(val(spacing, 'line')) === stored.line) {
               p.dataset.hwpBodyLine = encodeHwpBodyLine(line);
               p.style.lineHeight = `${line.base}px`;
+              if (pair) p.style.marginBottom = `${pair.afterTwips / 15}px`;
               p.dataset.wordLineRule = 'exact';
             }
           } catch { /* Standard Word spacing remains usable without our optional policy. */ }
@@ -605,6 +642,20 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
               row.dataset.hwpGridRow = 'true';
             }
           }
+          const splitMinimum = source.getAttributeNS(hwpGridRowHeightNamespace, 'splitMinimum');
+          if (splitMinimum && splitMinimum.length < 320 && row.dataset.rowSplit === 'allow' && val(property, 'hRule') === 'atLeast') {
+            try {
+              const stored = JSON.parse(splitMinimum), value = JSON.stringify(stored.proof);
+              const proof = parseHwpSplitRowMinimum(value);
+              if (proof && stored.twips === height && Math.abs(Math.max(1, Math.round((proof.fragment - padding - border) * 15)) - height) <= 1) {
+                minimum = proof.height;
+                // Earlier versions also projected a multirow nested table.
+                // Keep its authored height on migration; external standard
+                // height edits have already failed the match above.
+                if (!proof.nested || proof.nested.heights.length === 1) row.dataset.hwpSplitRowMinimum = value;
+              }
+            } catch { /* External row properties take precedence. */ }
+          }
           const storedReserve = source.getAttributeNS(hwpGridRowHeightNamespace, 'reserve');
           const reserve = hwpRowReserve(storedReserve);
           if (!exact && reserve && Math.abs(reserve.authoredHeight - minimum) <= .1 &&
@@ -612,7 +663,7 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
             row.dataset.hwpRowReserve = storedReserve!;
           const storedIntactTop = source.getAttributeNS(hwpGridRowHeightNamespace, 'intactTop');
           const intactTop = parseHwpIntactRow(storedIntactTop);
-          if (!exact && row.dataset.rowSplit === 'allow' && intactTop && Math.abs(intactTop.height - minimum) <= .16)
+          if (!exact && row.dataset.rowSplit === 'allow' && intactTop && Math.abs((intactTop.minimum ?? intactTop.height) - minimum) <= .16)
             row.setAttribute(hwpIntactRowAttribute, storedIntactTop!);
           row.style.height = `${minimum}px`;
           row.dataset.wordRowRule = exact ? 'exact' : 'atLeast';
@@ -652,7 +703,11 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
         // border reserve. Quantization must not turn that tolerance into a
         // one-pixel shrink on every DOCX reopen.
         const fittingGrid = Math.abs(Math.min(requested, limit) - total) < 1;
-        const widths = tablePixelGrid(grid, requested, fittingGrid ? Math.max(limit, Math.round(total)) : limit);
+        const measured = source.getAttributeNS(paragraphTableNamespace, 'measuredGrid');
+        const preserveWidths = !parent && count === 1 && !!margins && total <= available + 1 + margins.right * 96 / 25.4 && val(preferred, 'type') === 'dxa' &&
+          Number(val(preferred, 'w')) === Math.round(total * 15) && measuredGridFits(measured, total * 15, (available + 1) * 15);
+        if (preserveWidths) table.setAttribute(measuredGridAttribute, measured!);
+        const widths = preserveWidths ? grid : tablePixelGrid(grid, requested, fittingGrid ? Math.max(limit, Math.round(total)) : limit);
         if (!widths.length) continue;
         for (const cell of table.querySelectorAll<HTMLTableCellElement>('td[colwidth],th[colwidth]')) {
           if (cell.closest('table') !== table) continue;
@@ -665,7 +720,7 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
       const active = new Set<string>();
       let activeStyle = '';
       let eastAsianStyle = '';
-      let latinFont: string | undefined;
+      let latinFont: string | undefined, wordSpace: string | undefined;
       let activeReflection: { value: string; block: Element; link: Element | null } | undefined;
       const reflectionMarkerNames = new Set<string>();
       for (const [name, marker] of markers) {
@@ -716,6 +771,7 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
             activeStyle = marker.style || '';
             eastAsianStyle = marker.eastAsianStyle || activeStyle;
             latinFont = marker.latinFont;
+            wordSpace = marker.wordSpace;
             activeReflection = undefined;
             const start = item.getAttribute('data-ws-marker')!;
             if (marker.reflection && marker.reflectionEnd && reflectionMarkers.get(start) === item) {
@@ -728,7 +784,7 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
                 activeReflection = { value: marker.reflection, block, link };
             }
           }
-          if (marker.kind === 'runEnd') { activeStyle = ''; eastAsianStyle = ''; activeReflection = undefined; latinFont = undefined; }
+          if (marker.kind === 'runEnd') { activeStyle = ''; eastAsianStyle = ''; activeReflection = undefined; latinFont = undefined; wordSpace = undefined; }
           item.remove();
         } else if (item.nodeType === Node.TEXT_NODE && (active.size || activeStyle || activeReflection) && item.textContent) {
           const fragment = document.createDocumentFragment();
@@ -739,6 +795,12 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
             if (active.size) span.setAttribute('data-comment-ids', [...active].join(' '));
             span.style.cssText = /^[\u1100-\u11ff\u2e80-\ua4cf\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/u.test(text) ? eastAsianStyle : activeStyle;
             const font = symbolFont(span.style.cssText);
+            const advance = !font && /^ +$/.test(text) && activeHwpWordSpace(wordSpace,
+              span.style.fontFamily, span.style.fontSize, span.style.letterSpacing, true);
+            if (advance) {
+              span.setAttribute(hwpWordSpaceAttribute, advance.value);
+              span.style.letterSpacing = advance.base / 20 + 'pt';
+            }
             if (!font && latinFont && activeHwpLatinFont(latinFont, span.style.fontFamily))
               span.setAttribute(hwpLatinFontAttribute, latinFont);
             if (!font && activeReflection && item.parentElement?.closest(reflectionBlock) === activeReflection.block &&

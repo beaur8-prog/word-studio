@@ -1,4 +1,9 @@
+import { activeHwpWordSpace, hwpWordSpaceNamespace } from './hwp-word-space';
+import { authoredTrackingTwips } from './hwp/source-tracking';
+import { compoundCellBorder } from './cell-compound-borders';
+import { isHwpInlineBorderMode } from './hwp-table-border-mode';
 import { activeHwpLatinFont, hwpLatinFontNamespace } from './hwp-latin-font';
+import { measuredGridFits, validMeasuredGrid } from './hwp-measured-grid';
 import { parseHwpNativeGrid } from './hwp-native-grid';
 import { parseHwpRelatedTableLayout } from './hwp-related-table-layout';
 import { parseHwpNestedTableLayout } from './hwp-nested-table-layout';
@@ -29,6 +34,8 @@ import { sanitizeImportedHtml, validImage, safeLink, RASTER_DATA } from "./docum
 import { activeHwpCellLine, cssPixels, encodeHwpCellLine, hwpCellFont, parseHwpCellLine } from './hwp-cell-line';
 import { HwpCellParagraph } from './docx-hwp-cell-line';
 import { measureHwpExportLayout } from './hwp-cell-line-export';
+import { columnEndRuns } from './hwp-column-runs';
+import { hwpWrapFingerprint, parseHwpSourceWrap } from './hwp-text-advances';
 import { parseHwpCellRasterFill } from './hwp-cell-raster-fill';
 export { sanitizeImportedHtml } from "./document-html";
 import type { JSONContent } from "@tiptap/react";
@@ -58,6 +65,7 @@ import {
   Table,
   TableLayoutType,
   TableAnchorType,
+  OverlapType,
   RelativeHorizontalPosition,
   TableCell,
   TableRow,
@@ -88,6 +96,7 @@ import { parseTabStops, parseWordNumberingTabs } from './document-tabs';
 import { overlapParts } from './word-overlap';
 import { rowHeight, MAX_ROW_HEIGHT } from './table-row-resize';
 import { hwpRowReserve } from './hwp-row-reserve';
+import { matchingHwpSplitRow, parseHwpSplitRowMinimum } from './hwp-split-row-minimum';
 import { parseHwpIntactRow } from './hwp-intact-row';
 import { storyHtml, documentNotes, attachDocumentNotes, structureDocxSections, writeHwpFootnoteLayouts } from './docx-stories';
 import { hwpFootnoteMark, parseHwpFootnoteLayout } from './hwp-footnote-layout';
@@ -95,6 +104,8 @@ import { parseDocumentHtml } from './extensions';
 import { imageFloating, restoreImageGeometry, type ImageGeometryRecord } from './image-floating';
 import type { PageSettings, StudioDocument } from "./types";
 import { PreservedTable, PreservedTableCell, PreservedTableRow } from './docx-table-cell';
+import { projectedHwpCellTop } from './hwp-cell-top-leading';
+import { projectedHwpQuestionSpacing } from './hwp-question-pair';
 import { cellTablePosition } from './cell-table-position';
 import { tableAnchor, tableWrapFits } from './table-anchor';
 import { hwpInlineTableBottom, hwpInlineTableTop, hwpKeptTablePage, hwpTableTopGap } from './table-anchor-data';
@@ -222,7 +233,7 @@ export function validateDocument(input: unknown): StudioDocument {
   if (!object(page)) fail("용지 설정이 없습니다.");
   keysOnly(
     page,
-    ["size", "width", "height", "docxPrintPaper", "hwpHorizontalMargins", "orientation", "margin", "margins", "header", "footer", "pageNumbers",
+    ["size", "width", "height", "docxPrintPaper", "hwpHorizontalMargins", "orientation", "margin", "margins", "header", "footer", "pageNumbers", "pageNumberStart",
       'differentFirstPage', 'differentOddEven', 'firstHeader', 'firstFooter', 'evenHeader', 'evenFooter',
       'firstPageNumbers', 'evenPageNumbers', 'headerDistance', 'footerDistance', 'gutter', 'gutterTop', 'breakType', 'columns', 'hideEmptyLines', 'suppressBottomSpacing',
       'headerHtml','footerHtml','firstHeaderHtml','firstFooterHtml','evenHeaderHtml','evenFooterHtml','wordBackground'],
@@ -237,6 +248,8 @@ export function validateDocument(input: unknown): StudioDocument {
     typeof page.pageNumbers !== "boolean"
   )
     fail("용지 설정이 올바르지 않습니다.");
+  if (page.pageNumberStart !== undefined && (!finite(page.pageNumberStart, 0, 2147483647) || !Number.isInteger(page.pageNumberStart)))
+    fail('시작 쪽 번호가 올바르지 않습니다.');
   if ((page.size === 'Custom' || page.width !== undefined || page.height !== undefined) &&
     (![page.width, page.height].every(n => finite(n, 25, 1320)))) fail('사용자 용지 크기가 올바르지 않습니다.');
   if (page.hwpHorizontalMargins !== undefined && (!Array.isArray(page.hwpHorizontalMargins) ||
@@ -385,6 +398,7 @@ export function validateDocument(input: unknown): StudioDocument {
     if (attrs?.cellTablePosition != null && (type !== 'table' || !cellTablePosition(attrs.cellTablePosition))) fail('셀 안의 표 위치가 올바르지 않습니다.');
     if (attrs?.hwpKeptTablePage != null && (type !== 'table' || typeof attrs.hwpKeptTablePage !== 'number' || !hwpKeptTablePage(attrs.hwpKeptTablePage)))
       fail('한글 인라인 표의 쪽 연속 정보가 올바르지 않습니다.');
+    if (attrs?.hwpMeasuredGrid != null && (type !== 'table' || !validMeasuredGrid(attrs.hwpMeasuredGrid))) fail('표의 원본 너비가 올바르지 않습니다.');
     if (attrs?.hwpNativeGrid != null && (type !== 'table' || !parseHwpNativeGrid(attrs.hwpNativeGrid)))
       fail('한글 표의 원본 열 너비가 올바르지 않습니다.');
     if (attrs?.hwpInlineTableTop != null && (type !== 'table' || typeof attrs.hwpInlineTableTop !== 'number' ||
@@ -397,8 +411,10 @@ export function validateDocument(input: unknown): StudioDocument {
       fail('한글 표와 인라인 표의 연속 조판 정보가 올바르지 않습니다.');
     if (attrs?.hwpTableContinuation != null && (type !== 'table' || !parseHwpTableContinuation(attrs.hwpTableContinuation)))
       fail('한글 표의 이어지는 조각 정보가 올바르지 않습니다.');
+    if (attrs?.hwpHeaderEdge != null && (type !== 'table' || typeof attrs.hwpHeaderEdge !== 'boolean'))
+      fail('한글 표 머리글의 테두리 위치 정보가 올바르지 않습니다.');
     if (type === 'table' && attrs?.hwpCenteredBorders != null && typeof attrs.hwpCenteredBorders !== 'boolean' &&
-      attrs.hwpCenteredBorders !== 'inline' && attrs.hwpCenteredBorders !== 'continuation')
+      !isHwpInlineBorderMode(attrs.hwpCenteredBorders) && attrs.hwpCenteredBorders !== 'continuation')
       fail('한글 표 테두리의 배치 출처가 올바르지 않습니다.');
     if (type === 'tableRow' && attrs?.rowHeight != null && !rowHeight(attrs.rowHeight))
       fail(`표 행 높이는 0보다 크고 ${MAX_ROW_HEIGHT}px 이하여야 합니다.`);
@@ -410,6 +426,8 @@ export function validateDocument(input: unknown): StudioDocument {
       fail('한글 표 행의 배치 출처가 올바르지 않습니다.');
     if (type === 'tableRow' && attrs?.hwpIntactTopRow != null && !parseHwpIntactRow(attrs.hwpIntactTopRow))
       fail('한글 표 행의 배치 정보가 올바르지 않습니다.');
+    if (attrs?.hwpSplitRowMinimum != null && (type !== 'tableRow' || !parseHwpSplitRowMinimum(attrs.hwpSplitRowMinimum)))
+      fail('한글 표 행의 분할 최소 높이가 올바르지 않습니다.');
     if (type === 'tableRow' && attrs?.hwpRowReserve != null && !hwpRowReserve(attrs.hwpRowReserve))
       fail('한글 표 행의 분할 높이가 올바르지 않습니다.');
     if (type === 'tableRow' && [attrs?.rowSplit, attrs?.wordRowSplit].some(value => value != null && !['allow', 'avoid'].includes(String(value))))
@@ -623,6 +641,10 @@ async function readDocxPage(
   const sections = elements(body, "sectPr");
   const section = selectedSection ?? sections[0];
   if (!section) return page;
+  const numbering = Array.from(section.children).find(child => child.localName === 'pgNumType');
+  const start = attr(numbering, 'start');
+  if (start && /^\d+$/.test(start) && Number(start) <= 2147483647 && (!attr(numbering, 'fmt') || attr(numbering, 'fmt') === 'decimal'))
+    page.pageNumberStart = Number(start);
   const breakType = attr(elements(section, 'type')[0], 'val') || 'nextPage';
   if (['nextPage','continuous','oddPage','evenPage','nextColumn'].includes(breakType)) page.breakType = breakType as PageSettings['breakType'];
   const columns = elements(section, 'cols')[0];
@@ -959,13 +981,15 @@ function rgb(value: unknown): string | undefined {
 }
 function cellBorders(attrs: Record<string, unknown> = {}): ITableCellBorders {
   return Object.fromEntries(['top', 'right', 'bottom', 'left'].map(side => {
-    const value = attrs[`border${side[0].toUpperCase()}${side.slice(1)}`];
+    const suffix = side[0].toUpperCase() + side.slice(1);
+    const value = attrs['border' + suffix];
     const css = document.createElement('span').style;
     css.border = typeof value === 'string' ? value : '1px solid #c6ced8';
+    const compound = css.borderStyle === 'double' ? compoundCellBorder(attrs['compoundBorder' + suffix]) : undefined;
     const styles = { solid: BorderStyle.SINGLE, dashed: BorderStyle.DASHED, dotted: BorderStyle.DOTTED, double: BorderStyle.DOUBLE };
     return [side, {
-      style: ['none', 'hidden'].includes(css.borderStyle) ? BorderStyle.NIL : styles[css.borderStyle as keyof typeof styles] ?? BorderStyle.SINGLE,
-      size: Math.max(0, Math.round((cssPoints(css.borderWidth) ?? .75) * 8 / (css.borderStyle === 'double' ? 3 : 1))), color: rgb(css.borderColor) ?? 'C6CED8',
+      style: ['none', 'hidden'].includes(css.borderStyle) ? BorderStyle.NIL : compound ?? styles[css.borderStyle as keyof typeof styles] ?? BorderStyle.SINGLE,
+      size: Math.max(0, Math.round((cssPoints(css.borderWidth) ?? .75) * 8 / (compound ? 2 : css.borderStyle === 'double' ? 3 : 1))), color: rgb(css.borderColor) ?? 'C6CED8',
     }];
   }));
 }
@@ -994,7 +1018,7 @@ const propertiesBeforeCharacterSpacing = new Set([
 class DocumentTextRun extends TextRun {
   private readonly explicitZeroSpacing: boolean;
 
-  constructor(options: IRunOptions, reflection?: unknown, private readonly latinFont?: string) {
+  constructor(options: IRunOptions, reflection?: unknown, private readonly latinFont?: string, private readonly wordSpace?: string) {
     super(options);
     // docx 9.x omits numeric zero, which explicitly cancels inherited tracking.
     this.explicitZeroSpacing = options.characterSpacing === 0;
@@ -1007,7 +1031,11 @@ class DocumentTextRun extends TextRun {
     const result = super.prepForXml(context);
     const children = result?.['w:r'];
     if (!Array.isArray(children)) return result;
-    if (this.latinFont) children.unshift({ _attr: {
+    if (this.wordSpace) children.unshift({ _attr: {
+      'xmlns:wswa': hwpWordSpaceNamespace, 'xmlns:mc': 'http://schemas.openxmlformats.org/markup-compatibility/2006',
+      'mc:Ignorable': 'wswa', 'mc:PreserveAttributes': 'wswa:advance', 'wswa:advance': this.wordSpace,
+    } });
+    else if (this.latinFont) children.unshift({ _attr: {
       'xmlns:wslf': hwpLatinFontNamespace, 'xmlns:mc': 'http://schemas.openxmlformats.org/markup-compatibility/2006',
       'mc:Ignorable': 'wslf', 'mc:PreserveAttributes': 'wslf:face', 'wslf:face': this.latinFont,
     } });
@@ -1081,7 +1109,9 @@ function runOptions(node: JSONContent): IRunOptions {
         const background = rgb(mark.attrs?.backgroundColor);
         if (background) options.shading = { fill: background };
         const tracking = Number.parseFloat(mark.attrs?.letterSpacing);
-        if (Number.isFinite(tracking)) options.characterSpacing = Math.round(tracking * (String(mark.attrs?.letterSpacing).endsWith('pt') ? 20 : 15));
+        if (Number.isFinite(tracking)) options.characterSpacing =
+          authoredTrackingTwips(mark.attrs?.hwpSourceTracking, mark.attrs?.fontSize, mark.attrs?.letterSpacing) ??
+          Math.round(tracking * (String(mark.attrs?.letterSpacing).endsWith('pt') ? 20 : 15));
         const scale = parseCharacterScale(mark.attrs?.characterScale);
         if (scale && scale !== 100) options.scale = scale;
         break;
@@ -1240,13 +1270,52 @@ async function imageRun(
   });
 }
 
+// Word paragraph before-spacing is unsigned. A live HWP field above its
+// header origin can use an earlier section header distance when the other
+// header content is anchored to the physical page.
+function rebaseHeaderFields(page: PageSettings): PageSettings {
+  const variants = [['headerHtml', 'header'], ['evenHeaderHtml', 'evenHeader'], ['firstHeaderHtml', 'firstHeader']] as const;
+  if (page.headerDistance === undefined || !variants.some(([key]) =>
+    page[key]?.includes('data-page-number') && /margin(?:-top)?\s*:\s*-/.test(page[key]!))) return page;
+  const stories = [];
+  for (const [key, textKey] of variants) {
+    const html = page[key];
+    if (!html) {
+      if (page[textKey]?.trim()) return page;
+      continue;
+    }
+    const body = new DOMParser().parseFromString(html, 'text/html').body;
+    const [field, art] = Array.from(body.children);
+    if (!body.children.length || (body.children.length === 1 && field.matches('p:empty') && !field.attributes.length)) continue;
+    const number = field?.querySelector('[data-page-number="PAGE"]');
+    const picture = art?.querySelector('img:only-child');
+    if (body.children.length !== 2 || !(field instanceof HTMLParagraphElement) || !art.matches('p') ||
+        !number || field.textContent.trim() !== number.textContent.trim() || art.textContent.trim() ||
+        imageFloating(picture?.getAttribute('data-image-floating'))?.verticalPosition.relative !== 'page') return page;
+    const top = field.style.marginTop;
+    if (top && !/^-?(?:\d+(?:\.\d*)?|\.\d+)px$/.test(top) && top !== '0') return page;
+    const before = Math.round((parseFloat(top) || 0) * 15);
+    stories.push({ key, body, field, before });
+  }
+  const offset = Math.min(0, ...stories.map(s => s.before));
+  const origin = mmToTwip(page.headerDistance) + offset;
+  if (!offset || origin < 0) return page;
+  const result = { ...page, headerDistance: origin * 25.4 / 1440 };
+  for (const { key, body, field, before } of stories) {
+    field.style.marginTop = `${(before - offset) / 15}px`;
+    result[key] = body.innerHTML;
+  }
+  return result;
+}
+
 export async function exportDocx(document: StudioDocument, { interactive = false }: { interactive?: boolean } = {}): Promise<Blob> {
   validateDocument(document);
-  const { heights: cellLineHeights, positionedPairs, rasterCells } = await measureHwpExportLayout(document, interactive);
+  const { heights: cellLineHeights, positionedPairs, rasterCells, runTracking, questionPairs } = await measureHwpExportLayout(document, interactive);
   const page = document.page;
   const geometries = new Map<string, ImageGeometryRecord>();
   const [portraitWidth, portraitHeight] = paperSize(page);
   let currentLeftMargin = pageMargins(page).left * 96 / 25.4;
+  let rightMarginTwips = mmToTwip(pageMargins(page).right);
   let currentPaperBottom = (page.orientation === 'landscape' ? portraitWidth : portraitHeight) * 96 / 25.4;
   let currentBodyBottom = currentPaperBottom - pageMargins(page).bottom * 96 / 25.4;
   let contentWidth = mmToTwip(
@@ -1343,7 +1412,17 @@ export async function exportDocx(document: StudioDocument, { interactive = false
         const reflection = node.type === 'text' ? node.marks?.find(mark => mark.type === 'wordReflection')?.attrs?.effect : undefined;
         const textStyle = node.marks?.find(mark => mark.type === 'textStyle')?.attrs;
         const latinFont = activeHwpLatinFont(textStyle?.hwpLatinFont, textStyle?.fontFamily) ? textStyle?.hwpLatinFont : undefined;
-        const run = documentTextRun({ ...defaults, ...runOptions(node), ...(node.type === 'documentTab' ? { text: '\t' } : {}) }, reflection, latinFont);
+        const options = { ...defaults, ...runOptions(node), ...(runTracking.has(node) ? { characterSpacing: runTracking.get(node) } : {}),
+          ...(node.type === 'documentTab' ? { text: '\t' } : {}) };
+        const space = textStyle && activeHwpWordSpace(textStyle.hwpWordSpace, textStyle.fontFamily, textStyle.fontSize,
+          textStyle.letterSpacing, false, options.scale);
+        // A new letter at the edge of a measured ordinary space keeps the
+        // base tracking. Project the extra advance only onto literal U+0020.
+        const wordRuns = space && !latinFont && options.characterSpacing === space.base && options.text?.includes(' ')
+          ? options.text.split(/( +)/).filter(Boolean).map(text => text[0] === ' '
+            ? new DocumentTextRun({ ...options, text, characterSpacing: space.expanded }, reflection, undefined, space.value)
+            : documentTextRun({ ...options, text }, reflection))
+          : [documentTextRun(options, reflection, latinFont)];
         const link = node.marks?.find((m) => m.type === "link");
         if (
           link &&
@@ -1351,10 +1430,10 @@ export async function exportDocx(document: StudioDocument, { interactive = false
         )
           runs.push(
             link.attrs.href.startsWith('#')
-              ? new InternalHyperlink({ children: [run], anchor: bookmarkName(link.attrs.href.slice(1)) })
-              : new ExternalHyperlink({ children: [run], link: link.attrs.href }),
+              ? new InternalHyperlink({ children: wordRuns, anchor: bookmarkName(link.attrs.href.slice(1)) })
+              : new ExternalHyperlink({ children: wordRuns, link: link.attrs.href }),
           );
-        else runs.push(run);
+        else runs.push(...wordRuns);
         for (const id of ids) {
           remaining.set(id, remaining.get(id)! - 1);
           if (!remaining.get(id)) runs.push(new CommentRangeEnd(commentIds.get(id)!), new TextRun({ children: [new CommentReference(commentIds.get(id)!)] }));
@@ -1392,6 +1471,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
     cellRaster?: { anchor: JSONContent; run: ImageRun };
     tableGap?: number;
     bodyTableOffsets?: boolean;
+    bodyColumns?: number;
     width?: number;
     list?: { reference: string; level: number };
     importedList?: boolean;
@@ -1442,6 +1522,42 @@ export async function exportDocx(document: StudioDocument, { interactive = false
         const sourceBodyLine = hwpBodyTextLine(node) ?? (context.list ? null : hwpBodyEmptyLine(node));
         const bodyLine = sourceBodyLine && Boolean(sourceBodyLine.cell) === Boolean(context.cellRun) ? sourceBodyLine : null;
         let paragraph = paragraphOptions(node, context.list ? 75 : context.cellRun ? 0 : 150, cellLineHeights.get(node), bodyLine);
+        // Word normally allocates a full interline advance to the final line.
+        // The HWP reader used just the glyph height before this explicit break.
+        const terminal = bodyLine?.terminalColumn ?? bodyLine?.terminalPage;
+        const nextBreak = nodes[nodeIndex + 1]?.type;
+        const indent = paragraph.indent;
+        const pair = bodyLine?.questionPair;
+        const pairSpacing = pair && !context.cellRun && !context.list && context.width === undefined && context.bodyColumns === 2 &&
+          questionPairs.has(node) && Math.abs(width / 15 - pair.width) <= .16 &&
+          paragraph.spacing?.lineRule === LineRuleType.EXACT && !indent?.right && !indent?.firstLine &&
+          Math.abs(Number(indent?.left ?? 0) / 15 - pair.hanging) <= .1 && Math.abs(Number(indent?.hanging ?? 0) / 15 - pair.hanging) <= .1
+          ? projectedHwpQuestionSpacing(pair, bodyLine.base, Number(paragraph.spacing.before ?? 0),
+              Number(paragraph.spacing.after), Number(paragraph.spacing.line)) : undefined;
+        if (pairSpacing) paragraph = { ...paragraph, spacing: { ...paragraph.spacing, ...pairSpacing } };
+        const columnRuns = bodyLine?.columnFit && columnEndRuns(bodyLine, parseHwpSourceWrap(node.attrs?.hwpSourceWrap));
+        const preceding = nodes[nodeIndex - 1];
+        const columnRunEnd = !!(columnRuns && nextBreak === 'columnBreak' && context.bodyColumns === 2 && context.width === undefined &&
+          node.attrs?.textAlign === 'justify' && !indent?.right && !indent?.firstLine &&
+          Math.abs(Number(indent?.hanging ?? 0) / 15 + columnRuns.indent) <= .1 &&
+          Math.abs((width - Number(indent?.left ?? 0) + Number(indent?.hanging ?? 0)) / 15 - columnRuns.width) <= .16 &&
+          preceding?.type === 'paragraph' && preceding.content?.every(part => part.type === 'text') &&
+          hwpWrapFingerprint(preceding.content.map(part => part.text ?? '').join('')) === bodyLine!.columnFit!.preceding);
+        const tailFits = bodyLine?.terminalColumn
+          ? context.bodyColumns === 2 && nextBreak === 'columnBreak' && node.attrs?.textAlign === 'justify' &&
+            !indent?.right && !indent?.firstLine &&
+            Math.abs(Number(indent?.hanging ?? 0) / 15 - bodyLine.terminalColumn.hanging) <= .1 &&
+            Math.abs(Number(indent?.left ?? 0) / 15 - bodyLine.terminalColumn.left - bodyLine.terminalColumn.hanging) <= .1
+          : nextBreak === 'pageBreak' && node.attrs?.textAlign === 'center' &&
+            !indent?.left && !indent?.right && !indent?.firstLine && !indent?.hanging;
+        const terminalFits = !!(terminal && tailFits && Math.abs(width / 15 - terminal.width) <= .16);
+        let projectedColumnEnd = false;
+        if (bodyLine && (terminalFits || columnRunEnd) && !context.cellRun && !context.list &&
+            cellLineHeights.get(node) === bodyLine.font && !paragraph.spacing?.before && !paragraph.spacing?.after &&
+            paragraph.spacing?.lineRule === LineRuleType.EXACT && paragraph.spacing.line === Math.round(bodyLine.base * 15)) {
+          paragraph = { ...paragraph, spacing: { ...paragraph.spacing, line: Math.round(bodyLine.font * 15) } };
+          projectedColumnEnd = columnRunEnd;
+        }
         if (context.importedList) {
           const textStops = paragraph.tabStops ?? [];
           const textPositions = new Set(textStops.map(stop => stop.position));
@@ -1453,7 +1569,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
           if (numberingStops.length) paragraph = { ...paragraph, tabStops: [...textStops, ...numberingStops].sort((a, b) => a.position - b.position) };
         }
         const sourceExactLine = bodyLine && (bodyLine.align === 'column-end' || bodyLine.precisePitch);
-        const retainsBodyLine = !sourceExactLine || paragraph.spacing?.line === Math.round(bodyLine.base * 15);
+        const retainsBodyLine = projectedColumnEnd || !sourceExactLine || paragraph.spacing?.line === Math.round(bodyLine.base * 15);
         const inlineTableSpaces = node.type === 'paragraph' && node.attrs?.hwpInlineTableSpaces === true &&
           paragraph.spacing?.lineRule === LineRuleType.EXACT && paragraph.spacing.line === 2 &&
           !!node.content?.length && node.content.every(part => part.type === 'text' && /^ +$/.test(part.text ?? ''));
@@ -1500,8 +1616,9 @@ export async function exportDocx(document: StudioDocument, { interactive = false
             ...(cssPixels(node.attrs?.paragraphSize) !== null ? {
               strutFont: cssPixels(node.attrs?.paragraphSize), defaultFont: Number(paragraph.run?.size),
             } : {}),
-          }) : undefined, bodyLine && retainsBodyLine ? JSON.stringify({ policy: encodeHwpBodyLine(bodyLine),
-            line: paragraph.spacing?.line, rule: paragraph.spacing?.lineRule }) : undefined,
+          }) : undefined, bodyLine && retainsBodyLine ? JSON.stringify({ policy: encodeHwpBodyLine(pair && !pairSpacing ? { ...bodyLine, questionPair: undefined } : bodyLine),
+            line: paragraph.spacing?.line, rule: paragraph.spacing?.lineRule,
+            ...(projectedColumnEnd ? { columnRunEnd: true } : {}) }) : undefined,
             { de: node.attrs?.wordAutoSpaceDE, dn: node.attrs?.wordAutoSpaceDN }, node.attrs?.wordTextAlignment, node.attrs?.wordParagraphReflection,
             node.attrs?.hwpSourceSpaces === true, node.attrs?.hwpSourceWrap, inlineTableSpaces),
         );
@@ -1574,6 +1691,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
         const rows: TableRow[] = [];
         const columnWidths: number[] = [];
         const firstRow = node.content?.[0]?.content ?? [];
+        const repeated = firstRow.length > 0 && firstRow.every(cell => cell.type === 'tableHeader');
         for (const cell of firstRow) {
           const span = Math.max(1, Number(cell.attrs?.colspan) || 1);
           for (let i = 0; i < span; i++)
@@ -1589,7 +1707,8 @@ export async function exportDocx(document: StudioDocument, { interactive = false
         for (let i = 0; i < columnWidths.length; i++)
           if (!columnWidths[i]) columnWidths[i] = fallback;
         const total = columnWidths.reduce((a, b) => a + b, 0);
-        if (total > width)
+        const measured = context.bodyTableOffsets && node.attrs?.wordTableWidthAuto !== true && total <= width + rightMarginTwips && measuredGridFits(node.attrs?.hwpMeasuredGrid, total, width) ? node.attrs!.hwpMeasuredGrid : undefined;
+        if (total > width && !measured)
           for (let i = 0; i < columnWidths.length; i++)
             columnWidths[i] = Math.max(
               1,
@@ -1673,6 +1792,8 @@ export async function exportDocx(document: StudioDocument, { interactive = false
             const color =
               cell.attrs?.backgroundColor === 'transparent' ? undefined : rgb(cell.attrs?.backgroundColor) ??
               (cell.type === "tableHeader" ? "E8EEF7" : undefined);
+            const topLeading = context.bodyColumns === 2 && context.width === undefined && node.content?.length === 1 && columnWidths.length === 1
+              ? projectedHwpCellTop(row, cell, cellWidth, cellWidth - inset) : undefined;
             cells.push(
               new PreservedTableCell({
                 children,
@@ -1683,12 +1804,14 @@ export async function exportDocx(document: StudioDocument, { interactive = false
                 borders: cellBorders(cell.attrs),
                 verticalAlign: cell.attrs?.verticalAlign === 'middle' ? VerticalAlignTable.CENTER : cell.attrs?.verticalAlign === 'bottom' ? VerticalAlignTable.BOTTOM : VerticalAlignTable.TOP,
                 margins: Object.fromEntries(['top', 'right', 'bottom', 'left'].map(side => {
+                  if (side === 'top' && topLeading) return [side, topLeading.twips];
                   const padding = Number.parseFloat(cell.attrs?.[`padding${side[0].toUpperCase()}${side.slice(1)}`]);
                   return [side, Number.isFinite(padding) ? Math.round(Math.max(0, padding) * 15) : ['left', 'right'].includes(side) ? 150 : 120];
                 })),
               }, cell.attrs?.whiteSpace === 'nowrap',
               cell.type === 'tableCell' && cell.attrs?.verticalAlign === 'middle' && span === 1 && (Number(cell.attrs?.rowspan) || 1) === 1 &&
-                parseHwpCenteredCellLabels(cell.attrs?.hwpCenteredCellLabels) ? cell.attrs?.hwpCenteredCellLabels : undefined),
+                parseHwpCenteredCellLabels(cell.attrs?.hwpCenteredCellLabels) ? cell.attrs?.hwpCenteredCellLabels : undefined,
+              cell.attrs?.tl2br || cell.attrs?.tr2bl ? cell.attrs : undefined, topLeading),
             );
           }
           occupied = nextOccupied;
@@ -1702,11 +1825,15 @@ export async function exportDocx(document: StudioDocument, { interactive = false
           const preserveReserve = !exact && minimum !== null && reserve && Math.abs(reserve.authoredHeight - minimum) <= .1 &&
             (reserve.kind === 1 || reserve.kind === 4 ? sourceContinuation : cantSplit === (reserve.kind === 3));
           const intactTopRow = parseHwpIntactRow(row.attrs?.hwpIntactTopRow);
+          const splitMinimum = minimum !== null && cantSplit === false && !insideMerge && !exact &&
+            repeated && row.attrs?.hwpSplitRowMinimum
+            ? matchingHwpSplitRow(row, columnWidths, minimum) : undefined;
+          const standardHeight = minimum === null ? undefined : Math.max(1, Math.round(((splitMinimum?.fragment ?? minimum) - inset) * 15));
           rows.push(new PreservedTableRow({
             children: cells,
             ...(cantSplit !== undefined ? { cantSplit } : {}),
-            ...(minimum === null ? {} : { height: {
-              value: Math.max(1, Math.round((minimum - inset) * 15)),
+            ...(standardHeight === undefined ? {} : { height: {
+              value: standardHeight,
               rule: exact ? HeightRule.EXACT : HeightRule.ATLEAST,
             } }),
             ...((row.content?.length ?? 0) > 0 && (row.content ?? []).every(
@@ -1714,8 +1841,9 @@ export async function exportDocx(document: StudioDocument, { interactive = false
             ) ? { tableHeader: true } : {}),
           }, gridHeight, sourceContinuation,
           preserveReserve ? row.attrs?.hwpRowReserve : undefined, !exact && cantSplit === false && row.attrs?.hwpRowIntact === true,
-          cantSplit === false && !exact && minimum !== null && intactTopRow && Math.abs(intactTopRow.height - minimum) <= .16
-            ? row.attrs?.hwpIntactTopRow : undefined));
+          cantSplit === false && !exact && minimum !== null && intactTopRow && Math.abs((intactTopRow.minimum ?? intactTopRow.height) - minimum) <= .16
+            ? row.attrs?.hwpIntactTopRow : undefined,
+          splitMinimum ? JSON.stringify({ proof: splitMinimum, twips: standardHeight }) : undefined));
         }
         const requestedAnchor = tableAnchor(node.attrs?.tableAnchor), overlayHeight = cellLineHeights.get(node);
         const unsupportedWrap = requestedAnchor?.wrap && (!['paragraph', 'heading'].includes(nodes[nodeIndex + 1]?.type ?? '') ||
@@ -1731,8 +1859,6 @@ export async function exportDocx(document: StudioDocument, { interactive = false
         // an imported Word table; otherwise preserve nowrap before grid locking.
         const noWrap = (node.content ?? []).some(row => (row.content ?? []).some(cell => cell.attrs?.whiteSpace === 'nowrap'));
         const autofit = node.attrs?.wordTableLayout === 'autofit' || node.attrs?.wordTableLayout !== 'fixed' && noWrap;
-        const firstRowCells = node.content?.[0]?.content;
-        const repeated = firstRowCells?.length && firstRowCells.every(cell => cell.type === 'tableHeader');
         const table = new PreservedTable({
             rows,
             layout: autofit ? TableLayoutType.AUTOFIT : TableLayoutType.FIXED,
@@ -1751,11 +1877,13 @@ export async function exportDocx(document: StudioDocument, { interactive = false
               absoluteVerticalPosition: Math.round((overlayPosition?.y ?? anchor.y) * 15), bottomFromText: Math.round(anchor.bottom * 15),
               // Page floats wrap above/below. A left-side paragraph label
               // permits text only on its right and below the actual table.
-              leftFromText: overlayPosition ? 0 : contentWidth, rightFromText: anchor.wrap ? Math.round(anchor.right! * 15) : overlayPosition ? 0 : contentWidth } } : {}),
+              ...(anchor.avoidText ? {overlap:OverlapType.NEVER} : {}),
+              leftFromText: overlayPosition && !anchor.avoidText ? 0 : contentWidth,
+              rightFromText: anchor.wrap ? Math.round(anchor.right! * 15) : overlayPosition && !anchor.avoidText ? 0 : contentWidth } } : {}),
           }, overlayPosition || anchor?.wrap ? anchor : paragraphAnchor, overlayPosition,
-          repeated && !anchor ? hwpTableTopGap(node.attrs?.hwpTableTopGap) : undefined,
-          !nestedPosition && (!anchor && node.attrs?.hwpCenteredBorders === 'inline' || repeated && (!anchor || !!paragraphAnchor))
-            ? node.attrs?.hwpCenteredBorders === 'inline' || node.attrs?.hwpCenteredBorders === 'continuation'
+          repeated ? hwpTableTopGap(node.attrs?.hwpTableTopGap, anchor) : undefined,
+          !nestedPosition && (!anchor && isHwpInlineBorderMode(node.attrs?.hwpCenteredBorders) || repeated && (!anchor || !!paragraphAnchor))
+            ? isHwpInlineBorderMode(node.attrs?.hwpCenteredBorders) || node.attrs?.hwpCenteredBorders === 'continuation'
               ? node.attrs.hwpCenteredBorders : node.attrs?.hwpCenteredBorders === true
             : false,
           !anchor && !nestedPosition ? hwpKeptTablePage(node.attrs?.hwpKeptTablePage) : undefined,
@@ -1767,7 +1895,8 @@ export async function exportDocx(document: StudioDocument, { interactive = false
             ? node.attrs?.hwpRelatedTableLayout : undefined,
           !anchor && !nestedPosition ? hwpInlineTableTop(node.attrs?.hwpInlineTableTop) : undefined,
           !anchor && !nestedPosition && parseHwpNativeGrid(node.attrs?.hwpNativeGrid) ? node.attrs?.hwpNativeGrid : undefined,
-          !anchor && !nestedPosition ? hwpInlineTableBottom(node.attrs?.hwpInlineTableBottom) : undefined);
+          !anchor && !nestedPosition ? hwpInlineTableBottom(node.attrs?.hwpInlineTableBottom) : undefined, measured,
+          !!paragraphAnchor && !nestedPosition && !!repeated && node.attrs?.hwpCenteredBorders === 'continuation' && node.attrs.hwpHeaderEdge === true);
         // Missing imported CSS uses the editor's 18px table gap. Furniture
         // and note tables have a zero default, passed through nested blocks.
         tableSpacing.set(table, anchor ? 0 : Math.max(0, cssPoints(node.attrs?.tableSpacing) ?? (context.tableGap ?? 18) * .75) * 4 / 3);
@@ -1797,7 +1926,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
     const current = groups[groups.length - 1];
     if (!current.nodes.length) { current.page = settings; current.nodes.push(...nodes); }
     else if (columnSignature(current.page) === columnSignature(settings)) current.nodes.push(...nodes);
-    else groups.push({ page: { ...settings, breakType: 'continuous' }, nodes: [...nodes] });
+    else groups.push({ page: { ...settings, pageNumberStart: undefined, breakType: 'continuous' }, nodes: [...nodes] });
   };
   const sectionNodes = (document.content.content ?? []).flatMap(node => node.type === 'sectionContent' ? node.content || [] : [node]);
   for (const node of sectionNodes) {
@@ -1822,17 +1951,27 @@ export async function exportDocx(document: StudioDocument, { interactive = false
     if (layout && Number.parseInt(layout.mark) === number)
       hwpFootnoteLayouts.set(number, JSON.stringify(layout));
   }
-  for (const group of groups) {
-  const page = group.page;
+  for (const [groupIndex, group] of groups.entries()) {
+  const page = rebaseHeaderFields(group.page);
   const [portraitWidth, portraitHeight] = paperSize(page);
   const margins = pageMargins(page);
   currentLeftMargin = margins.left * 96 / 25.4;
+  rightMarginTwips = mmToTwip(margins.right);
   currentPaperBottom = (page.orientation === 'landscape' ? portraitWidth : portraitHeight) * 96 / 25.4;
   currentBodyBottom = currentPaperBottom - margins.bottom * 96 / 25.4;
   const fullWidth = mmToTwip((page.orientation === 'landscape' ? portraitHeight : portraitWidth) - margins.left - margins.right);
   const count = page.columns?.count || 1;
   contentWidth = Math.max(1, Math.floor((fullWidth - Math.round((page.columns?.space || 0) * 15) * (count - 1)) / count));
-  const children = await blocks(group.nodes, { bodyTableOffsets: count === 1 });
+  const children = await blocks(group.nodes, { bodyTableOffsets: count === 1, bodyColumns: count });
+  const nextPage = groups[groupIndex + 1]?.page;
+  const lastNode = group.nodes.at(-1);
+  if (nextPage?.pageNumberStart !== undefined && (!nextPage.breakType || nextPage.breakType === 'nextPage') &&
+      group.nodes.at(-2)?.type === 'pageBreak' && lastNode?.type === 'paragraph' && !lastNode.content?.length) {
+    // A section mark on the only paragraph of an authored blank sheet can
+    // collapse that sheet on export to PDF. Give the mark its own carrier,
+    // which the existing section-boundary writer tags for lossless reimport.
+    children.push(new Paragraph({}));
+  }
   // An omitted Word end-paragraph is created with Normal's 11pt leading and
   // can push a full-page form onto an otherwise blank second page.
   if (group === groups.at(-1) && children.at(-1) instanceof Table) {
@@ -1861,6 +2000,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
           ...(page.columns ? { column: { count: page.columns.count, space: Math.round(page.columns.space * 15), equalWidth: true } } : {}),
           titlePage: page.differentFirstPage,
           page: {
+            ...(page.pageNumberStart !== undefined ? { pageNumbers: { start: page.pageNumberStart } } : {}),
             size: {
               width: mmToTwip(portraitWidth),
               height: mmToTwip(portraitHeight),

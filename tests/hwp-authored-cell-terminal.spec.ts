@@ -44,3 +44,49 @@ test('a witnessed terminal reserves one line without changing the painted charac
   expect(result.map(row => row.hasTerminal)).toEqual([true,false,false,false,false,false,false,false,true]);
   expect(result[0]).toEqual({ hasTerminal:true,text:'Sample body text',inkChanged:false });
 });
+
+test('DOCX half-twip tracking keeps a witnessed two-run line editable at its wrap boundary', async ({ page }) => {
+  await page.goto('/');
+  const variants = await page.evaluate(async () => {
+    const { fitCellRunTracking } = await import('/src/hwp-cell-line-export.ts');
+    const { hwpWrapFingerprint } = await import('/src/hwp-text-advances.ts');
+    const root = document.createElement('div');
+    root.style.cssText = 'position:absolute;left:0;top:0;width:700px';
+    document.body.append(root);
+    try {
+      const texts = ['Measured text ends ', 'Editable text follows'];
+      root.innerHTML = '<table style="border-collapse:collapse;table-layout:fixed;width:500px"><tbody><tr><td style="padding:0;border:0"><p style="margin:0;white-space:nowrap;line-height:18px"></p></td></tr></tbody></table>';
+      const p = root.querySelector('p')!, cell = root.querySelector('td')!;
+      const spans = texts.map((text, index) => {
+        const span = p.appendChild(document.createElement('span'));
+        span.style.cssText = 'font:16px ' + (index ? 'sans-serif' : 'monospace');
+        span.style.letterSpacing = '-0.9px'; span.textContent = text;
+        return span;
+      });
+      const range = document.createRange();
+      range.selectNodeContents(p);
+      const originalWidth = range.getBoundingClientRect().width;
+      for (const span of spans) span.style.letterSpacing = '-0.65pt';
+      const roundedWidth = range.getBoundingClientRect().width;
+      const limit = originalWidth + (roundedWidth - originalWidth) * .72;
+      p.style.whiteSpace = 'normal';
+      const width = cell.getBoundingClientRect().width;
+      return ['boundary', 'plenty of room', 'already wrapped', 'edited text', 'resized cell', 'integer twips'].map(mode => {
+        p.style.width = (mode === 'plenty of room' ? roundedWidth + 5 : mode === 'already wrapped' ? originalWidth - 8 : limit) + 'px';
+        const tracking = mode === 'integer twips' ? '-1px' : '-0.9px';
+        for (const span of spans) span.style.letterSpacing = tracking;
+        const node = { type: 'paragraph', content: texts.map(text => ({
+          type: 'text', text, marks: [{ type: 'textStyle', attrs: { letterSpacing: tracking } }],
+        })) };
+        const proof = { text: hwpWrapFingerprint(texts.join('') + (mode === 'edited text' ? '!' : '')),
+          width: width + (mode === 'resized cell' ? 3 : 0), row: 32 };
+        const overrides = new WeakMap();
+        const before = p.outerHTML;
+        fitCellRunTracking(node, p, proof, overrides);
+        return { tracking: node.content.map(run => overrides.get(run) ?? null), sourceRestored: p.outerHTML === before };
+      });
+    } finally { root.remove(); }
+  });
+  expect(variants.map(x => x.tracking)).toEqual([[-14,null], [null,null], [null,null], [null,null], [null,null], [null,null]]);
+  expect(variants.every(x => x.sourceRestored)).toBe(true);
+});

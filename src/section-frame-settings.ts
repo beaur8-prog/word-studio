@@ -12,6 +12,7 @@ function canonical(value: unknown): unknown {
  * effective setting, including stories and columns, remains the same. Keep
  * the source boundary in the model and DOCX; this is a view grouping rule. */
 export function sameSectionFrameSettings(a: PageSettings, b: PageSettings) {
-  const { breakType: _a, ...first } = a, { breakType: _b, ...second } = b;
+  if (b.pageNumberStart !== undefined) return false;
+  const { breakType: _a, pageNumberStart: _start, ...first } = a, { breakType: _b, ...second } = b;
   return JSON.stringify(canonical(first)) === JSON.stringify(canonical(second));
 }

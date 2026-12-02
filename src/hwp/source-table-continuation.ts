@@ -1,3 +1,6 @@
+import { hwpFixedSpaceLiteral } from './fixed-spaces';
+import { sourceSplitNestedTable } from './source-split-nested-table';
+import { parseHwpSplitRowMinimum } from '../hwp-split-row-minimum';
 import type { HwpDocument } from '@rhwp/core';
 import { hwpOverhangCellFingerprint, type HwpTableContinuation } from '../hwp-table-continuation';
 import type { HwpIntactRow } from '../hwp-intact-row';
@@ -6,6 +9,134 @@ import { hwpWrapFingerprint, normalizeHwpWrapText } from '../hwp-text-advances';
 
 type Cell = { index: number; row: number; col: number; rowSpan: number; colSpan: number; isHeader?: boolean };
 type CellBox = { cellIdx: number; pageIndex: number; row: number; y: number; h: number };
+
+/** Word applies a row minimum even when only one source fragment is on a
+ * sheet. Record the smallest box shared by every unmerged cell on a
+ * consecutive set of pages, and keep the original editable row height. */
+export function sourceSplitRowMinimum(doc: HwpDocument, section: number, paragraph: number, control: number,
+  cells: readonly Cell[], boxes: readonly (CellBox & { w: number })[], height: number,
+  fixedSpaces?: (cell: number, p: number) => readonly number[] | undefined) {
+  if (!cells.length || cells.length > 12 || !(height > 0 && height <= 2000) ||
+      cells.some((c, i) => c.isHeader || c.col !== i || c.colSpan !== 1 || c.rowSpan !== 1)) return;
+  const pages = [...new Set(boxes.map(b => b.pageIndex))].sort((a, b) => a - b);
+  if (pages.length < 2 || boxes.length !== cells.length * pages.length ||
+      pages.some((p, i) => p !== pages[0] + i)) return;
+  const widths: number[] = [], literals: string[][] = [];
+  let fragment = height;
+  for (const page of pages) {
+    const parts = boxes.filter(b => b.pageIndex === page), first = parts[0];
+    if (parts.length !== cells.length || !first || !(first.h > 0) ||
+        parts.some(b => !(Math.abs(b.h - first.h) <= .12 && Math.abs(b.y - first.y) <= .12))) return;
+    fragment = Math.min(fragment, first.h);
+  }
+  if (fragment >= height) return;
+  try {
+    for (const c of cells) {
+      const parts = boxes.filter(b => b.cellIdx === c.index), width = parts[0]?.w;
+      if (new Set(parts.map(b => b.pageIndex)).size !== pages.length || !(width > 0 && width <= 10000) ||
+          parts.some(b => !(Math.abs(b.w - width) <= .12))) return;
+      widths.push(width);
+      const count = doc.getCellParagraphCount(section, paragraph, control, c.index), texts: string[] = [];
+      if (!Number.isSafeInteger(count) || count < 1) return;
+      for (let i = 0; i < count; i++) {
+        const path = JSON.stringify([{ controlIndex: control, cellIndex: c.index, cellParaIndex: i }]);
+        const text = doc.getTextInCellByPath(section, paragraph, path, 0, 0xffffffff);
+        const positions = text.includes('\u2007') ? fixedSpaces?.(c.index, i) : undefined;
+        texts.push(positions?.length ? hwpFixedSpaceLiteral(text, new Set(positions)) : text);
+      }
+      literals.push(texts);
+    }
+    const proof = { height, fragment, widths, fingerprint: hwpWrapFingerprint(JSON.stringify(literals)) };
+    const nested = sourceSplitNestedTable(doc, section, paragraph, control, cells.map(c => c.index), literals);
+    // A removed multirow table would otherwise look like its empty source
+    // host paragraph and re-enable the discarded minimum after an edit.
+    if (nested === null) return;
+    if (nested) return parseHwpSplitRowMinimum(JSON.stringify({ ...proof, nested })) ?? proof;
+    return proof;
+  } catch { return; }
+}
+
+/** A content-sized row can move the following vertical merge to another
+ * sheet. Recover only paragraph gaps confirmed by stored and painted lines. */
+export function sourceCellAfterGaps(doc: HwpDocument, address: [number, number, number, number],
+  box: CellBox, top: number, bottom: number, paint: ReadonlyMap<string, HwpPaintedLine[]>) {
+  const [section, paragraph, controlIndex, cellIndex] = address;
+  const count = doc.getCellParagraphCount(...address);
+  if (count < 2) return;
+  const before: number[] = [];
+  let lastEnd = 0, previousAfter = 0, previousControl = false, inkEnd = 0;
+  const close = (a: number, b: number) => Math.abs(a - b) <= .15;
+  for (let i = 0; i < count; i++) {
+    const props = JSON.parse(doc.getCellParaPropertiesAt(...address, i));
+    if (props.headType !== 'None' || props.lineSpacingType !== 'Percent' ||
+        props.spacingBefore !== 0 || !(Number.isFinite(props.spacingAfter) && props.spacingAfter >= 0)) return;
+    const path = JSON.stringify([{controlIndex,cellIndex,cellParaIndex:i}]);
+    const metrics = JSON.parse(doc.getParagraphLineMetrics(section, paragraph, path));
+    const actual = paint.get(address.join(':') + ':' + i);
+    if (!metrics.stored || !actual?.length || actual.length !== metrics.lines.length ||
+        !close(metrics.lines[0].verticalPosition - lastEnd, previousAfter / 2)) return;
+    for (const [j, ink] of actual.entries()) {
+      const line = metrics.lines[j];
+      if (ink.page !== box.pageIndex || !close(ink.y, box.y + top + line.verticalPosition) ||
+          !close(ink.h, line.textHeight) || !(line.height >= line.textHeight && line.textHeight > 0 && line.spacing >= 0)) return;
+    }
+    // An inline control can supply its own clearance. Never add spacing to
+    // either side of it based on the text-only measurements.
+    before.push(metrics.controlCount || previousControl ? 0 : previousAfter / 2);
+    const last = metrics.lines.at(-1);
+    lastEnd = last.verticalPosition + last.height + last.spacing;
+    inkEnd = last.verticalPosition + last.textHeight;
+    previousAfter = props.spacingAfter;
+    previousControl = !!metrics.controlCount;
+  }
+  if (before.some(gap => gap > 0) && close(top + inkEnd + bottom, box.h)) return before;
+}
+
+/** A centered table can allow cell breaks without using any. Confirm each
+ * physical row and the authored clearance above every repeated header. */
+export function sourceUnsplitHeaderStarts(
+  cells: readonly (Cell & { height: number; verticalAlign: number; textDirection: number })[],
+  boxesByRow: ReadonlyMap<number, readonly CellBox[]>, columns: number, outerTop: number,
+  body: (page: number) => { columns: number | undefined; top: number },
+): Set<number> | undefined {
+  if (!(outerTop > 0 && Number.isFinite(outerTop)) || columns < 2 || cells.length % columns || cells.some(cell =>
+    cell.rowSpan !== 1 || cell.colSpan !== 1 || cell.verticalAlign !== 1 || cell.textDirection ||
+    Boolean(cell.isHeader) !== (cell.row === 0))) return;
+  const byIndex = new Map(cells.map(cell => [cell.index, cell]));
+  const headers = boxesByRow.get(0);
+  if (!headers || headers.length <= columns) return;
+  const headerByPage = new Map(headers.filter(box => byIndex.get(box.cellIdx)?.col === 0).map(box => [box.pageIndex, box]));
+  if (headers.length !== headerByPage.size * columns || headerByPage.size < 2) return;
+  const seenHeaders = new Set<string>();
+  const initial = Math.min(...headerByPage.keys());
+  for (const box of headers) {
+    const first = headerByPage.get(box.pageIndex), page = body(box.pageIndex);
+    const key = `${box.pageIndex}:${box.cellIdx}`;
+    if (!byIndex.get(box.cellIdx)?.isHeader || seenHeaders.has(key)) return;
+    seenHeaders.add(key);
+    if (!first || page.columns !== 1 || Math.abs(box.y - first.y) > .1 || Math.abs(box.h - first.h) > .1 ||
+        (box.pageIndex !== initial && Math.abs(box.y - page.top - outerTop) > .1)) return;
+  }
+  const starts = new Set<number>();
+  let previous = initial;
+  for (let row = 1; row < cells.length / columns; row++) {
+    const boxes = boxesByRow.get(row);
+    if (boxes?.length !== columns || new Set(boxes.map(box => box.cellIdx)).size !== columns) return;
+    const first = boxes[0], header = headerByPage.get(first.pageIndex);
+    if (!header || boxes.some(box => {
+      const cell = byIndex.get(box.cellIdx);
+      return !cell || cell.row !== row || box.pageIndex !== first.pageIndex ||
+        Math.abs(box.y - first.y) > .1 || Math.abs(box.h - first.h) > .1 || Math.abs(box.h - cell.height / 75) > .1;
+    })) return;
+    if (first.pageIndex !== previous) {
+      if (first.pageIndex !== previous + 1 || Math.abs(first.y - header.y - header.h) > .15) return;
+      starts.add(row);
+    }
+    previous = first.pageIndex;
+  }
+  return starts.size === headerByPage.size - 1 ? starts : undefined;
+}
+
 type TextRun = {
   text: string; x: number; y: number; w: number; h: number; secIdx: number; paraIdx: number; parentParaIdx: number; headerFooter?: boolean;
   cellPath?: { controlIndex: number; cellIndex: number; cellParaIndex: number }[];
@@ -149,20 +280,24 @@ export function sourceFirstTableOverhang(doc: HwpDocument, section: number, para
 export function sourceIntactTopRow(
   doc: HwpDocument, section: number, paragraph: number, controlIndex: number,
   cells: readonly (Cell & { height: number; verticalAlign: number; textDirection: number;
-    diagonalSlash: number; diagonalBackSlash: number })[],
+    diagonalSlash: number; diagonalBackSlash: number; paddingTop?: number; paddingBottom?: number })[],
   boxes: readonly (CellBox & { w: number })[], minimum: number,
   lines: Map<string, HwpPaintedLine[]>,
-  body: { columns: number | undefined; top: number; bottom: number },
+  body: { columns: number | undefined; top: number; bottom: number }, centered = false, contentHeight = false,
 ): HwpIntactRow | undefined {
   const first = boxes[0], tolerance = sourceCellBoundsTolerance;
   if (!first || cells.length < 2 || cells.length > 6 || cells.length !== boxes.length || body.columns !== 1 ||
       first.y < body.top - tolerance || first.y + first.h > body.bottom + tolerance ||
-      !(first.h > 0 && first.h <= 2000 && Math.abs(minimum - first.h) <= .1) ||
-      Math.abs(first.h - Math.max(...cells.map(cell => cell.height / 75))) > .1) return;
+      !(first.h > 0 && first.h <= 2000) ||
+      (contentHeight ? !(centered && minimum > 0 && minimum < first.h) :
+        Math.abs(minimum - first.h) > .1 || Math.abs(first.h - Math.max(...cells.map(cell => cell.height / 75))) > .1)) return;
   const widths: number[] = [], text: string[][] = [];
-  for (const [index, cell] of cells.entries()) {
-    if (cell.col !== index || cell.isHeader || cell.colSpan !== 1 || cell.rowSpan !== 1 || cell.verticalAlign !== 0 ||
+  let column = 0, tallest = 0;
+  for (const cell of cells) {
+    if (cell.col !== column || cell.isHeader || (centered ? cell.colSpan < 1 : cell.colSpan !== 1) ||
+        cell.rowSpan !== 1 || cell.verticalAlign !== (centered ? 1 : 0) ||
         cell.textDirection || cell.diagonalSlash || cell.diagonalBackSlash) return;
+    column += cell.colSpan;
     const box = boxes.find(box => box.cellIdx === cell.index);
     if (!box || box.pageIndex !== first.pageIndex || Math.abs(box.y - first.y) > .1 || Math.abs(box.h - first.h) > .1 ||
         !(box.w > 0 && box.w <= 10000)) return;
@@ -179,12 +314,20 @@ export function sourceIntactTopRow(
         const painted = lines.get(`${section}:${paragraph}:${controlIndex}:${cell.index}:${p}`);
         if (literal.trim() && (!painted?.length || painted.some(line => line.page !== first.pageIndex ||
             line.y < box.y - tolerance || line.y + line.h > box.y + box.h + tolerance))) return;
+        if (contentHeight) {
+          if (count !== 1 || metric.lines.length !== 1 || painted?.length !== 1 ||
+              cell.paddingTop !== cell.paddingBottom || !Number.isFinite(cell.paddingTop) ||
+              Math.abs(painted[0].y + painted[0].h / 2 - box.y - box.h / 2) > tolerance) return;
+          tallest = Math.max(tallest, painted[0].h + 2 * cell.paddingTop! / 75);
+        }
         paragraphs.push(literal);
       }
     } catch { return; }
     widths.push(box.w); text.push(paragraphs);
   }
-  return { height: first.h, widths, fingerprint: hwpWrapFingerprint(JSON.stringify(text)) };
+  if (contentHeight && Math.abs(tallest - first.h) > tolerance) return;
+  return { height: first.h, widths, fingerprint: hwpWrapFingerprint(JSON.stringify(text)), ...(contentHeight && { minimum }),
+    ...(centered && { centeredSpans: cells.map(cell => cell.colSpan) }) };
 }
 
 type PlainCell = Cell & { textDirection: number; diagonalSlash: number; diagonalBackSlash: number };

@@ -83,7 +83,7 @@ import { HwpProgressPanel } from './hwp/ProgressPanel';
 import { paintHwpProgress, type HwpOperation, type HwpProgressReporter } from './hwp/progress';
 import type { EditableHwp } from './hwp/conversion';
 import { clipboardHtml, pasteClipboard, tableClipboardText } from './clipboard';
-import { defaultPage, hasUniformTablePageBody, pageMargins, pageFurniture, paperSize, wordContentLanguage } from "./types";
+import { defaultPage, hasUniformTablePageBody, pageMargins, pageFurniture, printedPageNumber, paperSize, wordContentLanguage } from "./types";
 import { readHistory, readPreviousVersions, saveRecovery, recoveryNotice } from './recovery';
 import { createPrintLayout, type PrintLayout } from './print-layout';
 import { suspendEditorReflow, withoutEditorReflow } from './editor-layout-task';
@@ -598,9 +598,10 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     stack.addEventListener('pagecount', update); update();
     return () => { cancelAnimationFrame(frame); stack.removeEventListener('pagecount', update); };
   }, [editor, page, pages]);
+  const numberForPaper = (index: number) => printedPageNumber(index, page.pageNumberStart, paperStories);
   const furnitureForPaper = (index: number) => {
     const change = paperStories.filter(item => item.index <= index).at(-1);
-    return pageFurniture(change?.settings ?? page, index + 1, index === (change?.index ?? 0));
+    return pageFurniture(change?.settings ?? page, numberForPaper(index), index === (change?.index ?? 0));
   };
   useEffect(() => {
     const stack = stackRef.current; if (!stack || !editor) return;
@@ -623,7 +624,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
         updateUniformTablePageBody(stack, page, root.querySelector(':scope > [data-section-page]') ? undefined : story);
         for (const field of stack.querySelectorAll<HTMLElement>('.paper [data-page-number]')) {
           const index = [...stack.querySelectorAll('.paper')].indexOf(field.closest('.paper')!);
-          field.textContent = String(field.dataset.pageNumber === 'NUMPAGES' ? pages : index + 1);
+          field.textContent = String(field.dataset.pageNumber === 'NUMPAGES' ? pages : numberForPaper(index));
         }
       });
     };
@@ -1144,7 +1145,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       // retaining each original boundary and its single-step undo history.
       first.forEach((node, offset) => {
         if (node.type.name === 'sectionBreak') tr.setNodeMarkup(1 + offset, null,
-          { ...node.attrs, page: JSON.stringify({ ...next, breakType: 'continuous' }) });
+          { ...node.attrs, page: JSON.stringify({ ...next, pageNumberStart: JSON.parse(node.attrs.page).pageNumberStart, breakType: 'continuous' }) });
       });
     }
     changeMetadata({ page: next }, tr);
@@ -2373,7 +2374,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                         }}
                       >
                         <div className="document-furniture" dangerouslySetInnerHTML={{ __html: sanitizeImportedHtml(furnitureForPaper(i).footerHtml || `<p>${escapeHtml(furnitureForPaper(i).footer)}</p>`).html }} />
-                        {furnitureForPaper(i).pageNumbers && !/data-page-number/.test((furnitureForPaper(i).headerHtml || '') + (furnitureForPaper(i).footerHtml || '')) && <span>{i + 1}</span>}
+                        {furnitureForPaper(i).pageNumbers && !/data-page-number/.test((furnitureForPaper(i).headerHtml || '') + (furnitureForPaper(i).footerHtml || '')) && <span>{numberForPaper(i)}</span>}
                       </div>
                     </div>
                   ))}

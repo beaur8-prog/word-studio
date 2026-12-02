@@ -1,5 +1,5 @@
 import type { Node as PMNode } from '@tiptap/pm/model';
-import { defaultPage, pageMargins, pageFurniture, paperDimensions, type PageSettings } from './types';
+import { defaultPage, pageMargins, pageFurniture, printedPageNumber, paperDimensions, type PageSettings } from './types';
 import { sanitizeImportedHtml } from './document-html';
 import { layoutFurnitureImages, updateUniformTablePageBody } from './furniture-layout';
 
@@ -41,13 +41,20 @@ export class SectionNodeView {
       this.stack = stack; stack?.addEventListener('pagecount', this.pageCount);
     }
     const sections = [...(stack?.querySelectorAll<HTMLElement>('.document-section-content') ?? [])];
-    const before = sections.slice(0, sections.indexOf(this.dom)).reduce((sum, section) => sum + (Number(section.dataset.pages) || 1), 0);
+    let before = 0;
+    const starts = sections.slice(0, sections.indexOf(this.dom)).map(section => {
+      const index = before;
+      before += Number(section.dataset.pages) || 1;
+      return { index, settings: sectionSettings(section.dataset.sectionContent) };
+    });
+    starts.push({ index: before, settings: page });
+    const firstNumber = printedPageNumber(before, undefined, starts);
     const total = Number(stack?.dataset.pages) || count;
     this.dom.style.width = `${width}px`; this.dom.dataset.sectionContent = this.node.attrs.page;
     this.dom.dataset.pageHeight = String(height);
     this.dom.dataset.hideEmptyLines = String(page.hideEmptyLines === true);
     this.dom.dataset.suppressBottomSpacing = String(page.suppressBottomSpacing !== false);
-    const signature = `${this.node.attrs.page}:${count}:${before}:${total}`;
+    const signature = `${this.node.attrs.page}:${count}:${before}:${firstNumber}:${total}`;
     if (signature !== this.signature) {
       this.signature = signature;
       for (const old of this.backgrounds.querySelectorAll('.section-header,.section-footer')) this.observer.unobserve(old);
@@ -55,7 +62,7 @@ export class SectionNodeView {
       for (let i = 0; i < count; i++) {
         const paper = document.createElement('div'); paper.className = 'section-paper';
         Object.assign(paper.style, { top: `${i * (height + 24)}px`, width: `${width}px`, height: `${height}px` });
-        const number = before + i + 1;
+        const number = firstNumber + i;
         const furniture = pageFurniture(page, number, i === 0), header = document.createElement('div'), footer = document.createElement('div');
         header.className = 'section-header document-furniture'; footer.className = 'section-footer document-furniture';
         if (furniture.headerHtml) header.innerHTML = sanitizeImportedHtml(furniture.headerHtml).html; else header.textContent = furniture.header;

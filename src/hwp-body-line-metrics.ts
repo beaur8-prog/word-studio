@@ -1,3 +1,4 @@
+import { dispatchLayoutDecorations } from './editor-layout-decorations';
 import { editorLayoutResume, editorLayoutSuspended } from './editor-layout-task';
 import { Extension } from '@tiptap/core';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
@@ -196,7 +197,7 @@ export function layoutHwpBodyLines(root: HTMLElement, paintSourcePairs = false) 
     p.toggleAttribute('data-hwp-inline-table-spaces-layout', /^ +$/.test(p.textContent ?? ''));
   }
   for (const p of root.matches('[data-hwp-body-line]') ? [root] : root.querySelectorAll<HTMLElement>('[data-hwp-body-line]')) {
-    const line = parseHwpBodyLine(p.dataset.hwpBodyLine); if (!line || line.empty) continue;
+    const line = parseHwpBodyLine(p.dataset.hwpBodyLine); if (!line || line.empty || line.terminalPage || line.terminalColumn) continue;
     const earlier = mixedLineSnapshots.get(p);
     if (earlier) { p.replaceChildren(...earlier); mixedLineSnapshots.delete(p); }
     if (p.dataset.hwpStoredMixedPitch === 'true') {
@@ -254,7 +255,7 @@ export function layoutHwpBodyLines(root: HTMLElement, paintSourcePairs = false) 
 
 /** Recover an original body line only while its text, hanging indent and
  * available paper area still agree. The line breaks exist only in the copy. */
-export function restoreHwpAuthoredBodyLines(paragraph: HTMLParagraphElement) {
+export function restoreHwpAuthoredBodyLines(paragraph: HTMLParagraphElement, placement: 'originalTop' | 'sameSheet' | 'printedTail' = 'originalTop') {
   const proof = parseHwpSourceWrap(paragraph.dataset.hwpSourceWrap), authored = proof?.authoredBodyLines;
   const text = paragraph.textContent || '';
   if (!proof || !authored || hwpWrapFingerprint(text) !== proof.fingerprint ||
@@ -272,25 +273,38 @@ export function restoreHwpAuthoredBodyLines(paragraph: HTMLParagraphElement) {
   // policy and the current measured lines must agree before using it.
   if (!pitch || Math.abs(box.height - lineCount * pitch) > .25) return;
   const relativeTop = box.top - paper.top - origin.y;
+  const terminal = placement === 'printedTail' ? authored.terminalInk : undefined;
+  if (placement === 'printedTail' && (!terminal || body.lastElementChild !== paragraph || !paragraph.previousElementSibling ||
+      [paragraph, ...paragraph.querySelectorAll<HTMLElement>('span')].some(el =>
+        getComputedStyle(el).fontFamily.split(',')[0].trim().replace(/^['"]|['"]$/g, '') !== hwpSingleBodyFace) ||
+      Math.abs(terminal.bodyBottom - (bounds.bottom - paper.top)) > .2 ||
+      Math.abs(relativeTop) >= pitch - authored.size || box.bottom + pitch <= bounds.bottom ||
+      box.bottom + pitch - bounds.bottom > pitch - authored.size + .2)) return;
   // An early paragraph can be missing native vertical advance. Adding an
   // advance to a paragraph already below its source start compounds drift.
   // Account for source tenths, a DOCX twip and both CSS layout edges.
-  if (relativeTop > .05 + 1 / 15 + 2 / 64 || relativeTop <= -authored.pitch) return;
+  if (placement === 'originalTop' && (relativeTop > .05 + 1 / 15 + 2 / 64 || relativeTop <= -authored.pitch)) return;
   if (style.textAlign !== 'justify' || Math.abs(hanging - authored.hanging) > .1 ||
       Math.abs(parseFloat(style.marginLeft) - hanging) > .1 || parseFloat(style.marginRight) ||
       Math.abs(parseFloat(style.fontSize) - authored.size) > .07 || Math.abs(pitch - authored.pitch) > .2 ||
       Math.abs(bounds.width - authored.width) > .6 || Math.abs(box.left - hanging - paper.left - origin.x) > .6 ||
-      box.bottom + pitch > bounds.bottom + .5 ||
+      !terminal && box.bottom + pitch > bounds.bottom + .5 ||
       lineCount + 1 !== proof.ends.length) return;
   const mayRestoreStrut = paragraph.dataset.hwpBodyLayout === 'true' && policy && !policy.align &&
     !policy.storedSingleLine && !policy.mixedLinePair && policy.base > policy.font;
   const ends = proof.ends.slice(0, -1), boundaries = sourceLineBoundaries(paragraph, ends);
   if (!boundaries || normalizeHwpWrapText(text).length !== proof.ends.at(-1)) return;
   const before = paragraph.innerHTML, range = document.createRange();
-  for (const boundary of boundaries.slice(1, -1).reverse()) {
-    range.setStart(boundary.node, boundary.at);
-    range.collapse(true);
-    range.insertNode(document.createElement('br'));
+  if (terminal) {
+    const grouped = lineOpportunities(paragraph, boundaries, range);
+    for (const marker of grouped.querySelectorAll('wbr')) marker.replaceWith(document.createElement('br'));
+    paragraph.replaceChildren(grouped);
+  } else {
+    for (const boundary of boundaries.slice(1, -1).reverse()) {
+      range.setStart(boundary.node, boundary.at);
+      range.collapse(true);
+      range.insertNode(document.createElement('br'));
+    }
   }
   const restore = () => {
     paragraph.innerHTML = before;
@@ -318,11 +332,61 @@ export function restoreHwpAuthoredBodyLines(paragraph: HTMLParagraphElement) {
     restore();
     return;
   }
+  if (terminal) {
+    // The source paints the last em inside the body but leaves the rest of
+    // its pitch outside. Align each ink baseline on the completed print copy.
+    const lines = [...paragraph.querySelectorAll<HTMLElement>(':scope > span')];
+    let previousBottom = paragraph.previousElementSibling!.getBoundingClientRect().bottom;
+    if (lines.length !== proof.ends.length || !lines.every((line, index) => {
+      const ink = measuredHwpLineInk(line, 1, authored.size, true);
+      if (!ink) return false;
+      const baseline = paper.top + origin.y + index * authored.pitch + terminal.baseline;
+      const shift = baseline - ink.baseline;
+      if (Math.abs(shift) > pitch - authored.size) return false;
+      line.style.position = 'relative';
+      line.style.top = `${shift}px`;
+      const moved = measuredHwpLineInk(line, 1, authored.size, true);
+      if (!moved || Math.abs(moved.baseline - baseline) > .05 ||
+          moved.top < Math.max(bounds.top, previousBottom) || moved.bottom > bounds.bottom) return false;
+      previousBottom = moved.bottom;
+      return true;
+    })) { restore(); return; }
+  }
   return restore;
 }
 
-const unsafeAuthoredBodyFlow = 'img[data-image-floating],.table-wrap-frame,[data-column-count],[data-document-textbox],' +
-  '[data-note-reference],[data-print-soft-end],[data-hwp-projected-body-end]';
+const bodyFlowObjects = 'img[data-image-floating],.table-wrap-frame,[data-column-count],[data-document-textbox],' +
+  '[data-note-reference],[data-hwp-projected-body-end]';
+const unsafeAuthoredBodyFlow = bodyFlowObjects + ',[data-print-soft-end]';
+
+// A footnote on an earlier paragraph has already reserved its space when
+// fits() sets the body height. The subsequent paragraph can use that body
+// only if the referenced note is present below it on the same sheet.
+function priorFootnoteHasReservedSpace(mark: HTMLElement, paragraph: HTMLElement, body: HTMLElement) {
+  const owner = mark.closest('p');
+  if (!mark.matches('[data-hwp-footnote-mark][data-note-kind="footnote"][data-note-reference]') ||
+      !owner || owner.parentElement !== body || !(owner.compareDocumentPosition(paragraph) & Node.DOCUMENT_POSITION_FOLLOWING) ||
+      mark.getBoundingClientRect().bottom > paragraph.getBoundingClientRect().top) return false;
+  const notes = body.closest('.print-page')?.querySelector(':scope > .print-footnotes');
+  if (!notes || notes.getBoundingClientRect().top < body.getBoundingClientRect().bottom) return false;
+  return [...notes.querySelectorAll<HTMLElement>(':scope > [data-document-note][data-note-kind="footnote"]')]
+    .some(note => note.dataset.documentNote === mark.dataset.noteReference && note.getBoundingClientRect().height > 0);
+}
+
+/** Measure the wrapping of an intact hanging paragraph before placing its
+ * siblings. Its width and type still determine its original line ends if
+ * an earlier paragraph has changed the vertical position on this sheet. */
+export function restoreHwpHangingBodyFlow(paragraph: HTMLParagraphElement) {
+  const body = paragraph.parentElement;
+  if (!paragraph.dataset.hwpSourceWrap?.includes('"authoredBodyLines"') ||
+      paragraph.hasAttribute('data-print-paragraph-fragment') ||
+      !body?.matches('.print-content')) return;
+  for (const mark of body.querySelectorAll<HTMLElement>(unsafeAuthoredBodyFlow))
+    if (!priorFootnoteHasReservedSpace(mark, paragraph, body)) return;
+  const primary = (element: HTMLElement) => getComputedStyle(element).fontFamily.split(',')[0].trim().replace(/^['"]|['"]$/g, '');
+  if (primary(paragraph) !== hwpSingleBodyFace) return;
+  return restoreHwpAuthoredBodyLines(paragraph, 'sameSheet');
+}
 
 /** Keep an intact source paragraph on its original sheet before a forced
  * break. The preceding paragraph can give back a line only if the missing
@@ -485,20 +549,37 @@ export function layoutHwpAuthoredBodyLines(root: HTMLElement) {
     '.print-content > p[data-hwp-source-wrap*="authoredBodyLines"]',
   );
   if (!candidates.length) return;
-  const simple = new WeakMap<HTMLElement, boolean>();
+  const flow = new WeakMap<HTMLElement, boolean | HTMLParagraphElement>();
   const range = document.createRange();
   for (const paragraph of candidates) {
     const body = paragraph.parentElement!;
-    let eligible = simple.get(body);
+    if (paragraph.hasAttribute('data-print-paragraph-fragment')) continue;
+    let eligible = flow.get(body);
     if (eligible === undefined) {
-      eligible = !body.querySelector(unsafeAuthoredBodyFlow);
-      simple.set(body, eligible);
+      const markers = body.querySelectorAll(unsafeAuthoredBodyFlow);
+      const tail = body.lastElementChild;
+      eligible = markers.length === 0;
+      if (markers.length === 1 && markers[0] === tail && tail instanceof HTMLParagraphElement &&
+          tail.matches('[data-print-soft-end="true"][data-print-paragraph-fragment="true"]') &&
+          !tail.matches(bodyFlowObjects)) eligible = tail;
+      flow.set(body, eligible);
     }
-    if (!eligible || paragraph.hasAttribute('data-print-paragraph-fragment')) continue;
+    if (!eligible) continue;
+    if (eligible instanceof HTMLParagraphElement) {
+      // A later split forbids growing this sheet. Earlier intact paragraphs
+      // can retain their original line ends when all line boxes stay in place.
+      if (paragraph.getBoundingClientRect().bottom <= eligible.getBoundingClientRect().top)
+        restoreHwpBodyLineEnds(paragraph, range);
+      continue;
+    }
     restoreHwpBodyLineEnds(paragraph, range);
     const limit = body.getBoundingClientRect();
     const restore = restoreHwpAuthoredBodyLines(paragraph);
-    if (!restore) continue;
+    if (!restore) {
+      if (paragraph === body.lastElementChild && paragraph.dataset.hwpSourceWrap?.includes('"terminalInk"'))
+        restoreHwpAuthoredBodyLines(paragraph, 'printedTail');
+      continue;
+    }
     const previous = paragraph.previousElementSibling?.getBoundingClientRect();
     const siblings = [...body.children];
     const moving = siblings.slice(siblings.indexOf(paragraph));
@@ -637,7 +718,7 @@ function sameColumnBounds(a: ColumnBounds, b: ColumnBounds, tolerance: number) {
     Math.abs(a.room - b.room) <= tolerance && Math.abs(a.width - b.width) <= tolerance &&
     Math.abs(a.height - b.height) <= tolerance;
 }
-const key = new PluginKey('hwpBodyLineMetrics');
+export const hwpBodyLineMetricsKey = new PluginKey('hwpBodyLineMetrics');
 export const HwpBodyLineMetrics = Extension.create({
   name: 'hwpBodyLineMetrics',
   addGlobalAttributes: () => [{ types: ['paragraph', 'heading'], attributes: {
@@ -652,9 +733,9 @@ export const HwpBodyLineMetrics = Extension.create({
     },
   } }],
   addProseMirrorPlugins: () => [new Plugin({
-    key,
+    key: hwpBodyLineMetricsKey,
     state: { init: () => DecorationSet.empty, apply: (tr, old) => {
-      const explicit = tr.getMeta(key); if (explicit) return explicit;
+      const explicit = tr.getMeta(hwpBodyLineMetricsKey); if (explicit) return explicit;
       const mapped = old.map(tr.mapping, tr.doc);
       if (!tr.docChanged) return mapped;
       // Restore natural room as soon as this paragraph's content or formatting
@@ -662,7 +743,7 @@ export const HwpBodyLineMetrics = Extension.create({
       return mapped.remove(mapped.find().filter(decoration => decoration.spec.mixedPitchNode &&
         tr.doc.nodeAt(decoration.from) !== decoration.spec.mixedPitchNode));
     } },
-    props: { decorations: state => key.getState(state) },
+    props: { decorations: state => hwpBodyLineMetricsKey.getState(state) },
     view(view) {
       let frame = 0, signature = '', lastDocument = view.state.doc;
       let sourceColumns = new WeakMap<ModelNode, CachedColumn>();
@@ -683,7 +764,7 @@ export const HwpBodyLineMetrics = Extension.create({
             // Nodes without a body policy can include an entire table or
             // section. Avoid serializing those descendants just to reject it.
             if (!node.attrs.hwpBodyLine) return;
-            const line = hwpBodyTextLine(node.toJSON()); if (!line) return;
+            const line = hwpBodyTextLine(node.toJSON()); if (!line || line.terminalPage || line.terminalColumn) return;
             const dom = view.nodeDOM(pos);
             if (!(dom instanceof HTMLElement)) return;
             if (line.align === 'column-end') {
@@ -761,7 +842,7 @@ export const HwpBodyLineMetrics = Extension.create({
           const next = values.join(',');
           if (signature !== next || lastDocument !== view.state.doc) {
             signature = next; lastDocument = view.state.doc;
-            view.dispatch(view.state.tr.setMeta(key, DecorationSet.create(view.state.doc, decorations)).setMeta('addToHistory', false));
+            dispatchLayoutDecorations(view, hwpBodyLineMetricsKey, DecorationSet.create(view.state.doc, decorations));
           }
         });
       };

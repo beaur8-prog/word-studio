@@ -98,6 +98,7 @@ export function sourceNestedTableLayout(doc: HwpDocument, section: number, parag
       }
     }
     const blocks: SourceBlock[] = [], faces: HwpNestedCellFace[] = [];
+    let intactTables = 0, splitTables = 0;
     for (let i = 0; i < count; i++) {
       const owner = { controlIndex: control, cellIndex: 0, cellParaIndex: i }, path = JSON.stringify([owner]);
       const literal = doc.getTextInCellByPath(section, paragraph, path, 0, 0xffffffff);
@@ -130,6 +131,8 @@ export function sourceNestedTableLayout(doc: HwpDocument, section: number, parag
       }
       const sheets = [...byPage].sort((a, b) => a[0] - b[0]);
       if (!sheets.length) return;
+      if (sheets.length === 1) intactTables++;
+      else splitTables++;
       const [firstPage, first] = sheets[0], [lastPage, last] = sheets.at(-1)!;
       if (sheets.length === 1 && table.inline && dims.rowCount > 2 && dims.cellCount <= 400)
         faces.push(...sourceNestedCellFaces(doc, section, paragraph, i, address, first, runs.get(firstPage) ?? []));
@@ -148,7 +151,25 @@ export function sourceNestedTableLayout(doc: HwpDocument, section: number, parag
         gaps.push([i, after, before, left.trailing === null ? null : Math.round(left.trailing * 10000) / 10000]);
     }
     const cuts = blocks.flatMap(block => block.cut ? [block.cut] : []);
+    // Native paragraphs also retain their gaps when the outer cell flows over
+    // several sheets and every nested grid remains wholly on one sheet.
+    if (!cuts.length && (!intactTables || splitTables)) return;
     const layout = JSON.stringify({ blocks: count, fingerprint: hwpNestedLayoutFingerprint(blocks.map(block => block.token)), gaps, cuts, ...(faces.length ? { faces } : {}) });
     if (parseHwpNestedTableLayout(layout)) return layout;
   } catch { /* Optional source geometry leaves the editable table unchanged. */ }
+}
+
+
+/** Keep verified paragraph formatting in the editable model and standard
+ * DOCX spacing. A gap carried by a nested table has a separate owner. */
+export function sourceNestedParagraphMargins(encoded: string) {
+  const layout = parseHwpNestedTableLayout(encoded);
+  if (!layout || layout.cuts.length) return;
+  const margins = new Map<number, { before?: number; after?: number }>();
+  for (const [block, after, before, tableTrailing] of layout.gaps) {
+    if (tableTrailing !== null) continue;
+    if (after) margins.set(block, { ...margins.get(block), after });
+    if (before) margins.set(block + 1, { ...margins.get(block + 1), before });
+  }
+  return margins;
 }

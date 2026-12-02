@@ -515,6 +515,29 @@ export function sourceTerminalTextAtLineTop(doc: HwpDocument, section: number, p
   } catch { return false; }
 }
 
+/** The last line before a hard page break may fit by its glyph height while
+ * its full interline advance would run past the source body's bottom. */
+export function sourceCenteredTerminalLine(doc: HwpDocument, section: number, paragraph: number,
+  pageIndex: number, paintedTop: number, font: number, pitch: number) {
+  try {
+    const page = JSON.parse(doc.getPageInfo(pageIndex));
+    if (page.columns?.length !== 1) return;
+    const remaining = Number(page.footerArea?.y) - paintedTop;
+    if (!(remaining >= font - .1 && remaining < pitch - .1)) return;
+    const metric = JSON.parse(doc.getParagraphLineMetrics(section, paragraph, '[]'));
+    const line = metric.lines?.[0];
+    if (!metric.stored || metric.controlCount !== 0 || metric.lines?.length !== 1 || line?.textStart !== 0 ||
+        !(line.baseline > 0 && line.baseline <= font) || !(Math.abs(line.height - font) <= .1) ||
+        !(Math.abs(line.textHeight - font) <= .1) || !(Math.abs(line.height + line.spacing - pitch) <= .1) ||
+        !(Math.abs(page.marginTop + page.marginHeader + line.verticalPosition - paintedTop) <= .15) ||
+        !(Math.abs(line.width - page.columns[0].width) <= .15)) return;
+    const next = JSON.parse(doc.getCursorRect(section, paragraph + 1, 0));
+    const text = doc.getTextRange(section, paragraph, 0, 0xffffffff);
+    if (next.pageIndex === pageIndex + 1 && text.trim())
+      return { width: line.width, fingerprint: hwpWrapFingerprint(text) };
+  } catch { return; }
+}
+
 /** A text line follows the authored trailing leading of an intact inline
  * table. Keep its text at the measured line origin when only its unused
  * leading would fall outside the source body. */
@@ -1045,6 +1068,7 @@ export function sourcePaintedCellBefore(doc: HwpDocument, address: [number, numb
   let previous: { page: number; y: number; height: number; pitch: number; remaining: number } | undefined;
   const cuts: { paragraph: number; continuedLine: boolean }[] = [];
   let terminalBlank = false;
+  let fillsFirstLineAdvance = false;
   for (let index = 0, count = doc.getCellParagraphCount(...address); index < count; index++) {
     const properties = JSON.parse(doc.getCellParaPropertiesAt(...address, index));
     const gap = Number(properties.spacingBefore) / 2;
@@ -1079,7 +1103,7 @@ export function sourcePaintedCellBefore(doc: HwpDocument, address: [number, numb
           Math.abs(h - line.height) > tolerance || Math.abs(line.textHeight - line.height) > tolerance ||
           (i ? !(line.textStart > lines[i - 1].textStart) : line.textStart !== 0) ||
           (literal.length ? charStart === undefined || charStart < line.textStart || charStart >= next ||
-            !literal.slice(line.textStart, charStart).every(ch => ch === ' ' || ch === '\u00a0') : charStart !== 0)) return;
+            !literal.slice(line.textStart, charStart).every(ch => ch === ' ' || ch === '\u00a0' || ch === '\u2007') : charStart !== 0)) return;
       const continuation = !previous || previous.page !== page;
       if (previous && continuation) {
         // A second cell can have used the first fragment's remaining
@@ -1087,6 +1111,8 @@ export function sourcePaintedCellBefore(doc: HwpDocument, address: [number, numb
         const sharedBoundary = peerFillsFirst && !cuts.length && i === 0;
         if (page !== previous.page + 1 || !sharedBoundary &&
             previous.remaining >= previous.pitch - previous.height + (i ? 0 : gap) + h + tolerance) return;
+        if (!cuts.length)
+          fillsFirstLineAdvance = Math.abs(previous.remaining - (previous.pitch - previous.height)) <= tolerance;
         cuts.push({ paragraph: index, continuedLine: i > 0 });
       }
       const origin = continuation ? box.y + paddingTop : previous!.y + previous!.pitch;
@@ -1097,7 +1123,23 @@ export function sourcePaintedCellBefore(doc: HwpDocument, address: [number, numb
     before.push(gap);
   }
   if (!before.length || !previous || previous.page - boxes[0].pageIndex !== cuts.length) return;
-  return { before, cuts, terminalBlank, fillsRow: cuts.length === boxes.length - 1 && Math.abs(previous.remaining) <= tolerance };
+  return { before, cuts, terminalBlank, ...(fillsFirstLineAdvance ? { fillsFirstLineAdvance: true } : {}), fillsRow: cuts.length === boxes.length - 1 && Math.abs(previous.remaining) <= tolerance };
+}
+
+/** The first whole paragraph following a continued paragraph can carry a
+ * smaller authored gap. Both source stories independently confirm the
+ * surrounding spacing and the continuing story fills the final fragment. */
+export function sourceReducedContinuationGap(profiles: readonly ReturnType<typeof sourcePaintedCellBefore>[]) {
+  if (profiles.length !== 2) return false;
+  return profiles.some((main, index) => {
+    const peer = profiles[1 - index], cut = main?.cuts[0];
+    if (!main?.fillsRow || main.terminalBlank || main.cuts.length !== 1 || !cut?.continuedLine ||
+        cut.paragraph < 1 || cut.paragraph + 2 >= main.before.length ||
+        !peer || peer.fillsRow || peer.terminalBlank || peer.cuts.length || peer.before.length < 2) return false;
+    const gap = main.before[0];
+    return peer.before.every(value => value === gap) && main.before.every((value, paragraph) =>
+      paragraph === cut.paragraph + 1 ? value > 0 && value < gap : value === gap);
+  });
 }
 
 /** Whole paragraphs can continue at a boundary filled by both cells or
@@ -1111,6 +1153,13 @@ export function sourceWholeParagraphPeerRow(
       [...left.cuts, ...right.cuts].some(cut => cut.continuedLine)) return false;
   const main = left.fillsRow ? 0 : 1, peer = 1 - main;
   const primary = left.fillsRow ? left : right, shorter = left.fillsRow ? right : left;
+  // A single story can reach both lower cell edges. Its peer stays on the
+  // first sheet while several whole paragraphs move to the continuation.
+  if (filled.length === 2 && !shorter.cuts.length && primary.cuts.length === 1) {
+    const cut = primary.cuts[0].paragraph;
+    return shorter.before.length >= 2 && cut >= 2 && primary.before.length - cut >= 2 &&
+      filled.every(fragment => fragment[main] && !fragment[peer]);
+  }
   if (shorter.cuts.length !== 1 || shorter.cuts[0].paragraph !== 1) return false;
   if (filled.length === 2) {
     return primary.cuts.length === 1 && primary.cuts[0].paragraph === 1 && primary.before.length >= 4 &&

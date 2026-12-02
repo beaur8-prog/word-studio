@@ -1,3 +1,6 @@
+import { parseTabStops } from './document-tabs';
+import { tabStopFingerprint, type HwpTabbedColumnTail } from './hwp-tabbed-column-tail';
+import type { HwpQuestionPair } from './hwp-question-pair';
 import { cssPixels } from './hwp-cell-line';
 import { hwpWrapFingerprint } from './hwp-text-advances';
 import { imageFloating } from './image-floating';
@@ -8,8 +11,8 @@ import { imageFloating } from './image-floating';
 export type HwpTerminalLineFit = { baseline: number; remainder: number; width: number; fingerprint: string; preceding: string };
 export type HwpColumnEndFit = HwpTerminalLineFit & { hang?: true };
 export type HwpStoredMixedLinePair = readonly [first: { pitch: number; baseline: number }, second: { pitch: number; baseline: number }];
-export type HwpPaperHeading = { fingerprint: string; width: number };
-export interface HwpBodyLine { percent: number; font: number; base: number; maxFont?: number; align?: 'top' | 'mixed-top' | 'column-end'; cell?: true; empty?: true; storedSingleLine?: true; storedUniformPair?: true; mixedLinePair?: HwpStoredMixedLinePair; columnSingle?: { fingerprint: string; width: number }; precisePitch?: true; columnFit?: HwpColumnEndFit; bodyEndFit?: HwpTerminalLineFit; paperHeading?: HwpPaperHeading }
+export type HwpMeasuredTextWidth = { fingerprint: string; width: number };
+export interface HwpBodyLine { percent: number; font: number; base: number; maxFont?: number; align?: 'top' | 'mixed-top' | 'column-end'; cell?: true; empty?: true; storedSingleLine?: true; storedUniformPair?: true; mixedLinePair?: HwpStoredMixedLinePair; columnSingle?: HwpMeasuredTextWidth; precisePitch?: true; columnFit?: HwpColumnEndFit; bodyEndFit?: HwpTerminalLineFit; paperHeading?: HwpMeasuredTextWidth; terminalPage?: HwpMeasuredTextWidth; terminalColumn?: HwpTabbedColumnTail; questionPair?: HwpQuestionPair }
 export const hwpBodyLineNamespace = 'urn:wordstudio:hwp-body-line:1';
 const alignments = [undefined, 'top', 'mixed-top', 'column-end'] as const;
 
@@ -20,12 +23,31 @@ function validStoredUniformPair(percent: number, font: number, base: number) {
 export function parseHwpBodyLine(value: unknown): HwpBodyLine | null {
   if (typeof value !== 'string' || value.length > 160) return null;
   const [version, ...parts] = value.trim().split(/\s+/);
-  if (version === '13' || version === '14') {
+  if (version === '17') {
+    const [percent, font, base, width, hanging, endFont, endPitch, afterTwips] = parts.slice(0,8).map(Number);
+    const [fingerprint, typography] = parts.slice(8);
+    if ((parts.length !== 9 && parts.length !== 10) || ![percent,font,base,width,hanging,endFont,endPitch,afterTwips].every(Number.isFinite) ||
+        !(percent > 100 && percent <= 200 && base <= 240 && width > base && width <= 10000 && hanging > 0 && hanging < width &&
+        endFont > 0 && endFont < font && font < endPitch && endPitch < base && afterTwips > 0 && afterTwips <= 30000) ||
+        Math.abs(font * percent / 100 - base) > .21 || Math.abs(endFont * percent / 100 - endPitch) > .16 ||
+        !Number.isInteger(afterTwips) || !/^[0-9a-f]{16}$/.test(fingerprint) || typography !== undefined && !/^[0-9a-f]{16}$/.test(typography)) return null;
+    return { percent, font, base, questionPair: { width, hanging, endFont, endPitch, afterTwips, fingerprint, typography } };
+  }
+  if (version === '16') {
+    const [percent, font, base, maxFont, width, left, hanging] = parts.slice(0, 7).map(Number);
+    const [fingerprint, stops] = parts.slice(7);
+    if (parts.length !== 9 || !validStoredUniformPair(percent, font, base) ||
+        !(maxFont >= font - .06 && maxFont < base && width > font && width <= 10000 &&
+        left >= 0 && hanging >= 0 && left + hanging < width) ||
+        ![fingerprint, stops].every(hash => /^[0-9a-f]{16}$/.test(hash))) return null;
+    return { percent, font, base, maxFont, terminalColumn: { width, left, hanging, fingerprint, stops } };
+  }
+  if (version === '13' || version === '14' || version === '15') {
     const [percent, font, base, width] = parts.slice(0, 4).map(Number);
     const fingerprint = parts[4];
     return parts.length === 5 && validStoredUniformPair(percent, font, base) && Number.isFinite(width) &&
       width > font && width <= 10000 && /^[0-9a-f]{16}$/.test(fingerprint)
-      ? { percent, font, base, ...(version === '13' ? { paperHeading: { width, fingerprint } } :
+      ? { percent, font, base, ...(version === '15' ? { terminalPage: { width, fingerprint } } : version === '13' ? { paperHeading: { width, fingerprint } } :
         { columnSingle: { width, fingerprint } }) } : null;
   }
   if (version === '12') {
@@ -75,6 +97,17 @@ export function parseHwpBodyLine(value: unknown): HwpBodyLine | null {
 }
 const rounding = (n: number) => Math.round(n * 10000) / 10000;
 export function encodeHwpBodyLine(line: HwpBodyLine) {
+  if (line.questionPair) {
+    const { width, hanging, endFont, endPitch, afterTwips, fingerprint, typography } = line.questionPair;
+    return [17, ...[line.percent, line.font, line.base, width, hanging, endFont, endPitch, afterTwips].map(n => Math.round(n * 10000) / 10000),
+      fingerprint, ...(typography ? [typography] : [])].join(' ');
+  }
+  if (line.terminalColumn && line.maxFont !== undefined) {
+    const { width, left, hanging, fingerprint, stops } = line.terminalColumn;
+    return [16, ...[line.percent, line.font, line.base, line.maxFont, width, left, hanging].map(rounding), fingerprint, stops].join(' ');
+  }
+  if (line.terminalPage) return [15, ...[line.percent, line.font, line.base, line.terminalPage.width].map(rounding),
+    line.terminalPage.fingerprint].join(' ');
   if (line.columnSingle) return [14, ...[line.percent, line.font, line.base, line.columnSingle.width].map(rounding),
     line.columnSingle.fingerprint].join(' ');
   if (line.paperHeading) return [13, ...[line.percent, line.font, line.base, line.paperHeading.width].map(rounding),
@@ -108,12 +141,20 @@ export function hwpBodyTextLine(node: { attrs?: Record<string, any>; content?: r
   const inherited = cssPixels(node.attrs?.paragraphSize) ?? line.font;
   const valid = node.content.every(n => {
     if (n.type === 'inlineImage' && line.paperHeading) return Boolean(imageFloating(n.attrs?.floating)?.hwpPaperDrawing);
-    if (n.type !== 'text') return false;
+    if (n.type !== 'text' && !(line.terminalColumn && n.type === 'documentTab')) return false;
     const style = n.marks?.find((mark: any) => mark.type === 'textStyle')?.attrs;
     const size = cssPixels(style?.fontSize) ?? inherited;
-    return !style?.lineHeight && (line.align !== 'top' || Math.abs(size - line.font) < .06);
+    if (line.terminalColumn && !(size <= line.maxFont! + .06 && size >= line.font - .06)) return false;
+    if ((line.terminalPage || line.terminalColumn) && n.marks?.some((mark: { type: string }) => mark.type !== 'textStyle')) return false;
+    return !style?.lineHeight && (!(line.align === 'top' || line.terminalPage) || Math.abs(size - line.font) < .06);
   });
   if (!valid) return null;
+  if (line.terminalPage && hwpWrapFingerprint(node.content.map(n => n.text).join('')) !== line.terminalPage.fingerprint) return null;
+  if (line.terminalColumn) {
+    const literal = node.content.map(n => n.type === 'documentTab' ? '\t' : n.text).join('');
+    if (hwpWrapFingerprint(literal) !== line.terminalColumn.fingerprint ||
+        tabStopFingerprint(parseTabStops(node.attrs?.tabStops)) !== line.terminalColumn.stops) return null;
+  }
   if (line.paperHeading && (!node.content.some(n => n.type === 'inlineImage') ||
       hwpWrapFingerprint(node.content.map(n => n.text ?? '').join('')) !== line.paperHeading.fingerprint)) return null;
   const fit = line.columnFit ?? line.bodyEndFit;

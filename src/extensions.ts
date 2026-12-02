@@ -6,7 +6,8 @@ import Underline from '@tiptap/extension-underline';
 import Strike from '@tiptap/extension-strike';
 import { TextStyleKit } from "@tiptap/extension-text-style";
 import TextAlign from "@tiptap/extension-text-align";
-import { TableKit } from "@tiptap/extension-table";
+import { measuredCellAttributes } from './hwp-measured-grid';
+import { TableKit, TableCell, TableHeader } from "@tiptap/extension-table";
 import { BlockImage, InlineImage } from './document-image';
 import Highlight from "@tiptap/extension-highlight";
 import Subscript from "@tiptap/extension-subscript";
@@ -159,7 +160,9 @@ export const editorExtensions = [
   Strike.extend({ parseHTML() { return [...(this.parent?.() || []), { style: 'text-decoration-line', consuming: false, getAttrs: value => String(value).includes('line-through') ? {} : false }]; } }),
   TextStyleKit,
   TextAlign.configure({ types: ["heading", "paragraph"] }),
-  TableKit.configure({
+  TableCell.extend({ addAttributes() { return measuredCellAttributes(this.parent?.() ?? {}); } }),
+  TableHeader.extend({ addAttributes() { return measuredCellAttributes(this.parent?.() ?? {}); } }),
+  TableKit.configure({ tableCell: false, tableHeader: false,
     // Imported merged tables can contain 1–2 px grid subdivisions. Clamping
     // those invisible grid columns to 25 px expands the whole table.
     table: { resizable: true, cellMinWidth: 1, allowTableNodeSelection: true, View: StudioTableView },

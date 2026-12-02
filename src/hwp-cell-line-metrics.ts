@@ -1,3 +1,4 @@
+import { dispatchLayoutDecorations } from './editor-layout-decorations';
 import { editorLayoutResume, editorLayoutSuspended } from './editor-layout-task';
 import { Extension } from '@tiptap/core';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
@@ -5,7 +6,7 @@ import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { activeHwpCellLine, encodeHwpCellLine, hwpCellAdvance, hwpCellFontProfile, parseHwpCellLine, type HwpCellLine } from './hwp-cell-line';
 import { applyHwpCellTerminal, hwpCellPrefixStyle, hwpCellTerminalLayout, unwrapHwpCellPrefixes } from './hwp-cell-terminal';
 
-function multipleLines(p: HTMLElement): boolean {
+export function hwpCellHasMultipleLines(p: HTMLElement): boolean {
   if (p.querySelector('br:not(.ProseMirror-trailingBreak)')) return true;
   const seen = new Map<string, number>();
   let top: number | undefined, bottom = 0;
@@ -33,7 +34,7 @@ function viewHeight(p: HTMLElement, line: HwpCellLine, font: number, mixedGrowth
   // Inline objects must be allowed their full line budget. Mixed-size text
   // runs may still share a single baseline and retain its terminal height.
   const simple = !p.querySelector('img:not(.ProseMirror-separator),sub,sup,[data-note-reference],[data-word-overlap],[data-page-number]');
-  return simple && !mixedGrowth && !multipleLines(p) ? Math.min(advance, line.end * font / line.font)
+  return simple && !mixedGrowth && !hwpCellHasMultipleLines(p) ? Math.min(advance, line.end * font / line.font)
     : line.rule === 'Fixed' ? advance : Math.max(advance, font);
 }
 export function layoutHwpCellLines(root: HTMLElement) {
@@ -111,7 +112,7 @@ export const HwpCellLineMetrics = Extension.create({
         const next = values.join(',');
         if (next !== signature || lastDocument !== view.state.doc) {
           signature = next; lastDocument = view.state.doc;
-          view.dispatch(view.state.tr.setMeta(key, DecorationSet.create(view.state.doc, decorations)).setMeta('addToHistory', false));
+          dispatchLayoutDecorations(view, key, DecorationSet.create(view.state.doc, decorations));
         }
       }); };
       const resize = new ResizeObserver(schedule); resize.observe(view.dom);

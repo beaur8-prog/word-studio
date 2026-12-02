@@ -120,3 +120,42 @@ test('unknown images, incomplete crops, page backgrounds and unsupported leaders
   for (const result of results) { expect(result.html).toContain('KEEP ORIGINAL OBJECT DESCRIPTION'); expect(result.html).not.toContain('<img'); expect(result.warnings).toHaveLength(1); }
   expect(requests).toEqual([]);
 });
+
+test('offset shadow uses the same glyph advances as foreground text', async ({ page }) => {
+  await page.goto('/');
+  const observed = await page.evaluate(async () => {
+    const { rasterizeHwpObject } = await import('/src/hwp/object-preview.ts');
+    const bounds = { x: 0, y: 0, width: 120, height: 50 };
+    const style = { color: '#0000ff', fontFamily: 'Arial', fontSize: 18 };
+    const run = { type: 'textRun', bbox: { x: 14, y: 8, width: 45, height: 18 },
+      text: 'AB', baseline: 15, positions: [0, 8, 45] };
+    async function render(extra: Record<string, unknown>) {
+      const node = { kind: 'leaf', bounds, ops: [{ ...run, paintStyle: { ...style, ...extra } }] };
+      return rasterizeHwpObject(JSON.stringify(node), 124, 54);
+    }
+    async function pixels(src: string) {
+      const img = new Image(); img.src = src; await img.decode();
+      const canvas = document.createElement('canvas'); canvas.width = img.width; canvas.height = img.height;
+      const ctx = canvas.getContext('2d')!; ctx.drawImage(img, 0, 0);
+      return ctx.getImageData(0, 0, canvas.width, canvas.height);
+    }
+    const shadow = { shadowType: 2, shadowColor: '#ff0000', shadowOffsetX: 4, shadowOffsetY: 19 };
+    const plain = await pixels(await render({})), layered = await pixels(await render(shadow));
+    let foreground = 0, translated = 0;
+    for (let i = 0; i < plain.data.length; i += 4) {
+      if (plain.data[i + 3] < 220) continue;
+      foreground++;
+      const dest = i + (8 + plain.width * 38) * 4;
+      if (layered.data[i + 2] === 255 && layered.data[i + 3] >= 220 &&
+          layered.data[dest] === 255 && layered.data[dest + 3] >= 220) translated++;
+    }
+    const rejected = [];
+    for (const bad of [{ shadowType: 1 }, { shadowOffsetY: null }, { shadowColor: 'invalid' }]) {
+      try { await render({ ...shadow, ...bad }); rejected.push(false); } catch { rejected.push(true); }
+    }
+    return { foreground, translated, rejected };
+  });
+  expect(observed.foreground).toBeGreaterThan(30);
+  expect(observed.translated).toBe(observed.foreground);
+  expect(observed.rejected).toEqual([true, true, true]);
+});

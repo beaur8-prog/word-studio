@@ -4,7 +4,7 @@ import { Inflate } from 'fflate';
 import documentLimits from '../../electron/document-limits.json';
 import { hwpCellRasterSource, isHwpCellRasterBrightness, type HwpCellRasterPicture } from '../hwp-cell-raster-fill';
 
-export type HwpParagraphLayout = { pageBreak: boolean; columnBreak: boolean; hideFirstPageNumber?: boolean; columns?: { count: number; space: number; balance?: boolean }; lineSpacings?: number[] };
+export type HwpParagraphLayout = { pageBreak: boolean; columnBreak: boolean; pageNumberStart?: number; hideFirstPageNumber?: boolean; columns?: { count: number; space: number; balance?: boolean }; lineSpacings?: number[] };
 export type HwpLayoutMetadata = { paragraphs: Record<string, HwpParagraphLayout>; warnings: string[];
   fontSpace?: boolean[]; latinFaces?: (string | undefined)[];
   hwpxCellFontSpace?: boolean[]; hwpxCellRasterFills?: Record<number, HwpCellRasterPicture>; conversionBlock?: string };
@@ -51,7 +51,7 @@ export function parseHwpxSection(xml: string, section: number): Record<string, H
   const result: Record<string, HwpParagraphLayout> = {};
   let depth = 0, paragraph = -1, current: HwpParagraphLayout | undefined;
   const attr = (tag: string, name: string) => tag.match(new RegExp(`\\b${name}=["']([^"']*)["']`))?.[1];
-  for (const match of xml.matchAll(/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\/?[\w.-]+:(?:p|colPr|lineseg|visibility)\b[^>]*>/g)) {
+  for (const match of xml.matchAll(/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\/?[\w.-]+:(?:p|colPr|lineseg|visibility|newNum)\b[^>]*>/g)) {
     const tag = match[0];
     if (tag.startsWith('<!')) continue;
     if (/^<\/[\w.-]+:p\b/.test(tag)) { depth--; continue; }
@@ -61,6 +61,9 @@ export function parseHwpxSection(xml: string, section: number): Record<string, H
         result[`${section}:${++paragraph}`] = current;
       }
       if (!tag.endsWith('/>')) depth++;
+    } else if (depth === 1 && current && /:newNum\b/.test(tag) && attr(tag, 'numType') === 'PAGE') {
+      const number = attr(tag, 'num');
+      if (number && /^\d+$/.test(number) && Number(number) <= 65535) current.pageNumberStart = Number(number);
     } else if (depth === 1 && current && /:lineseg\b/.test(tag) && !tag.startsWith('</')) {
       const spacing = Number(attr(tag, 'spacing'));
       if (!Number.isFinite(spacing)) throw new Error('Invalid HWPX line spacing');

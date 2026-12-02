@@ -2,6 +2,9 @@ import { hwpWrapFingerprint, normalizeHwpWrapText } from './hwp-text-advances';
 
 export const nativeOverhangOriginAttribute = 'data-print-hwp-overhang-origin';
 
+type MergedCut = { number: number; ownerTop: number; rowTop: number; left: number;
+  widths: number[]; prefixes: string[]; preceding: string[] };
+
 export type HwpTableContinuation = {
   row: number;
   rows: number;
@@ -9,7 +12,7 @@ export type HwpTableContinuation = {
   bodyHeight: number;
   tableTop: number;
   cells: string[];
-  overhang?: { page: number; end: number; heads?: { end: number; fingerprint: string }[]; defaultHostOrigin?: true };
+  overhang?: { page: number; end: number; heads?: { end: number; fingerprint: string }[]; defaultHostOrigin?: true; merged?: MergedCut };
 };
 
 export function parseHwpTableContinuation(value: unknown): HwpTableContinuation | undefined {
@@ -30,9 +33,22 @@ export function parseHwpTableContinuation(value: unknown): HwpTableContinuation 
           overhang.heads.some((head: { end?: number; fingerprint?: string } | null) => !head ||
             !Number.isSafeInteger(head.end) || head.end! < 1 || head.end! > 2000 ||
             typeof head.fingerprint !== 'string' || !/^[a-f0-9]{16}$/.test(head.fingerprint))))) return;
+    const merged = overhang?.merged;
+    if (merged !== undefined) {
+      const hashes = (values: unknown, length: number) => Array.isArray(values) && values.length === length &&
+        values.every(hash => typeof hash === 'string' && /^[a-f0-9]{16}$/.test(hash));
+      if (!merged || overhang.heads || overhang.defaultHostOrigin || !Number.isSafeInteger(merged.number) ||
+          merged.number < 1 || merged.number > 65535 || ![merged.ownerTop, merged.rowTop, merged.left].every(Number.isFinite) ||
+          merged.left < 0 || merged.left >= bodyWidth || merged.ownerTop <= tableTop ||
+          merged.rowTop <= merged.ownerTop || merged.rowTop >= bodyHeight || !hashes(merged.prefixes, cells.length) ||
+          !hashes(merged.preceding, cells.length + 1) || !Array.isArray(merged.widths) || merged.widths.length !== cells.length ||
+          !merged.widths.every((width: number) => Number.isFinite(width) && width > 0 && width < bodyWidth)) return;
+    }
     return { row, rows, bodyWidth, bodyHeight, tableTop, cells,
       ...(overhang ? { overhang: { page: overhang.page, end: overhang.end,
         ...(overhang.heads ? { heads: overhang.heads } : {}),
+        ...(merged ? { merged: { number: merged.number, ownerTop: merged.ownerTop, rowTop: merged.rowTop, left: merged.left,
+          widths: merged.widths, prefixes: merged.prefixes, preceding: merged.preceding } } : {}),
         ...(overhang.defaultHostOrigin ? { defaultHostOrigin: true as const } : {}) } } : {}) };
   } catch { /* The saved table can still use its ordinary layout. */ }
 }
@@ -63,7 +79,7 @@ export function hwpOverhangCellFingerprint(paragraphs: readonly string[]) {
   return hwpWrapFingerprint(JSON.stringify(paragraphs.map(text => text.split('\n').map(normalizeHwpWrapText))));
 }
 
-function printedOverhangFingerprint(cell: HTMLTableCellElement) {
+export function printedOverhangFingerprint(cell: HTMLTableCellElement) {
   const paragraphs: string[] = [];
   for (const p of cell.children) {
     if (p.tagName !== 'P') return;

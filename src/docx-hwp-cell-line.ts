@@ -53,9 +53,9 @@ export class HwpCellParagraph extends Paragraph {
       run.push(new ImportedXmlComponent('w14:reflection', reflection).prepForXml(context));
     }
     const sourceWrap = parseHwpSourceWrap(this.sourceWrap);
-    const wrap = sourceWrap && (this.sourceSpaces || sourceWrap.ends.length === 1 || sourceWrap.nestedHanging ||
+    const wrap = sourceWrap && (this.sourceSpaces || sourceWrap.ends.length === 1 || sourceWrap.nestedHanging || sourceWrap.scaledCellLine ||
       sourceWrap.columnWidth !== undefined || sourceWrap.columnCellHeight !== undefined || sourceWrap.expandedRowHeight !== undefined ||
-      sourceWrap.authoredCellFace || sourceWrap.cellWidthFallback || sourceWrap.inlineTextBox || sourceWrap.noteTerminal || sourceWrap.floatingTextBox)
+      sourceWrap.authoredCellFace || sourceWrap.cellInk || sourceWrap.cellTopLeading || sourceWrap.cellWidthFallback || sourceWrap.inlineTextBox || sourceWrap.noteTerminal || sourceWrap.floatingTextBox)
       ? sourceWrap : sourceWrap?.authoredBodyLines &&
         { fingerprint: sourceWrap.fingerprint, ends: sourceWrap.ends, authoredBodyLines: sourceWrap.authoredBodyLines };
     if ((this.policy || this.bodyPolicy || this.inlineTableSpaces || this.sourceSpaces || wrap) && Array.isArray(children)) {

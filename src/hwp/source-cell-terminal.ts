@@ -24,6 +24,26 @@ export function sourceTableTerminalBoxes(properties: Record<string, unknown>, bo
   return byCell;
 }
 
+/**
+ * Painted bounds are rounded to tenths of a pixel. When the unrounded stored
+ * line and the original cell's available height both equal the character em,
+ * that distance is a stronger measure of the final line, including empty cells.
+ */
+export function sourceIntactCellInkHeight(readLines: () => string, cell: CellPadding & { height: number },
+  fontSize: number, box: CellBox, painted: readonly HwpPaintedLine[]) {
+  if (!Number.isSafeInteger(fontSize) || fontSize <= 0 || cell.height - cell.paddingTop - cell.paddingBottom !== fontSize ||
+      painted.length !== 1) return;
+  const [line] = painted, height = fontSize / 75;
+  if (line.page !== box.pageIndex || Math.abs(box.h - cell.height / 75) > .051 ||
+      Math.abs(line.h - height) > .051 || Math.abs(line.y - box.y - cell.paddingTop / 75) > .12 ||
+      Math.abs(line.y + line.h - box.y - box.h + cell.paddingBottom / 75) > .12) return;
+  try {
+    const metrics = JSON.parse(readLines()), stored = metrics.lines?.[0];
+    if (metrics.stored && metrics.controlCount === 0 && metrics.lines?.length === 1 && stored?.textStart === 0 &&
+        Math.abs(stored.height - height) < .00001 && Math.abs(stored.textHeight - height) < .00001) return height;
+  } catch { /* Unavailable stored metrics leave the existing painted height intact. */ }
+}
+
 export function sourceCellTerminal(doc: HwpDocument, section: number, paragraph: number, control: number, index: number,
   cell: CellPadding, box: CellBox, painted: readonly HwpPaintedLine[], middle: boolean): HwpAuthoredCellTerminal | undefined {
   // Reader boxes are reported to a tenth of a px. Compare the independently

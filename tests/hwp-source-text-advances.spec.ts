@@ -472,7 +472,7 @@ test('a continuing HWP cell can recover a missing line without changing its text
         const box = () => paragraph.getBoundingClientRect();
         const before = { ends: paragraphLineOffsets(paragraph), width: box().width, height: box().height };
         const text = row.textContent;
-        restoreHwpContinuedTableLines(row, false);
+        restoreHwpContinuedTableLines(row, 'reopened-grid');
         return { before, after: { ends: paragraphLineOffsets(paragraph), width: box().width, height: box().height },
           stableText: row.textContent === text, opportunities: paragraph.querySelectorAll('wbr').length, hardBreaks: paragraph.querySelectorAll('br').length };
       });
@@ -503,7 +503,7 @@ test('a continuing HWP cell keeps a measured final line when the earlier breaks 
     const host = document.createElement('div');
     document.body.append(host);
     try {
-      return ['authored', 'unknown row', 'changed line ends', 'wide cell', 'edited text', 'unbounded ink'].map(mode => {
+      return ['authored', 'native row end', 'native unproven', 'moved row end', 'unknown row', 'changed line ends', 'wide cell', 'edited text', 'unbounded ink'].map(mode => {
         const width = mode === 'wide cell' ? 117 : 112;
         const padding = mode === 'unbounded ink' ? 0 : 4;
         host.innerHTML = '<table style="table-layout:fixed;border-collapse:collapse;width:' + (width + 56) +
@@ -512,20 +512,23 @@ test('a continuing HWP cell keeps a measured final line when the earlier breaks 
           'font:700 16px/28px Courier New,monospace">' + (mode === 'edited text' ? text + 'Z' : text) +
           '</p></td><td style="padding:0">Peer</td></tr></table>';
         const paragraph = host.querySelector('p')!, cell = paragraph.closest('td')!, row = cell.closest('tr')!;
+        if (mode === 'moved row end') cell.appendChild(document.createElement('p')).textContent = 'Later paragraph';
         const raw = paragraph.textContent;
         paragraph.dataset.hwpSourceWrap = JSON.stringify({ fingerprint: hwpWrapFingerprint(text),
           ends: mode === 'changed line ends' ? [6, 16, 20, 22] : [8, 16, 20, 22],
-          cellWidth: { outer: 112, text: 112 - padding * 2 }, splitCell: mode !== 'unknown row' || undefined });
+          cellWidth: { outer: 112, text: 112 - padding * 2 }, splitCell: mode !== 'unknown row' || undefined,
+          splitRowEnd: mode === 'native row end' || mode === 'moved row end' || undefined });
         const measure = () => ({ ends: paragraphLineOffsets(paragraph), width: cell.getBoundingClientRect().width,
           height: paragraph.getBoundingClientRect().height });
         const before = measure();
-        restoreHwpContinuedTableLines(row, false);
+        restoreHwpContinuedTableLines(row, mode.startsWith('native') || mode === 'moved row end' ? 'split-row-end' : 'reopened-grid');
         return { before, after: measure(), literal: paragraph.textContent === raw,
           hardBreaks: paragraph.querySelectorAll('br').length };
       });
     } finally { host.remove(); }
   });
-  const [authored, ...controls] = result;
+  const [authored, firstImport, ...controls] = result;
+  expect(firstImport).toEqual(authored);
   expect(authored.before.ends).toHaveLength(2);
   expect(authored.after.ends).toEqual([9, 18, 24]);
   expect(authored.after.height).toBe(authored.before.height + 28);
@@ -1320,7 +1323,7 @@ test('HWPX rows use stored line ends without changing authored character scaling
     host.style.cssText = 'position:absolute;left:10px;top:10px;width:160px';
     document.body.append(host);
     try {
-      return ['valid', 'edited', 'width', 'exact'].map(mode => {
+      return ['valid', 'merged', 'changed-merge', 'edited', 'width', 'exact'].map(mode => {
         host.innerHTML = '<table style="width:150px;table-layout:fixed;border-collapse:collapse">' +
           '<colgroup><col style="width:30px"><col style="width:120px"></colgroup><tbody><tr>' +
           '<td style="border:0;padding:0;line-height:24px;font-size:16px">표</td><td style="border:0;padding:2px 4px;vertical-align:middle">' +
@@ -1328,6 +1331,10 @@ test('HWPX rows use stored line ends without changing authored character scaling
           '</td></tr></tbody></table>';
         const table = host.querySelector('table')!;
         const row = table.rows[0], p = row.querySelector('p')!;
+        if (mode === 'merged' || mode === 'changed-merge') {
+          table.querySelector('colgroup')!.innerHTML = '<col style="width:30px"><col style="width:60px"><col style="width:60px">';
+          row.cells[1].colSpan = 2;
+        }
         if (mode === 'exact') row.dataset.wordRowRule = 'exact';
         const before = row.getBoundingClientRect().height;
         const paragraphWidth = p.getBoundingClientRect().width;
@@ -1335,6 +1342,7 @@ test('HWPX rows use stored line ends without changing authored character scaling
         const different = mode === 'width' ? 5 : 0;
         p.dataset.hwpSourceWrap = JSON.stringify({
           fingerprint:hwpWrapFingerprint(mode === 'edited' ? 'AA BB DC' : 'AA BB CC'),
+          ...(mode === 'merged' || mode === 'changed-merge' ? { expandedMergedSpan:mode === 'merged' ? 2 : 3 } : {}),
           ends:[4,6], cellWidth:{ outer:cellWidth+different, text:paragraphWidth+different }, expandedRowHeight:before + 24,
         });
         layoutHwpExpandedCellRows(table);
@@ -1343,7 +1351,7 @@ test('HWPX rows use stored line ends without changing authored character scaling
       });
     } finally { host.remove(); }
   });
-  expect(states).toEqual(['valid', 'edited', 'width', 'exact'].map(mode => ({
-    mode, lines:mode === 'valid' ? 1 : 0, delta:mode === 'valid' ? 24 : 0, text:'AA BB CC', scale:'95',
+  expect(states).toEqual(['valid', 'merged', 'changed-merge', 'edited', 'width', 'exact'].map(mode => ({
+    mode, lines:(mode === 'valid' || mode === 'merged') ? 1 : 0, delta:(mode === 'valid' || mode === 'merged') ? 24 : 0, text:'AA BB CC', scale:'95',
   })));
 });

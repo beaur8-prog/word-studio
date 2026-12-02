@@ -1,13 +1,19 @@
+import { layoutHwpMergedTails } from './hwp-row-reserve';
+import { layoutHwpCellInk } from './hwp-cell-ink-layout';
+import { fitHwpColumnRuns, layoutJustifiedCellRuns } from './hwp-column-run-layout';
+import { alignHwpMeasuredGrid } from './hwp-measured-grid';
 import { layoutCheckpoint } from './editor-layout-task';
 import { sourceFootnoteEndBottom } from './print-hwp-note-terminal';
 import { hwpNestedCellFaceAttribute } from './hwp-nested-table-layout';
 import { layoutHwpNestedCellFaces } from './hwp-nested-cell-face-print';
 import { layoutHwpNestedTables } from './hwp-nested-table-print';
 import { layoutHwpRelatedTables } from './hwp-related-table-print';
+import { layoutHwpContainerTerminal } from './hwp-container-terminal';
 import { printedHwpContainerHeight, reserveHwpInlineStrokes } from './hwp-row-reserve';
+import { authoredMergedCuts, measuredMergedCut, visibleMergedCut } from './hwp-merged-overhang';
 import { activeHwpTableOverhang, firstTableOverhang, matchesHwpTableFragment, nativeOverhangOriginAttribute, parseHwpTableContinuation, visibleHwpTableOverhang } from './hwp-table-continuation';
 import { hwpKeptTablePage, hwpTableTopGap } from './table-anchor-data';
-import { layoutHwpCenteredTableBorders, tableBorderFits } from './hwp-centered-table-borders';
+import { layoutHwpRepeatedHeaderEdge, layoutHwpCenteredTableBorders, tableBorderFits } from './hwp-centered-table-borders';
 import { layoutWordCellSpacing } from './word-cell-spacing';
 import { layoutWordAutoFitTables } from './word-table-autofit';
 import { preparePrintFonts, type PrintFontRequest } from './print-fonts';
@@ -30,8 +36,8 @@ import { layoutHwpInlineTextBoxLines } from './hwp-inline-textbox-print';
 import { hwpFloatingBoxFontFallback, hwpFloatingBoxProofSelector, layoutHwpFloatingTextBoxLines } from './hwp-floating-textbox-print';
 import { layoutNestedHwpHangingScale } from './hwp-nested-hanging-layout';
 import { layoutHwpSourceAdvances, layoutShortHwpCellWidths, layoutMixedHwpCellRuns, prepareHwpSourceFlow } from './hwp-text-advance-layout';
-import { layoutHwpAuthoredHangingCellScale, layoutHwpCellWidthFallbacks, layoutHwpCompactCellFaces, layoutHwpExpandedCellRows, layoutHwpFittedCellLineEnds, layoutHwpScaledCellLines, layoutHwpSingleCellLines, layoutHwpSourceCellLines, markHwpSourceCellLineGroups, preserveHwpCellLinesBeforeSplit, restoreHwpContinuedTableLines, sourceLineBoundaries } from './hwp-source-cell-lines';
-import { clearSourceBodyEndPaint, layoutHwpAuthoredBodyLines, layoutHwpBodyLines, restoreHwpBodyBeforeKeptTable, restoreHwpBodyBeforePageBreak, sourceAuthoredTailInkBottom, sourceBodyEndBottom, sourceForcedBodyEndBottom } from './hwp-body-line-metrics';
+import { layoutHwpPaintedHangingLines, layoutHwpAuthoredHangingCellScale, layoutHwpCellWidthFallbacks, layoutHwpCompactCellFaces, layoutHwpExpandedCellRows, layoutHwpFittedCellLineEnds, layoutHwpScaledCellLines, layoutHwpSingleCellLines, layoutHwpSourceCellLines, markHwpSourceCellLineGroups, preserveHwpCellLinesBeforeSplit, restoreHwpContinuedTableLines, sourceLineBoundaries } from './hwp-source-cell-lines';
+import { clearSourceBodyEndPaint, layoutHwpAuthoredBodyLines, layoutHwpBodyLines, restoreHwpHangingBodyFlow, restoreHwpBodyBeforeKeptTable, restoreHwpBodyBeforePageBreak, sourceAuthoredTailInkBottom, sourceBodyEndBottom, sourceForcedBodyEndBottom } from './hwp-body-line-metrics';
 import { sanitizeImportedHtml } from './document-html';
 import { layoutColumns, columnGroupFits } from './column-layout';
 import { followsWithHwpColumnBreak } from './hwp-column-end';
@@ -46,6 +52,7 @@ import { layoutParagraphBorderBoxes } from './paragraph-border-box-layout';
 import { imageOutsidePaper, imageFloating } from './image-floating';
 import { layoutFurnitureImages, tableStoryExtent } from './furniture-layout';
 import { layoutTableAnchors, tableAnchor } from './table-anchor';
+import { layoutHwpBottomTableLines } from './hwp-bottom-table-lines';
 import { paragraphFitBottom } from './paragraph-fit';
 import { splitListItem, wholeListItem } from './list-fragments';
 import { canHideEmptyPageLine, hiddenEmptyLineClass } from './page-empty-lines';
@@ -73,6 +80,7 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
   document.body.append(host);
   const style = document.createElement('style'); host.append(style);
   const source = document.createElement('div'); source.innerHTML = html;
+  const verifiedMergedCuts = authoredMergedCuts(source);
   if (wordLayout.language) source.lang = wordLayout.language;
   layoutHwpNestedTables(source);
   if (wordLayout.paintHwpCellLines !== false) layoutHwpRelatedTables(source, initialPage);
@@ -147,9 +155,11 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
   let noteGap = 12;
   let sectionNumber = 0;
   let sectionPage = 0;
+  let numberOffset = (initialPage.pageNumberStart ?? 1) - 1;
   let hiddenEmptyLines = 0;
   let columnOverflowContent: HTMLElement | undefined;
   let sectionJustStarted = false;
+  let mergedOverhang: ReturnType<typeof measuredMergedCut>;
   let sourceTableOverhang: ReturnType<typeof firstTableOverhang>;
   const overhangContinuations = new WeakSet<HTMLTableElement>();
   const pageStyles: string[] = [];
@@ -196,10 +206,12 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
     const paper = document.createElement('section'); paper.className = 'print-page';
     pageSettings.set(paper, settings);
     paper.dataset.page = String(++pageNumber);
+    const printedNumber = pageNumber + numberOffset;
+    paper.dataset.printedNumber = String(printedNumber);
     if (keepBlank) paper.dataset.keepBlank = 'true';
     const first = ++sectionPage === 1;
     paper.dataset.sectionFirst = String(first);
-    const furniture = pageFurniture(settings, pageNumber, first);
+    const furniture = pageFurniture(settings, printedNumber, first);
     Object.assign(paper.style, { width: `${width * PX}px`, height: `${height * PX}px`, page: pageName });
     content = document.createElement('div'); content.className = 'tiptap print-content';
     Object.assign(content.style, { left: `${margins.left * PX}px`, top: `${margins.top * PX}px`,
@@ -210,8 +222,8 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
     const footerText = document.createElement('div'); footerText.className = 'document-furniture';
     if (furniture.footerHtml) footerText.innerHTML = sanitizeImportedHtml(furniture.footerHtml).html; else footerText.textContent = furniture.footer;
     footer.append(footerText);
-    for (const field of [...header.querySelectorAll('[data-page-number]'), ...footer.querySelectorAll('[data-page-number]')]) field.textContent = String(pageNumber);
-    if (furniture.pageNumbers && !header.querySelector('[data-page-number]') && !footer.querySelector('[data-page-number]')) { const number = document.createElement('span'); number.className = 'print-automatic-number'; number.textContent = String(pageNumber); footer.append(number); }
+    for (const field of [...header.querySelectorAll('[data-page-number]'), ...footer.querySelectorAll('[data-page-number]')]) field.textContent = String(printedNumber);
+    if (furniture.pageNumbers && !header.querySelector('[data-page-number]') && !footer.querySelector('[data-page-number]')) { const number = document.createElement('span'); number.className = 'print-automatic-number'; number.textContent = String(printedNumber); footer.append(number); }
     for (const el of [header, footer]) { el.style.left = `${margins.left * PX}px`; el.style.right = `${margins.right * PX}px`; }
     header.style.top = `${(settings.headerDistance ?? Math.max(0, margins.top / 2 - 3)) * PX}px`;
     footer.style.bottom = `${(settings.footerDistance ?? Math.max(0, margins.bottom / 2 - 3)) * PX}px`;
@@ -258,7 +270,7 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
     const last = content.lastElementChild as HTMLElement | null;
     const nativeEmptyLine = settings.hideEmptyLines === true && hiddenEmptyLines === 2;
     const overhang = activeHwpTableOverhang(sourceTableOverhang, last, content);
-    const bodyBottom = (visibleHwpTableOverhang(overhang) ?? content.getBoundingClientRect().bottom) + .5;
+    const bodyBottom = (visibleMergedCut(mergedOverhang, last, content) ?? visibleHwpTableOverhang(overhang) ?? content.getBoundingClientRect().bottom) + .5;
     if (last) clearSourceBodyEndPaint(last);
     const preserveBottomLeading = settings.suppressBottomSpacing === false;
     const ordinaryBottom = last ? paragraphFitBottom(last, !preserveBottomLeading, nativeEmptyLine) : -Infinity;
@@ -450,8 +462,10 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
     content.append(table);
     layoutWordAutoFitTables(content, true);
     layoutHwpCenteredTableBorders(table, wordLayout.paintHwpCellLines !== false);
+    alignHwpMeasuredGrid(table);
     layoutShortHwpCellWidths(table);
     layoutMixedHwpCellRuns(table);
+    layoutJustifiedCellRuns(table);
     if (wordLayout.paintHwpCellLines !== false) {
       layoutNestedHwpHangingScale(table);
       layoutHwpSingleCellLines(table);
@@ -459,6 +473,7 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
       layoutHwpExpandedCellRows(table);
       if (hwpSourceFlow?.missingCompactCellFace) layoutHwpCellWidthFallbacks(table);
       layoutHwpAuthoredHangingCellScale(table);
+      layoutHwpPaintedHangingLines(table);
       layoutHwpAuthoredCellTerminals(table);
       if (hwpSourceFlow?.missingCompactCellFace || hwpSourceFlow?.missingCompactHeaderFace)
         layoutHwpCompactCellFaces(table, hwpSourceFlow.missingCompactCellFace, hwpSourceFlow.missingCompactHeaderFace);
@@ -473,6 +488,11 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
       layoutHwpCellLines(table);
       for (const paragraph of table.rows[0].cells[0].children)
         if (paragraph instanceof HTMLParagraphElement) hwpSourceFlow.restoreMissingWrap(paragraph);
+    }
+    if (wordLayout.paintHwpCellLines !== false) {
+      layoutHwpContainerTerminal(table);
+      layoutHwpCellInk(table);
+      layoutHwpMergedTails(table);
     }
     // An earlier layout change can already have moved the preceding
     // table to another page. In that case leave the current flow intact.
@@ -495,14 +515,14 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
     const authoredContinuation = !table.parentElement?.closest('td,th,[data-column-count],[data-document-textbox]')
       ? parseHwpTableContinuation(table.dataset.hwpTableContinuation) : undefined;
     const continuationProof = wordLayout.paintHwpCellLines !== false ||
-      (wordLayout.hwpNativeExport && authoredContinuation?.overhang?.heads) ? authoredContinuation : undefined;
+      (wordLayout.hwpNativeExport && (authoredContinuation?.overhang?.heads || authoredContinuation?.overhang?.merged)) ? authoredContinuation : undefined;
     const firstFragment = continuationProof?.overhang ? undefined : continuationProof;
     const overhangRow = continuationProof?.overhang && continuationProof.rows === table.rows.length
       ? table.rows[continuationProof.row] : undefined;
-    // The independent cell witness applies to a reopened DOCX grid. When
-    // the table has a complete first-fragment witness, respect that policy.
-    const reopenedCellFlow = !firstFragment && table.hasAttribute('data-word-table-layout') &&
-      !!table.querySelector(':scope > colgroup > col');
+    // A split row's measured last paragraph can also determine the height
+    // on first import. Complete first-fragment evidence takes precedence.
+    const cellFlow = !firstFragment && table.querySelector(':scope > colgroup > col')
+      ? (table.hasAttribute('data-word-table-layout') ? 'reopened-grid' : 'split-row-end') : undefined;
     table.remove();
     const rows = Array.from(table.rows);
     const rowIndices = firstFragment?.rows === rows.length ? new WeakMap(rows.map((row, index) => [row, index])) : undefined;
@@ -520,8 +540,9 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
       if (continuation && next.dataset.tableAnchor) {
         const anchor = tableAnchor(next.dataset.tableAnchor);
         if (anchor?.reference === 'paragraph') {
-          next.dataset.tableAnchor = JSON.stringify({ ...anchor, y: 0 });
-          next.style.marginTop = '0px';
+          const y = headers.length ? hwpTableTopGap(table.dataset.hwpTableTopGap, anchor) ?? 0 : 0;
+          next.dataset.tableAnchor = JSON.stringify({ ...anchor, y });
+          next.style.marginTop = `${y}px`;
           if (wordLayout.hwpNativeExport && !anchor.wrap &&
               (anchor.horizontal === 'margin' || next.dataset.hwpCenteredBorders === 'continuation'))
             next.setAttribute('data-print-native-continued-table', '');
@@ -530,7 +551,14 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
       table.querySelectorAll(':scope > colgroup').forEach(el => next.append(el.cloneNode(true)));
       const body = document.createElement('tbody'); next.append(body);
       headers.forEach(row => body.append(row.cloneNode(true)));
-      content.append(next); return { table: next, body };
+      content.append(next);
+      if (body.rows.length && next.dataset.hwpHeaderEdge === 'true' && next.dataset.hwpCenteredBordersActive === 'true') {
+        // The first row starts on the center of a collapsed outer stroke.
+        // Its origin is measured on this fragment, after copying the header.
+        const edge = body.rows[0].getBoundingClientRect().top - next.getBoundingClientRect().top;
+        if (edge > 0 && edge <= 4) next.dataset.printHeaderEdge = String(edge);
+      }
+      return { table: next, body, continuation };
     };
     let part = shell();
     if (!rows.length) { if (!fits() && content.children.length > 1) { part.table.remove(); newPage(); part = shell(); } scaleOversized(part.table); return; }
@@ -543,19 +571,24 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
       }
       newPage(); part = shell(index > 0); bodyRows = 0;
     };
+    const appendGroup = (group: HTMLTableRowElement[]) => {
+      const touchesHeader = part.continuation && headers.length > 0 && part.body.rows.length === headers.length;
+      part.body.append(...group);
+      if (touchesHeader) layoutHwpRepeatedHeaderEdge(part.table, headers.length);
+    };
     const applyProtectedPlan = (group: HTMLTableRowElement[], { fragments, measured }: ProtectedTablePlan) => {
       const source = { part, content, footnotes, pageNumber, sectionPage, hiddenEmptyLines, deferredNotes };
       const styleCount = pageStyles.length;
       const pages: Element[] = [];
       group.forEach(row => row.remove());
-      part.body.append(...fragments[0]);
+      appendGroup(fragments[0]);
       let complete = fits() && measuredCellsFit(fragments[0], measured);
       for (const pageRows of fragments.slice(1)) {
         if (!complete) break;
         newPage();
         pages.push(content.closest('.print-page')!);
         part = shell(true);
-        part.body.append(...pageRows);
+        appendGroup(pageRows);
         complete = uniformTablePageBody() && fits() && measuredCellsFit(pageRows, measured);
       }
       if (complete) return true;
@@ -568,7 +601,7 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
       hiddenEmptyLines = source.hiddenEmptyLines; deferredNotes = source.deferredNotes;
       pageStyles.length = styleCount;
       fragments[0].forEach(row => row.remove());
-      part.body.append(...group);
+      appendGroup(group);
       return false;
     };
     for (let i = 0; i < rows.length;) {
@@ -583,14 +616,15 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
       group.forEach((row, index) => {
         const sourceIndex = rowIndices?.get(originals[index]);
         if (sourceIndex !== undefined) rowIndices!.set(row, sourceIndex);
-        part.body.append(row);
       });
+      appendGroup(group);
       const verifiedPrior = nextFragment && firstFragment && rowIndices &&
         (rowIndices.get(group[0]) ?? -1) > firstFragment.row;
-      if (wordLayout.paintHwpCellLines !== false && group.length === 1 &&
-          (verifiedPrior || reopenedCellFlow && group[0].querySelector('p[data-hwp-source-wrap*="splitCell"]')))
-        restoreHwpContinuedTableLines(group[0], !!verifiedPrior);
-      if (overhangRow && originals[0] === overhangRow && group.length === 1)
+      const flow = verifiedPrior ? 'matched-fragment' : cellFlow;
+      if (wordLayout.paintHwpCellLines !== false && group.length === 1 && flow &&
+          (verifiedPrior || group[0].querySelector('p[data-hwp-source-wrap*="splitCell"]')))
+        restoreHwpContinuedTableLines(group[0], flow);
+      if (overhangRow && !continuationProof?.overhang?.merged && originals[0] === overhangRow && group.length === 1)
         sourceTableOverhang = firstTableOverhang(part.table, group[0], content, continuationProof!, pageNumber, !!wordLayout.hwpNativeExport);
       const split = () => {
         const paper = content.getBoundingClientRect();
@@ -619,7 +653,15 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
             if (headerHeight + groupHeight <= paper.height + .5) protectedFit = fits;
           }
         }
-        const rowTail = !protectedFit && splitMergedRow(group, paper.bottom, fits);
+        let rowTail: HTMLTableRowElement[] | null = null;
+        if (continuationProof?.overhang?.merged && verifiedMergedCuts.has(table) && originals.at(-1) === overhangRow) {
+          mergedOverhang = measuredMergedCut(part.table, group, content, continuationProof, pageNumber);
+          if (mergedOverhang) {
+            rowTail = splitMergedRow(group, mergedOverhang.boundary, fits, true);
+            if (!rowTail) mergedOverhang = undefined;
+          }
+        }
+        if (!rowTail && !protectedFit) rowTail = splitMergedRow(group, paper.bottom, fits);
         if (rowTail) {
           if (rowIndices && group.length === 1) {
             const sourceIndex = rowIndices.get(group[0]);
@@ -691,14 +733,14 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
         group.forEach(row => row.remove());
         if (!bodyRows) part.table.remove();
         openContinuation(i);
-        group.forEach(row => part.body.append(row)); groupFits = fits();
+        appendGroup(group); groupFits = fits();
       }
       if (!groupFits) { split(); groupFits = fits(); }
       if (!groupFits && (bodyRows > 0 || content.children.length > 1)) {
         group.forEach(row => row.remove());
         if (!bodyRows) part.table.remove();
         openContinuation(i);
-        group.forEach(row => part.body.append(row));
+        appendGroup(group);
         groupFits = fits();
         if (!groupFits) { split(); groupFits = fits(); }
       }
@@ -715,24 +757,32 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
       settings = next; sectionNumber++; sectionPage = 0;
       if (next.breakType === 'continuous' && sameSize) {
         sectionPage = 1;
-        const paper = content.closest<HTMLElement>('.print-page')!, furniture = pageFurniture(settings, pageNumber, true);
+        if (next.pageNumberStart !== undefined) numberOffset = next.pageNumberStart - pageNumber;
+        const printedNumber = pageNumber + numberOffset;
+        const paper = content.closest<HTMLElement>('.print-page')!, furniture = pageFurniture(settings, printedNumber, true);
+        paper.dataset.printedNumber = String(printedNumber);
         const header = paper.querySelector<HTMLElement>('.print-header')!, footer = paper.querySelector<HTMLElement>('.print-footer .document-furniture')!;
         if (furniture.headerHtml) header.innerHTML = sanitizeImportedHtml(furniture.headerHtml).html; else header.textContent = furniture.header;
         if (furniture.footerHtml) footer.innerHTML = sanitizeImportedHtml(furniture.footerHtml).html; else footer.textContent = furniture.footer;
         paper.querySelector('.print-automatic-number')?.remove();
         if (furniture.pageNumbers && !header.querySelector('[data-page-number]') && !footer.querySelector('[data-page-number]')) {
-          const number = document.createElement('span'); number.className = 'print-automatic-number'; number.textContent = String(pageNumber); footer.parentElement!.append(number);
+          const number = document.createElement('span'); number.className = 'print-automatic-number'; number.textContent = String(printedNumber); footer.parentElement!.append(number);
         }
         layoutFurnitureImages(paper);
         paper.dataset.uniformTablePageBody = String(hasUniformTablePageBody(settings));
         return;
       }
       const meaningful = content.textContent?.trim() || content.querySelector('img,table,[data-note-reference]');
-      if (!meaningful) { content.closest('.print-page')!.remove(); pageNumber--; }
+      const previousPaper = content.closest<HTMLElement>('.print-page')!;
+      // A blank paragraph on an explicitly advanced sheet still precedes the
+      // numbered section. Removing that sheet moves every subsequent folio.
+      const numberedAfterBlank = next.pageNumberStart !== undefined && previousPaper.dataset.keepBlank === 'true' && content.childElementCount > 0;
+      if (!meaningful && !numberedAfterBlank) { previousPaper.remove(); pageNumber--; }
       if (next.breakType === 'oddPage' || next.breakType === 'evenPage') {
         const target = next.breakType === 'oddPage' ? 1 : 0;
         if ((pageNumber + 1) % 2 !== target) { newPage(true); sectionPage = 0; }
       }
+      if (next.pageNumberStart !== undefined) numberOffset = next.pageNumberStart - (pageNumber + 1);
       newPage(true); sectionJustStarted = true; return;
     }
     // A break outside a multi-column group advances to the next sheet,
@@ -793,7 +843,9 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
         return;
       }
       if (Number(element.dataset.columnCount) === 1) { for (const child of [...element.children]) yield* append(child as HTMLElement); return; }
-      content.append(element); if (fits()) return;
+      content.append(element);
+      if (!wordLayout.hwpNativeExport) fitHwpColumnRuns(element);
+      if (fits()) return;
       // Split at block boundaries first. Character-only ranges lose the
       // position of empty paragraphs, pictures and forced column breaks.
       const children = [...element.children] as HTMLElement[];
@@ -917,7 +969,9 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
         (wordLayout.paintHwpCellLines !== false || wordLayout.hwpNativeExport) && element instanceof HTMLParagraphElement)
       fitsPage = restoreHwpBodyBeforePageBreak(element, fits, !wordLayout.hwpNativeExport);
     if (fitsPage && hwpSourceFlow && element instanceof HTMLParagraphElement) {
-      const restore = hwpSourceFlow.restoreMissingWrap(element);
+      const hanging = hwpSourceFlow.missingSingleBodyFace && wordLayout.paintHwpCellLines !== false &&
+        restoreHwpHangingBodyFlow(element);
+      const restore = hanging || hwpSourceFlow.restoreMissingWrap(element);
       if (restore && !fits()) { restore(); fits(); }
     }
     if (!fitsPage && element.dataset.wordFloatingSpaces === 'true') {
@@ -1042,7 +1096,7 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
       last.remove(); pageNumber--; last = host.querySelector<HTMLElement>('.print-page:last-child');
     }
     for (const field of host.querySelectorAll<HTMLElement>('[data-page-number="NUMPAGES"]')) field.textContent = String(pageNumber);
-    for (const field of host.querySelectorAll<HTMLElement>('[data-page-number="PAGE"]')) field.textContent = field.closest<HTMLElement>('.print-page')!.dataset.page!;
+    for (const field of host.querySelectorAll<HTMLElement>('[data-page-number="PAGE"]')) field.textContent = field.closest<HTMLElement>('.print-page')!.dataset.printedNumber!;
     // Named @page rules affect output paper, not screen measurement. Publish
     // them once so every new sheet does not invalidate the live editor's styles.
     style.textContent = [...new Set(pageStyles)].join('\n');
@@ -1061,6 +1115,7 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
       layoutHwpFittedCellLineEnds(host);
     }
     signal?.throwIfAborted();
+    layoutHwpBottomTableLines(host);
     positionPaperImagesInPrintColumns(host);
     if (wordLayout.nativeDesktop) {
       for (const group of host.querySelectorAll<HTMLElement>('.print-content > [data-column-count]:only-child')) {

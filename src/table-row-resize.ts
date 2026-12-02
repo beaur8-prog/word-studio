@@ -1,3 +1,4 @@
+import { hwpSplitRowMinimumAttribute, parseHwpSplitRowMinimum } from './hwp-split-row-minimum';
 import { hwpIntactRowAttribute, parseHwpIntactRow } from './hwp-intact-row';
 import { documentScale } from './document-scale';
 import { hwpRowReserve } from './hwp-row-reserve';
@@ -66,6 +67,10 @@ export const TableRowResize = Extension.create({
         parseHTML: readHeight,
         renderHTML: attrs => rowHeight(attrs.rowHeight) ? { style: `height:${attrs.rowHeight}px` } : {},
       },
+      hwpSplitRowMinimum: { default: null,
+        parseHTML: el => parseHwpSplitRowMinimum(el.dataset.hwpSplitRowMinimum) ? el.dataset.hwpSplitRowMinimum : null,
+        renderHTML: attrs => parseHwpSplitRowMinimum(attrs.hwpSplitRowMinimum)
+          ? { [hwpSplitRowMinimumAttribute]: attrs.hwpSplitRowMinimum } : {} },
       hwpGridRow: { default: null, parseHTML: el => el.dataset.hwpGridRow === 'true' || null,
         renderHTML: attrs => attrs.hwpGridRow === true ? { 'data-hwp-grid-row': 'true' } : {} },
       hwpRowContinued: { default: null, parseHTML: el => el.dataset.hwpRowContinued === 'true' || null,

@@ -1,3 +1,5 @@
+import { compoundCellAttributes } from './cell-compound-borders';
+import { cellDiagonalAttributes } from './cell-diagonals';
 import { hwpCenteredCellLabelsAttribute, parseHwpCenteredCellLabels } from './hwp-centered-cell-labels';
 import { hwpCellRasterFillAttribute, hwpCellRasterPaintSource, parseHwpCellRasterFill } from './hwp-cell-raster-fill';
 import { Extension, type Editor } from '@tiptap/core';
@@ -47,7 +49,7 @@ export const CellAppearance = Extension.create({
         },
         renderHTML: (attrs: Record<string, unknown>) => parseHwpCenteredCellLabels(attrs.hwpCenteredCellLabels)
           ? { [hwpCenteredCellLabelsAttribute]: attrs.hwpCenteredCellLabels } : {} },
-    } }, { types: ['tableCell', 'tableHeader'], attributes: { wordCellWidthAuto: { default: null,
+    } }, { types: ['tableCell', 'tableHeader'], attributes: { ...cellDiagonalAttributes(), ...compoundCellAttributes(), wordCellWidthAuto: { default: null,
       parseHTML: (el: HTMLElement) => el.dataset.wordCellWidthAuto === 'true' ? true : null,
       renderHTML: (a: Record<string, unknown>) => a.wordCellWidthAuto === true ? { 'data-word-cell-width-auto': 'true' } : {} }, cellSplit: { default: null, parseHTML: (el: HTMLElement) => el.dataset.cellSplit === 'allow' ? 'allow' : null,
       renderHTML: (a: Record<string, unknown>) => a.cellSplit === 'allow' ? { 'data-cell-split': 'allow' } : {} }, ...Object.fromEntries(
@@ -173,7 +175,7 @@ export function clearCellFormatting(editor: Editor) {
   const { tableStart } = selectedRect(editor.state);
   for (const [offset, attrs] of borderChanges(editor, 'all', null)) tr.setNodeMarkup(tableStart + offset, null, attrs);
   for (const { node, pos } of selectedCells(editor)) {
-    tr.setNodeMarkup(pos, null, { ...node.attrs, ...Object.fromEntries(Object.keys(cellStyleProperties).map(k => [k, null])) });
+    tr.setNodeMarkup(pos, null, { ...node.attrs, ...Object.fromEntries([...Object.keys(cellStyleProperties), ...Object.keys(compoundCellAttributes())].map(k => [k, null])) });
     node.descendants((child, offset) => {
       const start = pos + 1 + offset;
       // Comments and links are content, not visual formatting.
@@ -192,7 +194,7 @@ function borderChanges(editor: Editor, preset: BorderPreset, border: string | nu
   const rect = selectedRect(editor.state), { table, map, tableStart } = rect;
   const changes = new Map<number, Record<string, unknown>>();
   const patch = (offset: number, side: string, value: string | null) => {
-    changes.set(offset, { ...(changes.get(offset) ?? table.nodeAt(offset)!.attrs), [attribute(side)]: value });
+    changes.set(offset, { ...(changes.get(offset) ?? table.nodeAt(offset)!.attrs), [attribute(side)]: value, ['compoundBorder' + side[0].toUpperCase() + side.slice(1)]: null });
   };
   for (const { pos } of selectedCells(editor)) {
     const offset = pos - tableStart, cell = map.findCell(offset);

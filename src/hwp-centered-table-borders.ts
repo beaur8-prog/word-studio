@@ -1,9 +1,10 @@
+import { isHwpInlineBorderMode } from './hwp-table-border-mode';
 import { paragraphLineOffsets } from './paragraph-fragments';
-import { tableAnchor } from './table-anchor-data';
+import { hwpInlineTableTop, tableAnchor } from './table-anchor-data';
 
 const topPadding = '--hwp-centered-padding-top';
 const bottomPadding = '--hwp-centered-padding-bottom';
-const centeredTables = 'table:is([data-hwp-centered-borders="true"],[data-hwp-centered-borders="inline"],[data-hwp-centered-borders="continuation"])';
+const centeredTables = 'table:is([data-hwp-centered-borders="true"],[data-hwp-centered-borders="inline"],[data-hwp-centered-borders="contentRows"],[data-hwp-centered-borders="initialFormRows"],[data-hwp-centered-borders="continuation"])';
 let nextTableScope = 0;
 
 type CellInset = { cell: HTMLTableCellElement; row: number; column: number; top: string; bottom: string };
@@ -49,12 +50,37 @@ function rowEdges(rows: HTMLTableRowElement[], inline: boolean, continuation: bo
   return result;
 }
 
+/** The repeated header now shares a stroke with a different body row.
+ * Only recalculate the two sides of that join on this print fragment. */
+export function layoutHwpRepeatedHeaderEdge(table: HTMLTableElement, headerCount: number) {
+  if (table.dataset.hwpCenteredBorders !== 'continuation' || table.dataset.hwpCenteredBordersActive !== 'true') return;
+  const insets = planInsets(table);
+  if (!insets) return;
+  for (const { cell, row, top, bottom } of insets) {
+    if (row < headerCount && row + cell.rowSpan === headerCount) cell.style.setProperty(bottomPadding, bottom);
+    if (row === headerCount) cell.style.setProperty(topPadding, top);
+  }
+}
+
 /** Paint the usual collapsed borders. Only the half-stroke that Chromium
  * reserves inside a cell belongs to its original padding budget. */
 export function layoutHwpCenteredTableBorders(table: HTMLTableElement, paintInlineGrid = true): void {
   if (!table.matches(centeredTables)) return;
+  if (table.dataset.hwpCenteredBorders === 'initialFormRows') {
+    const leading = hwpInlineTableTop(table.dataset.hwpInlineTableTop);
+    if (leading !== undefined) table.style.setProperty('--hwp-first-table-top', `${leading / 75}px`);
+  }
   const active = planInsets(table, paintInlineGrid);
   if (!active) { delete table.dataset.hwpCenteredBordersActive; return; }
+  if (table.dataset.hwpCenteredBorders === 'initialFormRows') {
+    const current = new Set(active.map(inset => inset.cell));
+    for (const row of table.rows) for (const cell of row.cells) {
+      if (!current.has(cell) && cell.style.getPropertyValue(topPadding)) {
+        cell.style.removeProperty(topPadding);
+        cell.style.removeProperty(bottomPadding);
+      }
+    }
+  }
   for (const { cell, top, bottom } of active) {
     const previous = cell.style;
     if (previous.getPropertyValue(topPadding) !== top) previous.setProperty(topPadding, top);
@@ -88,7 +114,8 @@ export function layoutEditorHwpCenteredBorders(root: HTMLElement, style: HTMLSty
 
 function planInsets(table: HTMLTableElement, paintInlineGrid = true): CellInset[] | null {
   const anchor = tableAnchor(table.dataset.tableAnchor);
-  const inline = table.dataset.hwpCenteredBorders === 'inline';
+  const mode = table.dataset.hwpCenteredBorders;
+  const inline = isHwpInlineBorderMode(mode);
   const continuation = table.dataset.hwpCenteredBorders === 'continuation';
   if (inline && anchor || table.parentElement?.closest('td,th,[data-column-count]:not([data-column-count="1"])') ||
     anchor && (anchor.reference !== 'paragraph' || anchor.wrap || anchor.overlay) || table.dataset.wordTableWidthAuto === 'true' || getComputedStyle(table).borderCollapse !== 'collapse' ||
@@ -98,30 +125,42 @@ function planInsets(table: HTMLTableElement, paintInlineGrid = true): CellInset[
   if (rows.length < 2 || !rows[0].cells.length) return null;
   const edges = rowEdges(rows, inline, continuation);
   if (!edges) return null;
-  if ([...rows[0].cells].some(cell => cell.tagName !== 'TH')) {
+  const entryRows = mode === 'initialFormRows';
+  if (!entryRows && (mode === 'contentRows' || [...rows[0].cells].some(cell => cell.tagName !== 'TH'))) {
     const cells = edges.flat();
     const separators = cells.filter(cell => cell.element.rowSpan > 1);
-    if (!paintInlineGrid || !inline || rows.length < 3 || !separators.length ||
-        cells.some(cell => cell.element.tagName !== 'TD') ||
-        separators.some(cell => !edges[0].includes(cell) || cell.endRow !== rows.length || cell.top || cell.bottom ||
-          cell.element.children.length !== 1 || cell.element.textContent?.trim()) ||
-        cells.some(cell => cell.element.rowSpan === 1 && !(cell.top > 0 && cell.bottom > 0))) return null;
+    if (!paintInlineGrid || !inline || cells.some(cell => cell.element.tagName !== 'TD')) return null;
+    if (separators.length) {
+      if (mode === 'contentRows' || rows.length < 3 || separators.some(cell => !edges[0].includes(cell) || cell.endRow !== rows.length ||
+          cell.top || cell.bottom || cell.element.children.length !== 1 || cell.element.textContent?.trim())) return null;
+    } else if (mode !== 'contentRows' || cells.some(cell => cell.element.colSpan !== 1 ||
+        !(cell.paddingTop > 0 && cell.paddingBottom > 0))) return null;
+    if (cells.some(cell => cell.element.rowSpan === 1 && !(cell.top > 0 && cell.bottom > 0))) return null;
   }
   const ending: CellEdges[][] = Array.from({ length: rows.length + 1 }, () => []);
   for (const cells of edges) for (const cell of cells) ending[cell.endRow].push(cell);
 
   const result: CellInset[] = [];
-  for (const [row, cells] of edges.entries()) for (const [column, cell] of cells.entries()) {
-    const overlaps = (other: CellEdges) => other.start < cell.end && cell.start < other.end;
-    const above = ending[row].filter(overlaps);
-    const below = edges[cell.endRow]?.filter(overlaps) ?? [];
-    const top = Math.max(cell.top, ...above.map(other => other.bottom)) / 2;
-    const bottom = Math.max(cell.bottom, ...below.map(other => other.top)) / 2;
-    if (!continuation && !(cell.paddingTop >= top && cell.paddingBottom >= bottom)) return null;
-    result.push({ cell: cell.element, row, column, top: `${Math.max(0, cell.paddingTop - top)}px`,
-      bottom: `${Math.max(0, cell.paddingBottom - bottom)}px` });
+  for (const [row, cells] of edges.entries()) {
+    // Only consecutive blank paragraphs consume the native entry pitch.
+    // Typing in the row restores its ordinary editable insets.
+    if (entryRows && (!paintInlineGrid || cells.some(({ element }) => element.rowSpan !== 1 ||
+        element.tagName !== 'TD' || element.textContent ||
+        element.querySelector('br:not(.ProseMirror-trailingBreak),[contenteditable=false]')))) continue;
+    for (const [column, cell] of cells.entries()) {
+      if (entryRows && (cell.element.children.length < 2 ||
+          !cell.element.lastElementChild?.hasAttribute('data-hwp-cell-line'))) continue;
+      const overlaps = (other: CellEdges) => other.start < cell.end && cell.start < other.end;
+      const above = ending[row].filter(overlaps);
+      const below = edges[cell.endRow]?.filter(overlaps) ?? [];
+      const top = Math.max(cell.top, ...above.map(other => other.bottom)) / 2;
+      const bottom = Math.max(cell.bottom, ...below.map(other => other.top)) / 2;
+      if (!continuation && !(cell.paddingTop >= top && cell.paddingBottom >= bottom)) return null;
+      result.push({ cell: cell.element, row, column, top: `${Math.max(0, cell.paddingTop - top)}px`,
+        bottom: `${Math.max(0, cell.paddingBottom - bottom)}px` });
+    }
   }
-  return result;
+  return result.length ? result : null;
 }
 
 /** The logical HWP grid uses the authored row minimum or the exact line
@@ -168,7 +207,8 @@ function centeredRowsFit(table: HTMLTableElement, last: HTMLTableRowElement, bot
 /** The stroke's outside half can enter free page margin. Its physical box
  * remains inside the sheet and clear of page furniture. */
 export function tableBorderFits(element: HTMLElement, body: HTMLElement, bottom: number): boolean {
-  if (!(element instanceof HTMLTableElement) || element.dataset.hwpCenteredBordersActive !== 'true') return false;
+  if (!(element instanceof HTMLTableElement) || element.dataset.hwpCenteredBordersActive !== 'true' ||
+      element.dataset.hwpCenteredBorders === 'initialFormRows') return false;
   const row = element.rows[element.rows.length - 1], sheet = body.closest('.print-page');
   if (!row || !sheet || sheet.querySelector('.print-footnotes [data-document-note]')) return false;
   const rowBottom = row.getBoundingClientRect().bottom, outside = element.getBoundingClientRect().bottom;

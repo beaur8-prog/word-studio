@@ -1,3 +1,4 @@
+import { measuredHwpInkAtLineOffsets } from './hwp-line-ink';
 import { hwpCenteredLabelInkFits, matchesHwpCenteredCellLabels, matchesHwpCenteredMergeHeadLabel, restoreHwpCompactPeerSplit } from './hwp-centered-cell-labels';
 import { rowCanContinue, rowSplitPolicy } from './row-split-policy';
 import { layoutHwpCellLines } from './hwp-cell-line-metrics';
@@ -390,8 +391,17 @@ export function unpaintedHwpCellExcess(cell: HTMLTableCellElement, paragraph: HT
   const bounds = cell.getBoundingClientRect(), range = document.createRange();
   range.selectNodeContents(paragraph);
   const ink = [...range.getClientRects()].filter(rect => rect.height > 0 && rect.width > 0);
-  if (ink.length && ink.every(rect => rect.top >= bounds.top - .5 && rect.bottom <= boundary &&
-      rect.left >= bounds.left - .5 && rect.right <= bounds.right + .5)) return excess;
+  if (!ink.length || ink.some(rect => rect.top < bounds.top - .5 ||
+      rect.left < bounds.left - .5 || rect.right > bounds.right + .5)) return;
+  if (ink.every(rect => rect.bottom <= boundary)) return excess;
+  // A font box can extend below the cell while the actual painted letters
+  // remain clear of its padding. Measure only the verified print-copy lines.
+  if (scale === 1 && paragraph.dataset.hwpMeasuredCellEnd === 'true' && cell.closest('.print-content')) {
+    const offsets = paragraphLineOffsets(paragraph);
+    const contours = measuredHwpInkAtLineOffsets(paragraph, offsets, parseFloat(css.fontSize), true);
+    if (contours?.length === offsets.length + 1 &&
+        contours.every(line => line.top >= bounds.top && line.bottom <= boundary)) return excess;
+  }
 }
 
 /** Shared measured table fragments for print and editable continuation plans. */
@@ -421,7 +431,7 @@ export function tableFragmenter(context: FragmentContext) {
     }
     return row.getBoundingClientRect().top > start + .5;
   }
-  function splitElement(element: HTMLElement, boundary: number, depth = 0, keepCenteredLabels = true): HTMLElement | null {
+  function splitElement(element: HTMLElement, boundary: number, depth = 0, keepCenteredLabels = true, measuredCollapsedEdge = false): HTMLElement | null {
     if (depth > 30) return null;
     if (element.matches('p,h1,h2,h3,h4,h5,h6') && ((element.textContent?.length ?? 0) > 1 || element.querySelector('br'))) {
       const sourcedOffset = context.sourceSplitCellOffset?.(element);
@@ -524,7 +534,9 @@ export function tableFragmenter(context: FragmentContext) {
     }
     const children = [...element.children] as HTMLElement[];
     const style = getComputedStyle(element);
-    const innerBoundary = boundary - (parseFloat(style.paddingBottom) || 0) - (parseFloat(style.borderBottomWidth) || 0);
+    // The measured source edge runs down the centre of a collapsed cell stroke.
+    const borderInset = (parseFloat(style.borderBottomWidth) || 0) / (measuredCollapsedEdge ? 2 : 1);
+    const innerBoundary = boundary - (parseFloat(style.paddingBottom) || 0) - borderInset;
     const index = children.findIndex(child => !child.matches('colgroup') && (context.hasDeferredNote(child) || child.getBoundingClientRect().bottom + (parseFloat(getComputedStyle(child).marginBottom) || 0) > innerBoundary + .5));
     if (index < 0) return null;
     const child = children[index], tail = element.cloneNode(false) as HTMLElement;
@@ -585,7 +597,7 @@ export function tableFragmenter(context: FragmentContext) {
   /** Divide a permitted row and the merges above it on a rendering copy.
    * Both fragments include the cut row; the document still has one logical
    * row and each piece still belongs to its original cell. */
-  function splitMergedRow(group: HTMLTableRowElement[], boundary: number, fitsHere: () => boolean): HTMLTableRowElement[] | null {
+  function splitMergedRow(group: HTMLTableRowElement[], boundary: number, fitsHere: () => boolean, measuredCollapsedEdge = false): HTMLTableRowElement[] | null {
     if (group.length === 1) return splitDetachedRow(group, boundary, fitsHere);
     if (!canSplitInsideMergedRows(group)) return null;
     const table = group[0].closest('table')!;
@@ -634,7 +646,7 @@ export function tableFragmenter(context: FragmentContext) {
           const leadingLabel = keepLabels && span === 1 && naturalContent + padding < available - .5 &&
             matchesHwpCenteredMergeHeadLabel(cell, explicitFirstLabelsOnly);
           if (leadingLabel || naturalContent + padding > available + .5) cell.style.verticalAlign = 'top';
-          const rest = splitElement(cell, limit);
+          const rest = splitElement(cell, limit, 0, true, measuredCollapsedEdge);
           if (rest) next.append(...rest.childNodes);
           else if ([...cell.children].some(child => contentBottom(child, true) > limit - (parseFloat(css.paddingBottom) || 0) + .5))
             next.append(...cell.childNodes);

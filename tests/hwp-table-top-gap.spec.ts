@@ -1,8 +1,10 @@
 import { expect, test } from '@playwright/test';
 
-test('native table clearance accompanies every repeated header through editing and two DOCX saves', async ({ page }) => {
+for (const anchored of [false, true]) test(
+  anchored ? 'an anchored table retains its separate continuation inset through editing and two DOCX saves'
+    : 'native table clearance accompanies every repeated header through editing and two DOCX saves', async ({ page }) => {
   await page.goto('/');
-  const result = await page.evaluate(async () => {
+  const result = await page.evaluate(async anchored => {
     const { importFile, exportDocx } = await import('/src/document-io.ts');
     const { editorExtensions, parseDocumentHtml } = await import('/src/extensions.ts');
     const { generateHTML } = await import('/node_modules/.vite/deps/@tiptap_react.js');
@@ -12,7 +14,8 @@ test('native table clearance accompanies every repeated header through editing a
     const { default: JSZip } = await import('/node_modules/.vite/deps/jszip.js');
     const expectedGap = 5.25;
     const body = Array.from({ length: 24 }, (_, index) => `<tr><td><p style="line-height:23px">QA row ${index + 1}</p></td></tr>`).join('');
-    const html = `<table data-hwp-table-top-gap="${expectedGap}" style="width:260px;margin-bottom:0"><tbody>` +
+    const placement = anchored ? ` data-table-anchor='{"x":0,"y":0,"bottom":0,"reference":"paragraph","horizontal":"margin"}'` : '';
+    const html = `<table${placement} data-hwp-table-top-gap="${expectedGap}" style="width:260px;margin-bottom:0"><tbody>` +
       '<tr><th><p>Repeated source header</p></th></tr>' + body + '</tbody></table>';
     const input = await importFile(new File([html], 'Repeat gap.html', { type: 'text/html' }));
     let doc = { ...input.document, content: parseDocumentHtml(input.html!), page: {
@@ -48,15 +51,15 @@ test('native table clearance accompanies every repeated header through editing a
       }
     }
     return { original, expectedGap, states, removedHeaderGap };
-  });
+  }, anchored);
   expect(result.removedHeaderGap).toBeNull();
   for (const state of result.states) {
     expect(state.pages).toBeGreaterThan(2);
     expect(state.tops).toHaveLength(state.pages);
     expect(state.literalRows).toEqual(Array.from({ length: 24 }, (_, index) => `QA row ${index + 1}`));
-    for (const fragment of state.tops) {
+    for (const [index, fragment] of state.tops.entries()) {
       expect(fragment.native).toBe(result.expectedGap);
-      expect(fragment.top).toBeCloseTo(result.expectedGap, 0);
+      expect(fragment.top).toBeCloseTo(anchored && !index ? 0 : result.expectedGap, 0);
     }
   }
   await page.locator('input[type=file]').first().setInputFiles({

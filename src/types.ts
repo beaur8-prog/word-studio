@@ -17,6 +17,8 @@ export interface PageSettings {
   header: string;
   footer: string;
   pageNumbers: boolean;
+  /** First printed decimal page number of this section. Omission continues the preceding section. */
+  pageNumberStart?: number;
   differentFirstPage?: boolean;
   differentOddEven?: boolean;
   firstHeader?: string;
@@ -193,6 +195,15 @@ export function hasUniformTablePageBody(page: PageSettings, occupied?: { top: nu
   if (!hasLiteral) return true;
   return occupied!.top <= margins.top * px && occupied!.bottom <= margins.bottom * px;
 }
+export function printedPageNumber(index: number, initialStart: number | undefined, changes: readonly { index: number; settings: PageSettings }[]) {
+  for (let i = changes.length - 1; i >= 0; i--) {
+    const change = changes[i];
+    if (change.index <= index && change.settings.pageNumberStart !== undefined)
+      return change.settings.pageNumberStart + index - change.index;
+  }
+  return (initialStart ?? 1) + index;
+}
+
 export function pageFurniture(page: PageSettings, number: number, first = number === 1) {
   const prefix = first && page.differentFirstPage ? 'first' : number % 2 === 0 && page.differentOddEven ? 'even' : null;
   return prefix ? { header: page[`${prefix}Header`] ?? '', footer: page[`${prefix}Footer`] ?? '', pageNumbers: page[`${prefix}PageNumbers`] ?? false,

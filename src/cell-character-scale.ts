@@ -4,6 +4,8 @@ import { Plugin, PluginKey } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { characterScaleProperty, parseCharacterScale } from './character-scale';
 
+import { hwpWrapFingerprint, normalizeHwpWrapText, parseHwpSourceWrap } from './hwp-text-advances';
+
 const inlineTags = new Set(['SPAN', 'STRONG', 'B', 'EM', 'I', 'U', 'S', 'DEL', 'MARK']);
 const inlineMarks = new Set(['textStyle', 'bold', 'italic', 'underline', 'strike', 'highlight']);
 const excludedCharacter = /[\t\r\n\p{Bidi_Control}\u0590-\u08ff\ufb1d-\ufeff]/u;
@@ -23,12 +25,14 @@ function hangingIndent(left: number, right: string, first: string): number | nul
     indent < 0 && Math.abs(left + indent) < .05 ? left : null;
 }
 
-export function cellCharacterScaleDimensions(scale: number, hanging = 0) {
+export function cellCharacterScaleDimensions(scale: number, hanging = 0, justifiedRuns = false,
+  indentProperty: 'text-indent' | '--word-cell-scale-indent' = 'text-indent') {
   // Lay out against the width that the scaled glyphs actually have available.
   // The painted box then fits the original cell without changing the strut.
   const factor = scale / 100;
-  const width = `${100 / factor}%`;
-  const horizontal = hanging ? `width:calc(${width} - ${hanging / factor}px);text-indent:${-hanging / factor}px` : `width:${width}`;
+  const percent = `${100 / factor}%`;
+  const width = justifiedRuns ? `calc(${percent} + var(--hwp-cell-run-extra, 0px))` : percent;
+  const horizontal = hanging ? `width:calc(${width} - ${hanging / factor}px);${indentProperty}:${-hanging / factor}px` : `width:${width}`;
   return `${horizontal};transform:scaleX(${factor});transform-origin:left center`;
 }
 
@@ -58,6 +62,30 @@ export function authoredCellParagraphScale(paragraph: HTMLParagraphElement, pres
   return uniformScale(scales);
 }
 
+function sourceHangingScale(value: unknown, text: string, width: number, indent: number | null, scale: number | null) {
+  const proof = parseHwpSourceWrap(value);
+  const line = proof?.scaledCellLine;
+  const runs = proof?.authoredCellRuns;
+  const hanging = runs ? -runs.indent : line?.hanging;
+  if (hanging === undefined || !proof?.cellWidth || proof.ends.length !== 1 || indent === null || scale === null ||
+      scale !== (runs?.scale ?? line?.scale) || Math.abs(indent - hanging) > .1 ||
+      !Number.isFinite(width) || Math.abs(width - proof.cellWidth.outer) > .75 ||
+      normalizeHwpWrapText(text).length !== proof.ends[0] || hwpWrapFingerprint(text) !== proof.fingerprint) return;
+  return { scale, hanging: indent, justifiedRuns: !!runs };
+}
+
+// A source hard break occupies one model position but has no painted width.
+function measuredBreakScale(value: unknown, text: string, width: number, indent: number | null, scale: number | null) {
+  const proof = parseHwpSourceWrap(value);
+  const line = proof?.scaledCellLine;
+  const parts = text.split('\n');
+  if (!line?.hanging || !proof?.cellWidth || parts.length !== 2 || proof.ends.length !== 2 ||
+      normalizeHwpWrapText(parts[0]).length !== proof.ends[0] || normalizeHwpWrapText(text).length !== proof.ends[1] ||
+      hwpWrapFingerprint(text) !== proof.fingerprint || scale !== line.scale || indent === null ||
+      Math.abs(indent - line.hanging) > .1 || !Number.isFinite(width) || Math.abs(width - proof.cellWidth.outer) > .75) return;
+  return { scale, hanging: indent };
+}
+
 function hasExplicitGrid(table: HTMLTableElement) {
   const columns = [...table.querySelectorAll<HTMLTableColElement>(':scope > colgroup > col')];
   return columns.length > 0 && columns.every(column =>
@@ -68,8 +96,8 @@ export function layoutCellCharacterScale(root: HTMLElement) {
   // An explicit table width keeps its grid even when Word's saved layout is
   // autofit. A different cell's span does not change this cell's column.
   for (const cell of root.querySelectorAll<HTMLTableCellElement>('td')) {
-    if (!cell.closest('tr') || cell.rowSpan !== 1 || !cell.children.length ||
-        !cell.firstElementChild?.querySelector(`span[style*="${characterScaleProperty}"]`) ||
+    if (!cell.closest('tr') || !cell.children.length ||
+        !cell.querySelector(`span[style*="${characterScaleProperty}"]`) ||
         ![...cell.children].every(child => child instanceof HTMLParagraphElement)) continue;
     const table = cell.closest('table');
     if (!table || table.dataset.wordTableWidthAuto === 'true') continue;
@@ -85,6 +113,24 @@ export function layoutCellCharacterScale(root: HTMLElement) {
       if (parseFloat(left) && !left.endsWith('px')) return null;
       return hangingIndent(parseFloat(left) || 0, style.marginRight, style.textIndent);
     });
+    const first = paragraphs[0];
+    if (!owner && paragraphs.length === 1 && first.dataset.hwpSourceWrap?.includes('"scaledCellLine"') &&
+        first.querySelector('br') && hasExplicitGrid(table)) {
+      const copy = first.cloneNode(true) as HTMLParagraphElement;
+      for (const br of copy.querySelectorAll('br')) br.replaceWith('\n');
+      const measured = measuredBreakScale(first.dataset.hwpSourceWrap, copy.textContent || '', Number(cell.getAttribute('colwidth')),
+        indents[0], authoredCellParagraphScale(first, true));
+      if (measured) first.style.cssText += ';' + cellCharacterScaleDimensions(measured.scale, measured.hanging);
+    }
+    if (cell.rowSpan !== 1) continue;
+    if (!owner && paragraphs.length > 1) {
+      paragraphs.forEach((p, i) => {
+        if (!/"(?:scaledCellLine|authoredCellRuns)"/.test(p.dataset.hwpSourceWrap ?? '')) return;
+        const measured = sourceHangingScale(p.dataset.hwpSourceWrap, p.textContent || '', Number(cell.getAttribute('colwidth')),
+          indents[i], authoredCellParagraphScale(p));
+        if (measured) p.style.cssText += ';' + cellCharacterScaleDimensions(measured.scale, measured.hanging, measured.justifiedRuns);
+      });
+    }
     if (indents.some(indent => indent === null)) continue;
     const hanging = indents.find(indent => indent) || 0;
     if (hanging && (owner || paragraphs.length !== 1 || !hasExplicitGrid(table))) continue;
@@ -95,12 +141,13 @@ export function layoutCellCharacterScale(root: HTMLElement) {
   }
 }
 
-function nodeScale(paragraph: ProseMirrorNode): number | null {
+function nodeScale(paragraph: ProseMirrorNode, preserveHardBreak = false): number | null {
   const attrs = paragraph.attrs;
   if (attrs.paragraphBorderBox || attrs.wordParagraphBottomBorder || attrs.wordParagraphReflection) return null;
   const scales: number[] = [];
   for (let index = 0; index < paragraph.childCount; index++) {
     const child = paragraph.child(index);
+    if (preserveHardBreak && child.type.name === 'hardBreak') continue;
     if (!child.isText || excludedCharacter.test(child.text || '') || child.marks.some(mark => !inlineMarks.has(mark.type.name))) return null;
     const scale = parseCharacterScale(child.marks.find(mark => mark.type.name === 'textStyle')?.attrs.characterScale);
     if (scale === null || scale === 100) return null;
@@ -118,6 +165,13 @@ function hasExplicitModelGrid(table: ProseMirrorNode) {
   });
 }
 
+function scaleDecoration(from: number, paragraph: ProseMirrorNode, scale: number, hanging = 0, justifiedRuns = false) {
+  // Removing a node decoration clears its inline properties. Keep the authored
+  // text-indent on the paragraph so edits that invalidate the measurement restore it.
+  const style = cellCharacterScaleDimensions(scale, hanging, justifiedRuns, '--word-cell-scale-indent');
+  return Decoration.node(from, from + paragraph.nodeSize, hanging ? { style, 'data-word-cell-scale-hanging': 'true' } : { style });
+}
+
 function cellDecorations(doc: ProseMirrorNode) {
   const decorations: Decoration[] = [];
   doc.descendants((row, position, table) => {
@@ -129,11 +183,30 @@ function cellDecorations(doc: ProseMirrorNode) {
     if (nested && (owner.type.name !== 'tableCell' || owner.attrs.rowspan !== 1 || owner.attrs.colspan !== 1 ||
       table.attrs.cellTablePosition || table.attrs.tableAnchor || !hasExplicitModelGrid(table))) return false;
     row.forEach((cell, offset) => {
-      if (cell.type.name !== 'tableCell' || cell.attrs.rowspan !== 1 || !nested && cell.attrs.colspan !== 1 ||
+      if (cell.type.name !== 'tableCell' || !nested && cell.attrs.colspan !== 1 ||
         !cell.childCount || (cell.childCount > 1 && !hasExplicitModelGrid(table)) ||
         !cell.content.content.every(paragraph => paragraph.type.name === 'paragraph')) return;
       const indents = cell.content.content.map(({ attrs }) =>
         hangingIndent(attrs.indent, attrs.rightIndent || '', attrs.firstLineIndent || ''));
+      const first = cell.firstChild!;
+      if (!nested && cell.childCount === 1 && first.attrs.hwpSourceWrap?.includes('"scaledCellLine"') &&
+          first.content.content.some(node => node.type.name === 'hardBreak') && hasExplicitModelGrid(table)) {
+        const text = first.textBetween(0, first.content.size, '', node => node.type.name === 'hardBreak' ? '\n' : '\ufffc');
+        const measured = measuredBreakScale(first.attrs.hwpSourceWrap, text, Number(cell.attrs.colwidth?.[0]), indents[0], nodeScale(first, true));
+        if (measured) decorations.push(scaleDecoration(position + offset + 2, first, measured.scale, measured.hanging));
+      }
+      if (cell.attrs.rowspan !== 1) return;
+      if (!nested && cell.childCount > 1) {
+        cell.forEach((p, innerOffset, i) => {
+          if (!/"(?:scaledCellLine|authoredCellRuns)"/.test(p.attrs.hwpSourceWrap ?? '')) return;
+          const measured = sourceHangingScale(p.attrs.hwpSourceWrap, p.textContent, Number(cell.attrs.colwidth?.[0]),
+            indents[i], nodeScale(p));
+          if (measured) {
+            const from = position + offset + innerOffset + 2;
+            decorations.push(scaleDecoration(from, p, measured.scale, measured.hanging, measured.justifiedRuns));
+          }
+        });
+      }
       if (indents.some(indent => indent === null)) return;
       const hanging = indents.find(indent => indent) || 0;
       if (hanging && (nested || cell.childCount !== 1 || !hasExplicitModelGrid(table))) return;
@@ -141,7 +214,8 @@ function cellDecorations(doc: ProseMirrorNode) {
       if (scale === null || (hanging && scale >= 100)) return;
       cell.forEach((paragraph, innerOffset) => {
         const from = position + offset + innerOffset + 2;
-        decorations.push(Decoration.node(from, from + paragraph.nodeSize, { style: cellCharacterScaleDimensions(scale, hanging) }));
+        decorations.push(scaleDecoration(from, paragraph, scale, hanging,
+          typeof paragraph.attrs.hwpSourceWrap === 'string' && paragraph.attrs.hwpSourceWrap.includes('"authoredCellRuns"')));
       });
     });
   });

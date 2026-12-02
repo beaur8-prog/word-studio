@@ -98,6 +98,19 @@ test(`uniform character scales in an explicit ${type} table wrap within their ph
       expect(scope[1].lines).toBe(2);
       expect(scope[0].outside).toBeLessThan(.25);
     }
+    if (type === 'fixed' && stage === 0) {
+      const hanging = editor.locator('tr').nth(4).locator('td > p');
+      await hanging.evaluate(p => {
+        const root = p.closest('.ProseMirror') as HTMLElement & { editor: import('@tiptap/core').Editor };
+        const at = root.editor.view.posAtDOM(p, 0) + 1;
+        root.editor.chain().setTextSelection(at).insertContent({ type: 'hardBreak' }).run();
+      });
+      await expect(hanging.locator('br:not(.ProseMirror-trailingBreak)')).toHaveCount(1);
+      await expect(hanging).toHaveCSS('transform', 'none');
+      expect(await hanging.evaluate(p => parseFloat(getComputedStyle(p).textIndent))).toBeCloseTo(-209 / 15, 2);
+      await editor.evaluate(el => (el as HTMLElement & { editor: import('@tiptap/core').Editor }).editor.commands.undo());
+      await expect(hanging).toHaveCSS('transform', 'matrix(0.9, 0, 0, 1, 0, 0)');
+    }
     if (stage === 2) break;
     const targetTable = editor.locator(nested ? 'table table' : 'table').first();
     const cell = targetTable.locator(':scope > tbody > tr').first().locator(':scope > td > p').last();

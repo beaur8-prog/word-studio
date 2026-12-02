@@ -81,6 +81,37 @@ test('witnessed HWP nested cuts preserve a logical merged table through DOCX sav
   }
 });
 
+test('keeps witnessed paragraph spacing when nested tables stay intact', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { hwpNestedLayoutFingerprint, hwpNestedParagraphToken, hwpNestedTableToken,
+      hwpNestedTableLayoutAttribute } = await import('/src/hwp-nested-table-layout.ts');
+    const { layoutHwpNestedTables } = await import('/src/hwp-nested-table-print.ts');
+    const root = document.createElement('div');
+    root.innerHTML = '<table><tr><td><p>First</p><p>Second</p>'
+      + '<table><colgroup><col></colgroup><tr><td><p>Nested</p></td></tr></table><p>Last</p></td></tr></table>';
+    const proof = { blocks: 4, fingerprint: hwpNestedLayoutFingerprint([
+      hwpNestedParagraphToken('First'), hwpNestedParagraphToken('Second'),
+      hwpNestedTableToken(1, 1), hwpNestedParagraphToken('Last'),
+    ]), gaps: [[0, 6.65, 13.35, null]], cuts: [] };
+    root.querySelector('table')!.setAttribute(hwpNestedTableLayoutAttribute, JSON.stringify(proof));
+    const outcomes = [];
+    for (const change of ['original', 'text edit', 'margin edit']) {
+      const copy = root.cloneNode(true) as HTMLElement;
+      const first = copy.querySelector('p')!;
+      if (change === 'text edit') first.append(' edited');
+      if (change === 'margin edit') first.style.marginBottom = '9px';
+      layoutHwpNestedTables(copy);
+      outcomes.push([first.style.marginBottom, copy.querySelectorAll('table').length, copy.textContent]);
+    }
+    return outcomes;
+  });
+  expect(result).toEqual([
+    ['20px', 2, 'FirstSecondNestedLast'], ['', 2, 'First editedSecondNestedLast'],
+    ['9px', 2, 'FirstSecondNestedLast'],
+  ]);
+});
+
 test('native export restores only the faces supplied for pagination', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {
@@ -117,4 +148,16 @@ test('native export restores only the faces supplied for pagination', async ({ p
   expect(result.sizes).toEqual(['12px', '12px']);
   expect(result.text).toBe('조판용 원래 글꼴');
   expect(result.markers).toBe(0);
+});
+
+
+test('keeps editable paragraph spacing separate from a nested table trailing gap', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { sourceNestedParagraphMargins } = await import('/src/hwp/source-nested-table-layout');
+    const proof = { blocks: 5, fingerprint: '0000000000000000', cuts: [],
+      gaps: [[0, 6.65, 13.35, null], [1, 11.35, 0, null], [3, 0, 13.35, 10.57]] };
+    return Array.from(sourceNestedParagraphMargins(JSON.stringify(proof)) ?? []);
+  });
+  expect(result).toEqual([[0, { after: 6.65 }], [1, { before: 13.35, after: 11.35 }]]);
 });

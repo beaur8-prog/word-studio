@@ -5,18 +5,18 @@ import { strFromU8 } from 'fflate';
 import { serializedParts } from './serialized-parts';
 import { hwpBookmark, hwpPageReferenceLink, hwpTabAttribute, hwpTabDefinitions } from './text-navigation';
 import type { DocumentTabStop } from '../document-tabs';
-import { preserveHwpSourceSpaces, restoreScriptFonts, sourceFontRuns, type HwpScriptTypography } from './script-fonts';
+import { hwpRunObject, preserveHwpSourceSpaces, restoreMixedCellTracking, restoreScriptFonts, restoreUniformCellTracking, sourceFontRuns, type HwpScriptTypography } from './script-fonts';
 import { restoreHwpFixedSpaces } from './fixed-spaces';
 
 export type CellPath = { controlIndex: number; cellIndex: number; cellParaIndex: number }[];
 type Equation = { script: string; fontSize: number; color: number; width: number; height: number };
 type PageReference = { target: string; start: number; end: number };
 export type SerializedControl = { offset: number; kind: string; numberType?: string; emptyHeader?: boolean; binaryItem?: string; noteId?: string; noteLabel?: string; bookmarkName?: string; fieldType?: string; fieldId?: string; boxedDigit?: string; circledNumber?: string; fieldArgument?: string };
-export type SerializedTablePolicy = { pageBreak: 'NONE' | 'TABLE' | 'CELL'; repeatHeader: boolean; treatAsChar?: boolean };
+export type SerializedTablePolicy = { pageBreak: 'NONE' | 'TABLE' | 'CELL'; repeatHeader: boolean; treatAsChar?: boolean; outerLeft?: number };
 type CellContent = { equations: Equation[]; controls: SerializedControl[]; breaks: number[]; pageReference?: PageReference; fixedSpaces?: number[]; tabStops?: DocumentTabStop[]; tablePolicies?: (SerializedTablePolicy | undefined)[] };
 type Paragraph = { key: string; tables: number; cell: boolean; offset: number; tabRef: string; width: number; tabCell?: Cell };
 type Cell = { key: string; paragraphs: number; width?: number };
-type Table = { key: string; cells: number; policy?: SerializedTablePolicy };
+type Table = { key: string; cells: number; policy?: SerializedTablePolicy; inlineAtLeft?: boolean };
 type Frame = { name: string; paragraph?: Paragraph; table?: Table; cell?: Cell; equation?: Equation; control?: SerializedControl; referenceArgument?: SerializedControl };
 const fragment = (html: string) => html.match(/<!--StartFragment-->([\s\S]*?)<!--EndFragment-->/)?.[1].trim() ?? html;
 export const entities = (text: string) => text.replace(/&(?:amp|lt|gt|quot|apos|#\d+|#x[\da-f]+);/gi, value => {
@@ -144,6 +144,10 @@ export function cellContents(doc: HwpDocument, files = serializedParts(doc)): Ma
       } else if (name === 'pos' && parent?.name === 'tbl' && frame.table?.policy) {
         const inline = attr('treatAsChar');
         if (inline === '0' || inline === '1') frame.table.policy.treatAsChar = inline === '1';
+        frame.table.inlineAtLeft = inline === '1' && attr('horzAlign') === 'LEFT' && attr('horzOffset') === '0';
+      } else if (name === 'outMargin' && parent?.name === 'tbl' && frame.table?.inlineAtLeft && frame.table.policy) {
+        const left = Number(attr('left'));
+        if (Number.isSafeInteger(left) && left > 0) frame.table.policy.outerLeft = left;
       } else if (name === 'tc' && frame.table) {
         frame.cell = { key: `${frame.table.key}/c${frame.table.cells++}`, paragraphs: 0 };
       } else if (name === 'cellSz' && frame.cell) {
@@ -228,12 +232,28 @@ export function restoreCellContent(doc: HwpDocument, section: number, para: numb
   const fontCache = new Map<number, HwpScriptTypography>();
   const scriptFonts = (content: string, path: CellPath, key: string) => {
     // Do not tokenize inline object payloads or guess text/control offsets.
-    if (/<(?:img|table)\b|<!--\s*rhwp:/i.test(content)) return content;
+    if (hwpRunObject.test(content)) return content;
     try {
       const json = JSON.stringify(path), text = doc.getTextInCellByPath(section, para, json, 0, 0xffffffff);
       if (!text) return content;
       const runs = sourceFontRuns(doc.getCharShapeRunsInCellByPath(section, para, json, 0, [...text].length), 0, text,
         offset => JSON.parse(doc.getCellCharPropertiesAtByPath(section, para, json, offset)), fontCache);
+      const cell = path[0];
+      const singleShapeTail = cell.cellParaIndex > 0 && runs.length === 1 &&
+        runs[0].start === 0 && runs[0].end === text.length;
+      const mixedFirst = cell.cellParaIndex === 0 && runs.length > 1;
+      if (path.length === 1 && (singleShapeTail || mixedFirst) && /letter-spacing:-[\d.]+px/.test(content) &&
+          cell.cellParaIndex + 1 === doc.getCellParagraphCount(section, para, tableControl, cell.cellIndex)) {
+        const paragraph = JSON.parse(doc.getCellParaPropertiesAt(section, para, tableControl, cell.cellIndex, cell.cellParaIndex));
+        if (paragraph.indent < 0 && paragraph.alignment === 'justify') {
+          const metrics = JSON.parse(doc.getParagraphLineMetrics(section, para, json));
+          if (metrics.stored && metrics.controlCount === 0) {
+            const read = (offset: number) => JSON.parse(doc.getCellCharPropertiesAtByPath(section, para, json, offset));
+            if (singleShapeTail && metrics.lines?.length > 1) content = restoreUniformCellTracking(content, text, read(0));
+            if (mixedFirst && metrics.lines?.length === 1) content = restoreMixedCellTracking(content, text, runs, read);
+          }
+        }
+      }
       const scripts = preserveHwpSourceSpaces(restoreScriptFonts(content, text, runs, false, latinFaces), text, runs, fontSpace,
         () => doc.getParagraphLineMetrics(section, para, json));
       return restoreHwpFixedSpaces(scripts, text, metadata().get(key)?.fixedSpaces ?? []);

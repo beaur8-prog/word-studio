@@ -1,4 +1,8 @@
+import { activeHwpWordSpace, hwpWordSpaceAttribute } from './hwp-word-space';
+import { authoredTrackingTwips, hwpSourceTrackingAttribute } from './hwp/source-tracking';
+import { isHwpInlineBorderMode } from './hwp-table-border-mode';
 import { activeHwpLatinFont, hwpLatinFontAttribute } from './hwp-latin-font';
+import { measuredGridAttribute, validMeasuredGrid } from './hwp-measured-grid';
 import { hwpNativeGridAttribute, parseHwpNativeGrid } from './hwp-native-grid';
 import { hwpRelatedTableLayoutAttribute, parseHwpRelatedTableLayout } from './hwp-related-table-layout';
 import { hwpNestedTableLayoutAttribute, parseHwpNestedTableLayout } from './hwp-nested-table-layout';
@@ -146,6 +150,23 @@ export const ImportedFormat = Extension.create({
         default: null, parseHTML: (el: HTMLElement) => el.style.letterSpacing || null,
         renderHTML: (a: Record<string, unknown>) => css('letter-spacing', a.letterSpacing) ? { style: `letter-spacing:${css('letter-spacing', a.letterSpacing)}` } : {},
       },
+      hwpWordSpace: { default: null,
+        parseHTML: (el: HTMLElement) => activeHwpWordSpace(el.getAttribute(hwpWordSpaceAttribute),
+          el.style.fontFamily, el.style.fontSize, el.style.letterSpacing, false, el.style.getPropertyValue(characterScaleProperty))?.value ?? null,
+        renderHTML: (a: Record<string, unknown>) => {
+          const space = activeHwpWordSpace(a.hwpWordSpace, a.fontFamily, a.fontSize, a.letterSpacing, false, a.characterScale);
+          return space ? { [hwpWordSpaceAttribute]: space.value, style: `word-spacing:${space.delta / 20}pt` } : {};
+        },
+      },
+      hwpSourceTracking: { default: null,
+        parseHTML: (el: HTMLElement) => {
+          // Script-specific font spans inherit the enclosing native character shape.
+          const source = el.closest(`span[${hwpSourceTrackingAttribute}]`)?.getAttribute(hwpSourceTrackingAttribute);
+          return authoredTrackingTwips(source, el.style.fontSize, el.style.letterSpacing) !== undefined ? source : null;
+        },
+        renderHTML: (a: Record<string, unknown>) => authoredTrackingTwips(a.hwpSourceTracking, a.fontSize, a.letterSpacing) !== undefined
+          ? { [hwpSourceTrackingAttribute]: a.hwpSourceTracking } : {},
+      },
       hwpLatinFont: { default: null,
         parseHTML: (el: HTMLElement) => {
           const source = el.getAttribute(hwpLatinFontAttribute);
@@ -183,6 +204,13 @@ export const ImportedFormat = Extension.create({
         hwpKeptTablePage: { default: null,
           parseHTML: (el: HTMLElement) => hwpKeptTablePage(el.dataset.hwpKeptTablePage) ?? null,
           renderHTML: (a: Record<string, unknown>) => hwpKeptTablePage(a.hwpKeptTablePage) ? { 'data-hwp-kept-table-page': a.hwpKeptTablePage } : {} },
+        hwpMeasuredGrid: { default: null,
+          parseHTML: (el: HTMLElement) => {
+            const value = el.getAttribute(measuredGridAttribute);
+            return validMeasuredGrid(value) ? value : null;
+          },
+          renderHTML: (a: Record<string, unknown>) => validMeasuredGrid(a.hwpMeasuredGrid)
+            ? { [measuredGridAttribute]: a.hwpMeasuredGrid } : {} },
         hwpNativeGrid: { default: null,
           parseHTML: (el: HTMLElement) => {
             const value = el.getAttribute(hwpNativeGridAttribute);
@@ -221,15 +249,18 @@ export const ImportedFormat = Extension.create({
           renderHTML: (a: Record<string, unknown>) => parseHwpTableContinuation(a.hwpTableContinuation)
             ? { 'data-hwp-table-continuation': a.hwpTableContinuation } : {} },
         hwpCenteredBorders: { default: null,
-          parseHTML: (el: HTMLElement) => el.dataset.hwpCenteredBorders === 'inline' || el.dataset.hwpCenteredBorders === 'continuation'
+          parseHTML: (el: HTMLElement) => isHwpInlineBorderMode(el.dataset.hwpCenteredBorders) || el.dataset.hwpCenteredBorders === 'continuation'
             ? el.dataset.hwpCenteredBorders : el.dataset.hwpCenteredBorders === 'true' || null,
-          renderHTML: (a: Record<string, unknown>) => a.hwpCenteredBorders === true || a.hwpCenteredBorders === 'inline' || a.hwpCenteredBorders === 'continuation'
+          renderHTML: (a: Record<string, unknown>) => a.hwpCenteredBorders === true || isHwpInlineBorderMode(a.hwpCenteredBorders) || a.hwpCenteredBorders === 'continuation'
             ? { 'data-hwp-centered-borders': String(a.hwpCenteredBorders) } : {} },
+        hwpHeaderEdge: { default: null, parseHTML: el => el.dataset.hwpHeaderEdge === 'true' || null,
+          renderHTML: attrs => attrs.hwpHeaderEdge === true ? { 'data-hwp-header-edge': 'true' } : {} },
         hwpTableTopGap: { default: null,
           parseHTML: (el: HTMLElement) => hwpTableTopGap(el.dataset.hwpTableTopGap) ?? null,
           renderHTML: (a: Record<string, unknown>) => {
-            const gap = !tableAnchor(a.tableAnchor) && hwpTableTopGap(a.hwpTableTopGap);
-            return gap ? { 'data-hwp-table-top-gap': String(gap), style: `margin-top:${gap}px` } : {};
+            const anchor = tableAnchor(a.tableAnchor), gap = hwpTableTopGap(a.hwpTableTopGap, anchor);
+            if (!gap) return {};
+            return { 'data-hwp-table-top-gap': String(gap), ...(!anchor ? { style: `margin-top:${gap}px` } : {}) };
           },
         },
         tableAlignment: { default: null, parseHTML: (el: HTMLElement) => el.style.marginLeft === 'auto' ? el.style.marginRight === 'auto' ? 'center' : 'right' : null,
@@ -250,15 +281,29 @@ export class StudioTableView extends TableView {
     if (this.node.attrs.wordTableWidthAuto === true) this.table.dataset.wordTableWidthAuto = 'true'; else delete this.table.dataset.wordTableWidthAuto;
     const layout = this.node.attrs.wordTableLayout;
     if (layout === 'fixed' || layout === 'autofit') this.table.dataset.wordTableLayout = layout; else delete this.table.dataset.wordTableLayout;
+    const { hwpMeasuredGrid, hwpNativeGrid } = this.node.attrs;
+    if (validMeasuredGrid(hwpMeasuredGrid) && hwpMeasuredGrid.split(' ').length === 3 && parseHwpNativeGrid(hwpNativeGrid)) {
+      this.table.setAttribute(measuredGridAttribute, hwpMeasuredGrid);
+      this.table.setAttribute(hwpNativeGridAttribute, hwpNativeGrid);
+    } else {
+      this.table.removeAttribute(measuredGridAttribute);
+      this.table.removeAttribute(hwpNativeGridAttribute);
+    }
     const anchor = tableAnchor(this.node.attrs.tableAnchor);
     if (cellTablePosition(this.node.attrs.cellTablePosition)) this.table.dataset.cellTablePosition = this.node.attrs.cellTablePosition;
     else delete this.table.dataset.cellTablePosition;
     const firstRow = this.node.firstChild;
     const repeated = firstRow?.childCount && firstRow.content.content.every(cell => cell.type.name === 'tableHeader');
-    const gap = repeated && !anchor && hwpTableTopGap(this.node.attrs.hwpTableTopGap);
+    if (repeated && anchor?.reference === 'paragraph' && !anchor.wrap && this.node.attrs.hwpHeaderEdge === true)
+      this.table.dataset.hwpHeaderEdge = 'true';
+    else delete this.table.dataset.hwpHeaderEdge;
+    const gap = repeated && hwpTableTopGap(this.node.attrs.hwpTableTopGap, anchor);
     if (gap) this.table.dataset.hwpTableTopGap = String(gap); else delete this.table.dataset.hwpTableTopGap;
     const centered = this.node.attrs.hwpCenteredBorders;
-    const inlineGrid = centered === 'inline' && !anchor;
+    const inlineGrid = isHwpInlineBorderMode(centered) && !anchor;
+    const leading = centered === 'initialFormRows' && !anchor ? hwpInlineTableTop(this.node.attrs.hwpInlineTableTop) : undefined;
+    if (leading !== undefined) this.dom.style.setProperty('--hwp-first-table-top', `${leading / 75}px`);
+    else this.dom.style.removeProperty('--hwp-first-table-top');
     const repeatedGrid = repeated && (!anchor || anchor.reference === 'paragraph' && !anchor.wrap);
     if (inlineGrid || repeatedGrid && (centered === true || centered === 'inline' || centered === 'continuation'))
       this.table.dataset.hwpCenteredBorders = String(centered);

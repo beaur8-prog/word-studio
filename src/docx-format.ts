@@ -1,3 +1,5 @@
+import { compoundCellBorder } from './cell-compound-borders';
+import { cellDiagonals, parseCellDiagonal } from './cell-diagonals';
 import { paragraphTextAlignment } from './paragraph-text-alignment';
 import { isWordNumberingTabPosition, normalizeWordNumberingTabs } from './document-tabs';
 import type JSZip from 'jszip';
@@ -559,16 +561,23 @@ export function decorateCell(cell: HTMLElement, source: Element, tableLayers: (E
   const vertical = val(child(props, 'vAlign'));
   cell.style.verticalAlign = vertical === 'center' ? 'middle' : vertical === 'bottom' ? 'bottom' : 'top';
   const borders = child(props, 'tcBorders');
+  for (const {edge, attribute} of cellDiagonals) {
+    const line = child(borders, edge);
+    const value = val(line, 'sz') + ' ' + (val(line, 'color') || 'auto');
+    if (val(line) === 'single' && parseCellDiagonal(value)) cell.setAttribute(attribute, value);
+  }
   const margins = child(props, 'tcMar');
   for (const side of ['top', 'right', 'bottom', 'left']) {
     const edge = side === 'top' ? rowIndex === 0 : side === 'bottom' ? rowIndex + (Number(cell.getAttribute('rowspan')) || 1) >= rows.length : side === 'left' ? offset === 0 : offset + span(source) >= grid.length;
     const border = child(borders, side) ?? child(borders, side === 'left' ? 'start' : side === 'right' ? 'end' : side)
       ?? inherited('tblBorders', edge ? side : ['top', 'bottom'].includes(side) ? 'insideH' : 'insideV');
     const styles: Record<string, string> = { single: 'solid', dashed: 'dashed', dashSmallGap: 'dashed', dotted: 'dotted', double: 'double', nil: 'none', none: 'none' };
-    const kind = border ? styles[val(border)] ?? 'solid' : 'none';
+    const compound = compoundCellBorder(val(border));
+    if (compound) cell.setAttribute('data-word-compound-' + side, compound);
+    const kind = compound ? 'double' : border ? styles[val(border)] ?? 'solid' : 'none';
     // OOXML double sz describes each stroke; CSS includes both strokes and
     // the intervening gap in its total border width.
-    const width = (Number(val(border, 'sz')) / 8 || .75) * (kind === 'double' ? 3 : 1);
+    const width = (Number(val(border, 'sz')) / 8 || .75) * (compound ? 2 : kind === 'double' ? 3 : 1);
     cell.style.setProperty(`border-${side}`, `${kind === 'none' ? 0 : width}pt ${kind} ${hex(val(border, 'color')) || '#000000'}`);
     const alternate = side === 'left' ? 'start' : side === 'right' ? 'end' : side;
     const margin = child(margins, side) ?? child(margins, alternate) ?? inherited('tblCellMar', side) ?? inherited('tblCellMar', alternate);

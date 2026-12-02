@@ -14,7 +14,7 @@ function load(source) {
   return loaded.exports;
 }
 
-const { preserveHwpBodyLineEnds, preserveHwpSourceSpaces, restoreScriptFonts, restoreUniformLatinMetrics, sourceFontRuns } =
+const { preserveHwpBodyLineEnds, preserveHwpSourceSpaces, restoreScriptFonts, restoreUniformCellTracking, restoreUniformLatinMetrics, sourceFontRuns } =
   load(path.join(__dirname, '../src/hwp/script-fonts.ts'));
 const fonts = ['Hangul Face', 'Latin Face', 'Hanja Face', 'Kana Face', 'Other Face', 'Symbol Face', 'User Face'];
 const run = text => [{ start: 0, end: text.length, fonts }];
@@ -84,6 +84,20 @@ test('native scalar offsets are converted to UTF-16 after supplementary Unicode'
 test('inline objects keep their original fragment even if visible text alone matches', () => {
   const html = '<p><span>abc</span><img src="data:image/png;base64,' + 'AAAA'.repeat(40000) + '"></p>';
   assert.equal(restoreScriptFonts(html, 'abc', run('abc')), html);
+});
+
+test('a cell column definition has no text advance in a character-shape run', () => {
+  const marker = '<!-- rhwp: 셀 안 ColumnDef 컨트롤은 클립보드 HTML 내보내기 미지원 - 경고: 내용 생략됨 -->';
+  const text = '표 안의 글자';
+  const run = [{ start: 0, end: text.length, fonts: Array(7).fill('Test Gothic'), widths: Array(7).fill(97) }];
+  for (const html of [`<p>${marker}<span>${text}</span></p>`, `<p><span>${text}</span></p>${marker}`]) {
+    const formatted = restoreScriptFonts(html, text, run);
+    assert.ok(formatted.includes('--word-character-scale:97;'));
+    assert.equal(formatted.replace('<span style="--word-character-scale:97;">' + text + '</span>', text), html);
+    assert.equal(restoreScriptFonts(html, text + '!', run), html);
+    const withField = html.replace(marker, marker + '<!-- rhwp: 셀 안 Field 컨트롤 -->');
+    assert.equal(restoreScriptFonts(withField, text, run), withField);
+  }
 });
 
 
@@ -179,6 +193,11 @@ test('a hanging body witness agrees with both stored and painted HWP starts, inc
   const { fingerprint, ends, authoredBodyLines, ...other } = metadata(witnessed);
   assert.deepEqual(authoredBodyLines, { origin:witness.origin, width:642.5, hanging:42, size:20, pitch:34 });
   assert.deepEqual(other, {});
+  const continued = { ...witness, continuedBody: true,
+    painted: [witness.painted[0], { y: 60, charStart: 10 }] };
+  assert.deepEqual(metadata(preserveHwpBodyLineEnds(html, text, read, continued)).authoredBodyLines, authoredBodyLines);
+  const wrongPitch = () => JSON.stringify({ ...stored, lines: [stored.lines[0], { ...stored.lines[1], verticalPosition: 50 }] });
+  assert.equal(preserveHwpBodyLineEnds(html, text, wrongPitch, continued), html);
   const old = { fingerprint, ends, bodyWidth:642.4, origin:{page:2,x:75.6,y:239.9} };
   const withProof = data => html.replace('<p>', '<p data-hwp-source-wrap="' + JSON.stringify(data).replace(/"/g, '&quot;') + '">');
   assert.deepEqual(metadata(preserveHwpBodyLineEnds(withProof(old), text, read, witness)), { ...old, authoredBodyLines });
@@ -191,4 +210,71 @@ test('a hanging body witness agrees with both stored and painted HWP starts, inc
   assert.equal(preserveHwpBodyLineEnds(html, text, read, {
     ...witness, painted: [witness.painted[0], { y: 276, charStart: 10 }],
   }), html);
+});
+
+test('a uniform HWP character shape resolves an exact DOCX twip lost by the HTML bridge', () => {
+  const text = '  들여쓴 한글 문장';
+  const html = '<p><span style="font-size:11pt;letter-spacing:-0.7px;">' + text + '</span></p>';
+  const shape = { fontSize: 1100, relativeSizes: Array(7).fill(100), spacings: Array(7).fill(-5) };
+  assert.equal(restoreUniformCellTracking(html, text, shape), html.replace('<span ', '<span data-hwp-source-tracking="1100:-11" '));
+  for (const different of [
+    { ...shape, fontSize: 1050 }, { ...shape, spacings: [-5, -4, -5, -5, -5, -5, -5] },
+    { ...shape, relativeSizes: Array(7).fill(90) }, { ...shape, spacings: [] },
+  ]) assert.equal(restoreUniformCellTracking(html, text, different), html);
+  for (const changed of [html.replace('-0.7px', '-0.6px'), html.replace('11pt', '10pt'),
+    html.replace('한글', '</span><span>한글'), html.replace('문장', '수정')])
+    assert.equal(restoreUniformCellTracking(changed, text, shape), changed);
+});
+
+test('DOCX uses authored twips only while the corresponding HWP run formatting is active', () => {
+  const { authoredTrackingTwips } = load(path.join(__dirname, '../src/hwp/source-tracking.ts'));
+  assert.equal(authoredTrackingTwips('1100:-11', '11pt', '-0.7px'), -11);
+  for (const [source, size, spacing] of [
+    [null, '11pt', '-0.7px'], ['1100:-11', '12pt', '-0.7px'],
+    ['1100:-11', '11pt', '-0.6px'], ['1100:-11', '11pt', '-0.55pt'],
+    ['0:-11', '0pt', '-0.7px'], ['1100:-12', '11pt', '-0.7px'],
+  ]) assert.equal(authoredTrackingTwips(source, size, spacing), undefined);
+});
+
+test('single-line cells retain distinct authored tracking on complete literal script runs', () => {
+  const { restoreMixedCellTracking } = load(path.join(__dirname, '../src/hwp/script-fonts.ts'));
+  const { authoredTrackingTwips } = load(path.join(__dirname, '../src/hwp/source-tracking.ts'));
+  const parts = ['1. ', '예시𠀀', ' 끝'];
+  const distances = [-0.7, -2.3, -1.9], percentages = [-5, -16, -13];
+  const html = '<p>' + parts.map((part, i) =>
+    '<span style="font-size:11pt;letter-spacing:' + distances[i] + 'px">' + part + '</span>').join('') + '</p>';
+  const text = parts.join(''), ranges = [{start:0,end:3},{start:3,end:7},{start:7,end:9}];
+  const shapes = percentages.map(percent => ({
+    fontSize:1100, relativeSizes:Array(7).fill(100), spacings:Array(7).fill(percent), ratios:Array(7).fill(95),
+  }));
+  const offsets = [];
+  const original = index => { offsets.push(index); return shapes[[0,3,6].indexOf(index)]; };
+  const output = restoreMixedCellTracking(html, text, ranges, original);
+  assert.deepEqual(offsets, [0,3,6]);
+  const values = [...output.matchAll(/ data-hwp-source-tracking="([^"]*)"/g)].map(match => match[1]);
+  assert.deepEqual(values, ['1100:-11','1100:-35.2','1100:-28.6']);
+  assert.deepEqual(values.map((v,i) => authoredTrackingTwips(v, '11pt', distances[i]+'px')), [-11,-35,-29]);
+  assert.equal(output.replace(/ data-hwp-source-tracking="[^"]*"/g,''), html);
+  assert.equal(restoreMixedCellTracking(html, text, ranges, () => shapes[0]), html);
+  assert.equal(restoreMixedCellTracking(html, text, ranges, i => ({...original(i), ratios:[95,90,95,95,95,95,95]})), html);
+  assert.equal(restoreMixedCellTracking(html, text, [{start:0,end:2},...ranges.slice(1)], original), html);
+  assert.equal(restoreMixedCellTracking(html, text+'!', ranges, original), html);
+});
+
+test('unrounded cell ink needs matching native height, both paddings, and one intact stored line', () => {
+  const { sourceIntactCellInkHeight } = load(path.join(__dirname, '../src/hwp/source-cell-terminal.ts'));
+  const cell = {height:2232, paddingTop:566, paddingBottom:566};
+  const box = {pageIndex:3, y:978.5, h:29.8}, ink = {page:3, y:986, h:14.7};
+  const em = 1100/75, stored = {textStart:0, height:em, textHeight:em};
+  const metric = {stored:true, controlCount:0, lines:[stored]};
+  const check = (source, bounds=box, lines=[ink], shape=cell) => sourceIntactCellInkHeight(
+    () => JSON.stringify(source), shape, 1100, bounds, lines);
+  assert.equal(check(metric), em);
+  for (const data of [{...metric, stored:false},{...metric,controlCount:1},{...metric,lines:[stored,stored]},
+    {...metric,lines:[{...stored,textHeight:14.7}]}]) assert.equal(check(data), undefined);
+  assert.equal(check(metric, {...box,h:30}), undefined);
+  assert.equal(check(metric, box, [{...ink,page:0}]), undefined);
+  assert.equal(check(metric, box, [{...ink,y:987}]), undefined);
+  assert.equal(check(metric, box, [ink], {...cell,height:2250}), undefined);
+  assert.equal(sourceIntactCellInkHeight(() => '{', cell, 1100, box, [ink]), undefined);
 });
