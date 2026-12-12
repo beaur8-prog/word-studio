@@ -741,6 +741,42 @@ test('nonvisual cell controls warn without inserting visible text or dropping re
   } finally { doc.free(); }
 });
 
+test('text box watermarks paint behind text and take opacity only from a unique matching print image', async () => {
+  const { HwpDocument, editableHwp } = await setup;
+  const source = HwpDocument.createEmpty();
+  try {
+    require('./hwp-shape-fixture.cjs').populateShapes(source);
+    const doc = new HwpDocument(source.exportHwp());
+    try {
+      const original = doc.getPageLayerTreeWithProfile.bind(doc);
+      const base64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==';
+      doc.getPageLayerTreeWithProfile = (...args) => {
+        const tree = JSON.parse(original(...args));
+        function inject(node) {
+          if (node.groupKind?.kind === 'textBox') node.children.push({ kind: 'leaf', ops: [{
+            type: 'image', mime: 'image/png', base64, bbox: { x: 20, y: 30, width: 40, height: 50 },
+            wrap: 'behindText', watermark: { preset: 'custom' },
+          }] });
+          node.children?.forEach(inject);
+          if (node.child) inject(node.child);
+        }
+        inject(tree.root);
+        return JSON.stringify(tree);
+      };
+      const group = `<g opacity="0.23"><image x="20.0001" y="30" width="40" height="50" preserveAspectRatio="none" href="data:image/png;base64,${base64}"/></g>`;
+      for (const [svg, matched] of [[group, true], [group + group, false], [group.replace(base64, 'AAAA'), false],
+        [group.replace('20.0001', '21'), false]]) {
+        doc.renderPageSvgWithProfile = () => '<svg>' + svg + '</svg>';
+        const html = editableHwp(doc).html;
+        const box = [...html.matchAll(/data-hwp-object="([^"]+)"/g)].map(m => m[1].replaceAll('&quot;', '"'))
+          .find(s => s.includes('"watermark"'));
+        assert.ok(box && box.indexOf('"watermark"') < box.indexOf('"textRun"'));
+        assert.equal(box.includes('"opacity":0.23'), matched);
+      }
+    } finally { doc.free(); }
+  } finally { source.free(); }
+});
+
 test('floating shapes keep isolated drawing subtrees and body anchors despite colliding header indexes', async () => {
   const { HwpDocument, editableHwp } = await setup;
   const source = HwpDocument.createEmpty();

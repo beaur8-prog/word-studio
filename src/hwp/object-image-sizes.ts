@@ -2,6 +2,31 @@ import type { HwpDocument } from '@rhwp/core';
 import { strFromU8, unzipSync } from 'fflate';
 import { elementRanges } from './markup-ranges';
 
+// The print layer exposes the watermark preset but omits its actual opacity.
+// Only read numeric paint data from RHWP's own SVG, never render foreign markup.
+export function watermarkOpacities(svg: string) {
+  const candidates: { opacity: number; rect: number[]; start: number }[] = [];
+  const pattern = /<g opacity="([0-9.]+)">\s*<image x="([^"]+)" y="([^"]+)" width="([^"]+)" height="([^"]+)"[^>]{0,256}?\shref="data:/g;
+  for (const match of svg.matchAll(pattern)) {
+    const opacity = Number(match[1]), rect = match.slice(2, 6).map(Number);
+    if (opacity >= 0 && opacity <= 1 && rect.every(Number.isFinite))
+      candidates.push({ opacity, rect, start: match.index! + match[0].length });
+    if (candidates.length > 1024) throw Error('Too many watermark images');
+  }
+  return (bounds: { x: number; y: number; width: number; height: number }, mime: string, base64: string) => {
+    const coords = [bounds.x, bounds.y, bounds.width, bounds.height];
+    const prefix = mime + ';base64,';
+    let result: number | undefined;
+    for (const { rect, start, opacity } of candidates) {
+      if (!coords.every((v, i) => Math.abs(v - rect[i]) < .001) || !svg.startsWith(prefix, start) ||
+          !svg.startsWith(base64, start + prefix.length) || svg[start + prefix.length + base64.length] !== '"') continue;
+      if (result !== undefined) return;
+      result = opacity;
+    }
+    return result;
+  };
+}
+
 /** Older binary pictures omit originalSizeHu in the drawing API. Resolve their
  * declared creation size from the normalized source, requiring exact asset
  * bytes and one unambiguous size. Never infer a size from the page bbox. */

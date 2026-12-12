@@ -25,7 +25,7 @@ import type { HwpLayoutMetadata } from './layout-metadata';
 import { cellContents, matchesHwpUrl, restoreCellContent, restoreHardLineBreaks, entities, type CellPath } from './cell-content';
 import { serializedParts } from './serialized-parts';
 import { olePreview } from './ole-preview';
-import { objectImageSizes } from './object-image-sizes';
+import { objectImageSizes, watermarkOpacities } from './object-image-sizes';
 import { headerDefinitions, headerPreviewPage, headerLayer, hiddenStories, sourcePageNumberRestarts, editableHeaderStories, initialBlankHeaderStory, initialPageNumberStory } from './header-stories';
 import { stageHwpFields } from './export-fields';
 import { importHwpNotes, stageHwpNotes } from './note-stories';
@@ -2449,6 +2449,7 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
     }
   };
   let originalObjectImageSize: ReturnType<typeof objectImageSizes> | undefined;
+  let watermarkPage: { page: number; lookup: ReturnType<typeof watermarkOpacities> } | undefined;
   const objectImageBytes = new Map<string, Uint8Array>();
   let cachedObjectImageBytes = 0;
   const objectLayer = (position: any, cell: boolean, subtree?: any, paragraphBox = false, isolatedRoot?: any) => {
@@ -2486,7 +2487,17 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
       let sharedBytes = 0;
       const supported = (node: any, depth = 0): boolean => {
         if (++count > 10000 || depth > 40) return false;
-        if (node.kind === 'group') return Array.isArray(node.children) && node.children.every((child: any) => supported(child, depth + 1));
+        if (node.kind === 'group') {
+          if (!Array.isArray(node.children) || !node.children.every((child: any) => supported(child, depth + 1))) return false;
+          // The layer tree lists floating pictures after the text. Keep
+          // background pictures inside their own clipped text box.
+          if (node.groupKind?.kind === 'textBox') {
+            const behind = (child: any) => child.kind === 'leaf' && child.ops.length === 1 &&
+              child.ops[0].type === 'image' && child.ops[0].wrap === 'behindText';
+            if (node.children.some(behind)) node.children.sort((a: any, b: any) => Number(behind(b)) - Number(behind(a)));
+          }
+          return true;
+        }
         if (node.kind === 'clipRect') return supported(node.child, depth + 1);
         if (node.kind !== 'leaf' || !Array.isArray(node.ops)) return false;
         // The preview paints simple underlines as part of the text run.
@@ -2541,6 +2552,13 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
               originalObjectImageSize ??= objectImageSizes(doc);
               op.originalSizeHu = originalObjectImageSize(bytes);
               if (!op.originalSizeHu) return false;
+            }
+            if (op.watermark && !op.sharedPng && op.style?.opacity == null) {
+              if (!watermarkPage || watermarkPage.page !== position.page) {
+                watermarkPage = { page: position.page, lookup: watermarkOpacities(doc.renderPageSvgWithProfile(position.page, 'print')) };
+              }
+              const opacity = watermarkPage.lookup(op.bbox, op.mime, op.base64);
+              if (opacity !== undefined) op.style = { ...op.style, opacity };
             }
             delete op.imageBytesOmitted;
             return true;
