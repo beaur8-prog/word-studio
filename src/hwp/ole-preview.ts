@@ -81,7 +81,43 @@ function bmp(image: Bitmap): Uint8Array {
   return bytes;
 }
 
-export function olePreview(bytes: Uint8Array): { bytes: Uint8Array; description: string } | undefined {
+// Only pass bounded polygon presentations to the isolated drawing renderer.
+// Reject mixed bitmap/vector programs, escapes and incomplete point arrays.
+function polygonWmf(bytes: Uint8Array): boolean {
+  const d = view(bytes);
+  if (bytes.length < 24 || bytes.length > 1024 * 1024 || ![1, 2].includes(d.getUint16(0, true)) ||
+      d.getUint16(2, true) !== 9 || d.getUint16(4, true) !== 0x300 || d.getUint32(6, true) * 2 !== bytes.length) return false;
+  const sizes = new Map([[0x20b, 10], [0x20c, 10], [0x2fc, 14], [0x2fa, 18], [0x12d, 8], [0x104, 8], [0x106, 8]]);
+  let extent = false, painted = false;
+  for (let at = 18, count = 0; at + 6 <= bytes.length && ++count <= 4096;) {
+    const size = d.getUint32(at, true) * 2, op = d.getUint16(at + 4, true);
+    if (size < 6 || at + size > bytes.length) return false;
+    if (op === 0) return size === 6 && at + size === bytes.length && painted;
+    if (op === 0x324 || op === 0x538) {
+      if (!extent || size < 8) return false;
+      const polygons = op === 0x324 ? 1 : d.getUint16(at + 6, true);
+      const start = op === 0x324 ? 6 : 8;
+      if (!polygons || start + polygons * 2 > size) return false;
+      let expected = start + polygons * 2;
+      for (let i = 0; i < polygons; i++) {
+        const points = d.getUint16(at + start + i * 2, true);
+        if (points < 3) return false;
+        expected += points * 4;
+      }
+      if (expected !== size) return false;
+      painted = true;
+    } else if (size !== sizes.get(op)) return false;
+    else if (op === 0x20c) {
+      // A negative extent reverses an axis in logical units.
+      if (painted || !d.getInt16(at + 6, true) || !d.getInt16(at + 8, true)) return false;
+      extent = true;
+    } else if (op === 0x104 && d.getUint16(at + 6, true) !== 13) return false;
+    at += size;
+  }
+  return false;
+}
+
+export function olePreview(bytes: Uint8Array, render?: (wmf: Uint8Array) => string) {
   try {
     if (bytes.length > LIMIT) return;
     const magic = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
@@ -95,6 +131,11 @@ export function olePreview(bytes: Uint8Array): { bytes: Uint8Array; description:
     const kind = d.getUint32(4, true), length = d.getUint32(36, true);
     if (length > LIMIT || 40 + length > data.length) return;
     const payload = data.subarray(40, 40 + length);
+    if (kind === 3 && render && polygonWmf(payload)) {
+      const svg = render(payload);
+      if (/<(?:polygon|path)\b/.test(svg)) return { svg, description: '' };
+      return;
+    }
     const image = kind === 3 ? bitmapWmf(payload) : kind === 8 ? dib(payload) : undefined;
     if (!image) return;
     // Preserve chart labels/values as accessible text as well as pixels. Read

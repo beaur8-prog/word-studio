@@ -141,6 +141,44 @@ export function nestedTableGeometry(doc: HwpDocument, section: number, paragraph
   if (declaredCellBreak) for (const c of cells)
     if (c.rowSpan === 1 && (!c.isHeader || !policy.repeatHeader)) splittableRows.add(c.row);
   let physicalBoxes: { cellIdx: number; pageIndex: number; y: number; h: number; w: number }[] | undefined;
+  // A floating nested grid can occupy the left of its parent while the
+  // following paragraphs use the remaining width. Require both the
+  // stored text measure and an intact grid at the parent's left edge.
+  const besideText = (() => {
+    if (path.length !== 2 || path[0].cellParaIndex !== 0 || table?.inline !== false ||
+        metrics.controlCount !== 1 || !metrics.stored || metrics.lines?.length !== 1 ||
+        metrics.lines[0].width < 32 || dims.colCount !== 1 || dims.rowCount < 2 ||
+        doc.getCellParagraphCountByPath(section, paragraph, parent) < 2) return;
+    const outer = JSON.parse(doc.getTableCellBboxes(section, paragraph, path[0].controlIndex));
+    if (outer.length !== 1) return;
+    const home = outer[0], textWidth = metrics.lines[0].width;
+    const right = home.w - columns[0] - textWidth;
+    if (!(right >= 0 && right <= 32 && textWidth < home.w)) return;
+    const boxes: SourceBox[] = JSON.parse(doc.getTableCellBboxesByPath(section, paragraph, json));
+    if (boxes.length !== rows.length || !boxes.every(b => b.pageIndex === home.pageIndex &&
+        b.y >= home.y - .15 && b.y + b.h <= home.y + home.h + .15 &&
+        Math.abs(b.x - home.x) <= 16 && Math.abs(b.w - columns[0]) < .15)) return;
+    const next = JSON.stringify([{ ...path[0], cellParaIndex: 1 }]);
+    const following = JSON.parse(doc.getParagraphLineMetrics(section, paragraph, next));
+    if (!following.stored || following.lines?.[0]?.width !== textWidth) return;
+    const x = Math.max(0, boxes[0].x - home.x);
+    if (x > right) return;
+    boxes.forEach((box, i) => { rows[i] = box.h; });
+    return escapeAttribute(JSON.stringify({ x, y: 0, bottom: 0, reference: 'paragraph',
+      horizontal: 'margin', wrap: 'right', right: right - x }));
+  })();
+  // In a full-height side-by-side form, nested grids share a single
+  // outer row. Allow for collapsed borders inside the authored insets.
+  const sharedRow = (() => {
+    if (path.length !== 2 || !table?.inline || !metrics.stored || metrics.controlCount !== 1 ||
+        hostText?.trim() || metrics.lines?.length !== 1) return false;
+    const outer = JSON.parse(doc.getTableCellBboxes(section, paragraph, path[0].controlIndex));
+    if (outer.length !== 2 || outer[0].pageIndex !== outer[1].pageIndex ||
+        outer[0].row !== outer[1].row || outer[0].h !== outer[1].h) return false;
+    const page = JSON.parse(doc.getPageInfo(outer[0].pageIndex));
+    const height = page.footerArea?.y - page.marginTop - page.marginHeader;
+    return page.columns?.length === 1 && height > 0 && outer[0].h >= height * .9 && outer[0].h <= height * 1.02;
+  })();
   let depth = 0, cell = 0, cellParagraph = 0, row = 0;
   const style = (tag: string, css: string) => tag.includes('style="') ? tag.replace(/style="([^"]*)"/, (_, old) => `style="${old};${css}"`) : tag.replace(/>$/, ` style="${css}">`);
   return html.replace(/<\/?(?:table|tr|td|p)\b[^>]*>/g, (tag, offset: number) => {
@@ -148,6 +186,7 @@ export function nestedTableGeometry(doc: HwpDocument, section: number, paragraph
       depth++;
       if (depth !== 1) return tag;
       if (cellPosition) tag = tag.replace(/>$/, ` data-cell-table-position="${cellPosition}">`);
+      if (besideText) tag = tag.replace(/>$/, ` data-table-anchor="${besideText}">`);
       const left = indent ? `margin-left:${Math.round(indent * 100) / 100}px;` : '';
       return style(tag, `${left}width:${columns.reduce((sum, n) => sum + n, 0)}px;margin-bottom:${Math.round(spacing * 100) / 100}px;`);
     }
@@ -156,7 +195,8 @@ export function nestedTableGeometry(doc: HwpDocument, section: number, paragraph
     // CSS table-row height is a minimum; text and nested content may grow it.
     if (/^<tr\b/.test(tag)) {
       if (splittableRows.has(row)) tag = tag.replace(/>$/, ' data-row-split="allow">');
-      return style(tag, `height:${rows[row++] ?? 1}px;`);
+      const height = rows[row++] ?? 1;
+      return style(tag, `height:${sharedRow ? Math.max(1, height - 1) : height}px;`);
     }
     if (/^<p\b/.test(tag)) {
       const c = cells[cell - 1]; if (!c) return tag;
@@ -185,12 +225,22 @@ export function nestedTableGeometry(doc: HwpDocument, section: number, paragraph
       const lines = pitches.get(`lines:${key}`) ?? (final && simple
         ? JSON.parse(doc.getParagraphLineMetrics(section, paragraph, currentJson)).lines.length : undefined);
       const css = cellParagraphCss(properties, char, { pitch: pitches.get(key), inkHeight: pitches.get(`height:${key}`), final, lines, simple });
+      if (sharedRow && simple && !properties.indent && !properties.marginLeft && !properties.marginRight &&
+          !c.textDirection && !/<(?:a|br|sup|sub)\b|\t/i.test(text)) {
+        const native = JSON.parse(doc.getParagraphLineMetrics(section, paragraph, currentJson));
+        const width = native.lines?.[0]?.width;
+        if (native.stored && native.controlCount === 0 && width > 8 && width <= c.width / 75 &&
+            native.lines.length === lines && native.lines.every((l: { width: number }) => l.width === width))
+          tag = tag.replace(/>$/, ` data-hwp-fit-line="${width} ${lines}">`);
+      }
       const tableSpaces = tag.includes('data-hwp-inline-table-spaces="true"');
       return paragraphAutoSpace(style(tag, css + (tableSpaces ? 'line-height:0.1pt;' : '')), properties);
     }
     if (!/^<td\b/.test(tag)) return tag;
     cellParagraph = 0;
     const c = cells[cell++]; if (!c) return tag;
+    if (sharedRow) tag = tag.replace(/padding:([\d.]+)px ([\d.]+)px;/,
+      (_, y, x) => `padding:${Math.max(0, Number(y) - 1)}px ${Math.max(0, Number(x) - 1)}px;`);
     if (declaredCellBreak && c.rowSpan > 1 && (!c.isHeader || !policy.repeatHeader)) tag = tag.replace(/>$/, ' data-cell-split="allow">');
     const widths = columns.slice(c.col, c.col + c.colSpan).map(n => Math.max(1, Math.round(n)));
     return style(tag.replace(/>$/, `${hwpCompoundBorderAttributes(c)} colwidth="${widths.join(',')}">`), `width:${Math.round(c.width / 75 * 100) / 100}px;vertical-align:${['top', 'middle', 'bottom'][c.verticalAlign] ?? 'top'};${hwpExplicitWhiteFill(c, whiteFills)}${hwpCellBorders(c)}`);

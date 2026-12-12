@@ -27,15 +27,28 @@ function dash(ctx: CanvasRenderingContext2D, value: string | undefined, width: n
   ctx.setLineDash((patterns[value ?? 'solid']).map(n => n * unit));
 }
 
-export async function rasterizeHwpObject(raw: string, width: number, height: number, signal?: AbortSignal): Promise<string> {
+export async function rasterizeHwpObject(raw: string, width: number, height: number, signal?: AbortSignal, source?: string): Promise<string> {
   if (raw.length > 4 * 1024 * 1024 || ![width, height].every(n => Number.isFinite(n) && n > 0 && n <= 10000)) throw Error('Object preview too large');
   const root = JSON.parse(raw), bounds = box(root.bounds), padding = number(root.previewPadding ?? 2);
   if (padding < 0 || padding > 1000 || Math.abs(width - bounds.width - padding * 2) > 1 || Math.abs(height - bounds.height - padding * 2) > 1) throw Error('Object size mismatch');
   const fonts = new Map<string, string>(), bitmaps = new Map<string, HTMLImageElement>(), pictures = new Map<any, HTMLImageElement>();
   const imageSource = (op: any) => {
+    if (op.sharedPng === true) {
+      const prefix = 'data:image/png;base64,';
+      if (op.mime !== 'image/png' || op.effect && op.effect !== 'realPic' || op.brightness || op.contrast ||
+          !source?.startsWith(prefix) || source.length > prefix.length + 8 * 1024 * 1024 ||
+          !/^[A-Za-z0-9+/]+=*$/.test(source.slice(prefix.length))) throw Error('Invalid shared scan');
+      const head = atob(source.slice(prefix.length, prefix.length + 32));
+      if (!head.startsWith('\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR') || head.length < 24) throw Error('Invalid scan header');
+      const header = new DataView(Uint8Array.from(head, ch => ch.charCodeAt(0)).buffer);
+      const pixels = header.getUint32(16) * header.getUint32(20);
+      if (!pixels || pixels > 32_000_000) throw Error('Invalid scan size');
+      return source;
+    }
     if (!/^image\/(?:png|jpeg|gif|webp|bmp)$/.test(op.mime) || typeof op.base64 !== 'string' ||
       !op.base64.length || op.base64.length > 4 * 1024 * 1024 || !/^[A-Za-z0-9+/]+=*$/.test(op.base64) ||
-      op.effect && op.effect !== 'realPic' || op.brightness || op.contrast) throw Error('Unsupported object picture');
+      op.effect && op.effect !== 'realPic' ||
+      ![op.brightness ?? 0, op.contrast ?? 0].every(v => Number.isInteger(v) && Math.abs(v) <= 100)) throw Error('Unsupported object picture');
     const head = atob(op.base64.slice(0, 32));
     const signatures: Record<string, boolean> = {
       'image/png': head.startsWith('\x89PNG\r\n\x1a\n'), 'image/jpeg': head.startsWith('\xff\xd8\xff'),
@@ -132,6 +145,32 @@ export async function rasterizeHwpObject(raw: string, width: number, height: num
       ctx.beginPath(); ctx.moveTo(b.x, y + dy); ctx.lineTo(b.x + b.width, y + dy); ctx.stroke();
     }
   };
+  // Match the reader's SVG linearRGB component transfer, preserving alpha.
+  // Use a separate canvas because other crops can share the unmodified image.
+  let adjustedPixels = 0;
+  const adjusted = (image: HTMLImageElement, op: any) => {
+    if (!op.brightness && !op.contrast) return image;
+    const w = image.naturalWidth, h = image.naturalHeight;
+    if ((adjustedPixels += w * h) > 8_000_000) throw Error('Object adjustments too large');
+    const surface = document.createElement('canvas');
+    surface.width = w; surface.height = h;
+    const target = surface.getContext('2d')!;
+    target.drawImage(image, 0, 0);
+    const pixels = target.getImageData(0, 0, w, h);
+    const contrast = (op.contrast ?? 0) / 100, brightness = (op.brightness ?? 0) / 100;
+    const lut = new Uint8ClampedArray(256);
+    for (let i = 0; i < lut.length; i++) {
+      const c = i / 255, linear = c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4;
+      const y = linear * (1 + contrast) + brightness - contrast / 2;
+      lut[i] = 255 * (y <= .0031308 ? 12.92 * y : 1.055 * y ** (1 / 2.4) - .055);
+    }
+    const data = pixels.data;
+    for (let i = 0; i < data.length; i += 4) {
+      data[i] = lut[data[i]]; data[i + 1] = lut[data[i + 1]]; data[i + 2] = lut[data[i + 2]];
+    }
+    target.putImageData(pixels, 0, 0);
+    return surface;
+  };
   const paint = (op: any) => {
     ctx.save();
     try {
@@ -157,7 +196,7 @@ export async function rasterizeHwpObject(raw: string, width: number, height: num
           crop = [c[0] / width * image.naturalWidth, c[1] / height * image.naturalHeight,
             (c[2] - c[0]) / width * image.naturalWidth, (c[3] - c[1]) / height * image.naturalHeight];
         }
-        ctx.drawImage(image, crop[0], crop[1], crop[2], crop[3], b.x, b.y, b.width, b.height); return;
+        ctx.drawImage(adjusted(image, op), crop[0], crop[1], crop[2], crop[3], b.x, b.y, b.width, b.height); return;
       }
       if (op.type === 'tabLeader') {
         const size = number(op.fontSize);

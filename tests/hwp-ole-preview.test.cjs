@@ -22,6 +22,24 @@ function presentation(data, kind = 3) {
   return new Uint8Array(Buffer.concat([Buffer.alloc(4), CFB.write(c, { type: 'buffer' })]));
 }
 function record(op, data = Buffer.alloc(0)) { const header = Buffer.alloc(6); header.writeUInt32LE((data.length + 6) / 2); header.writeUInt16LE(op, 4); return Buffer.concat([header, data]); }
+test('only complete polygon presentations reach the isolated WMF renderer', () => {
+  const extent = record(0x20c, Buffer.from([246,255,10,0]));
+  const draw = (n = 3) => record(0x324, Buffer.from([n,0,0,0,0,0,10,0,0,0,0,0,10,0]));
+  const input = (...records) => {
+    const bytes = Buffer.concat([wmf().subarray(0,18), extent, ...records]);
+    bytes.writeUInt32LE(bytes.length/2,6);
+    return presentation(bytes);
+  };
+  let calls = 0;
+  const svg = '<svg><polygon points="0,0 10,0 0,10"/></svg>';
+  const render = () => { calls++; return svg; };
+  assert.equal(olePreview(input(draw(), record(0)), render).svg, svg);
+  assert.equal(olePreview(input(draw(4), record(0)), render), undefined);
+  assert.equal(olePreview(input(draw()), render), undefined);
+  assert.equal(olePreview(input(record(0x626), draw(), record(0)), render), undefined);
+  assert.equal(olePreview(input(draw(), record(0), draw()), render), undefined);
+  assert.equal(calls, 1);
+});
 function wmf(extra = [], raster = 0x00cc0020) {
   const extent = Buffer.alloc(4); extent.writeInt16LE(2); extent.writeInt16LE(2, 2);
   const map = Buffer.from([8,0]), drawing = Buffer.alloc(20); drawing.writeUInt32LE(raster);

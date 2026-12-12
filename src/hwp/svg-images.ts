@@ -77,7 +77,8 @@ async function prepareBody(source: EditableHwp, onProgress?: HwpProgressReporter
     signal?.throwIfAborted();
     try {
       if (image.hasAttribute('data-hwp-object')) {
-        image.src = await rasterizeHwpObject(image.getAttribute('data-hwp-object')!, Number(image.getAttribute('width')), Number(image.getAttribute('height')), signal);
+        image.src = await rasterizeHwpObject(image.getAttribute('data-hwp-object')!, Number(image.getAttribute('width')),
+          Number(image.getAttribute('height')), signal, image.getAttribute('src') ?? undefined);
         image.removeAttribute('data-hwp-object');
       } else {
         const raw = image.getAttribute('data-hwp-svg')!;

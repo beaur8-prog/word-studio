@@ -58,13 +58,14 @@ function cellPageReferenceHtml(content: string, source: string, reference: PageR
 
 // The selected HTML contains the visible value plus a comment for each
 // field. Only discard comments after verifying the original text and ranges.
-function verifiedFieldParagraph(content: string, source: string, controls: SerializedControl[]) {
+function verifiedFieldParagraph(content: string, source: string, controls: SerializedControl[], emptyLink = false) {
   if (!controls.length || controls.length % 2 || !source.trim()) return;
   for (let i = 0; i < controls.length; i += 2) {
     const begin = controls[i], end = controls[i + 1];
     if (begin.kind !== 'fieldBegin' || end.kind !== 'fieldEnd' || !begin.fieldId ||
         begin.fieldId !== end.fieldId || begin.offset < (controls[i - 1]?.offset ?? 0) ||
-        end.offset <= begin.offset || end.offset > source.length) return;
+        (end.offset <= begin.offset && !(emptyLink && begin.offset === 0 && end.offset === 0)) ||
+        end.offset > source.length) return;
   }
   const markers = /<!--\s*rhwp:\s*셀 안 Field\b[\s\S]*?-->/g;
   if ([...content.matchAll(markers)].length !== controls.length / 2) return;
@@ -78,13 +79,24 @@ function verifiedFieldParagraph(content: string, source: string, controls: Seria
 }
 
 // A hidden or different target stays on the warning path.
+export function matchesHwpUrl(url: string, command?: string) {
+  return /^https?:\/\/[^\s<>"'\\]+$/i.test(url) &&
+    command?.replace(/\\([:;?&=])/g, '$1') === url + ';1;0;0;';
+}
+
 export function cellUrlHtml(content: string, source: string, controls: SerializedControl[]) {
   const [begin, end] = controls;
   if (controls.length !== 2 || begin.fieldType !== 'HYPERLINK') return;
+  // A link can end at the start of an otherwise empty paragraph. Keep
+  // the paragraph slot, without inventing a label or an active target.
+  if (begin.kind === 'fieldBegin' && end.kind === 'fieldEnd' &&
+      begin.fieldId && begin.fieldId === end.fieldId && begin.offset === 0 && end.offset === 0) {
+    if (!source && /^<!--\s*rhwp:\s*셀 안 Field\b(?:(?!-->)[\s\S])*-->$/.test(content.trim())) return '<p></p>';
+    return verifiedFieldParagraph(content, source, controls, true)?.plain;
+  }
   const line = verifiedFieldParagraph(content, source, controls);
   const url = source.slice(begin.offset, end.offset);
-  if (!line || !/^https?:\/\/[^\s<>"'\\]+$/i.test(url) ||
-      begin.fieldArgument?.replace(/\\([:;?&=])/g, '$1') !== url + ';1;0;0;') return;
+  if (!line || !matchesHwpUrl(url, begin.fieldArgument)) return;
   let offset = 0, index = 0;
   for (const span of line.spans) {
     const value = line.values[index++];
@@ -277,7 +289,7 @@ export function restoreCellContent(doc: HwpDocument, section: number, para: numb
   equation: (value: Equation) => string, shape: (path: CellPath, index: number) => string | undefined, warnings: Set<string>, metadata: () => Map<string, CellContent>, headerPreserved = false,
   picture?: (path: CellPath, index: number, html: string) => string, note?: (value: SerializedControl) => string | undefined,
   nestedTable?: (path: CellPath, html: string, policy?: SerializedTablePolicy) => string, caption?: (key: string, html: string) => string, fontSpace?: readonly boolean[],
-  latinFaces?: readonly (string | undefined)[]) {
+  latinFaces?: readonly (string | undefined)[], footerPreserved = false) {
   const breakKeys = [...metadata()].filter(([, value]) => value.breaks.length).map(([key]) => key);
   const hasBreaks = (prefix: string) => breakKeys.some(key => key.startsWith(prefix + '/'));
   const fontCache = new Map<number, HwpScriptTypography>();
@@ -383,7 +395,27 @@ export function restoreCellContent(doc: HwpDocument, section: number, para: numb
                 type: /^<table\b/.test(html) ? 'Table' : html.match(/^<!--\s*rhwp:\s*셀 안 (\w+)/)?.[1] ?? '' });
             } catch { break; }
           }
-          const data = metadata().get(paragraphKey);
+          let data = metadata().get(paragraphKey);
+          // A control in selection HTML corresponds to a begin/end pair
+          // in HWPX. Verify the cached text before aligning the remaining
+          // drawing and page controls with their original offsets.
+          if (data && !data.breaks.length && controls.length > 1 &&
+              controls.some(c => c.type === 'Shape') && controls.some(c => c.type === 'Field') &&
+              controls.every(c => ['Shape', 'Field', 'PageHide'].includes(c.type))) {
+            const fields = data.controls.filter(c => c.kind === 'fieldBegin' || c.kind === 'fieldEnd');
+            const others = data.controls.filter(c => !fields.includes(c));
+            const visible = content.replace(/<!--\s*rhwp:\s*셀 안 (?:Shape|PageHide)\b[\s\S]*?-->/g, '');
+            const cached = fields[0]?.fieldType === 'CLICK_HERE' &&
+              cachedCellField(visible, doc.getTextInCellByPath(section, para, json, 0, 0xffffffff), fields);
+            const remaining = controls.filter(c => c.type !== 'Field');
+            if (cached && remaining.length === others.length && remaining.every((c, i) =>
+              c.type === 'PageHide' ? others[i].kind === 'pageHiding' : others[i].kind === 'rect')) {
+              controls.splice(0, controls.length, ...remaining);
+              data = { ...data, controls: others };
+              content = cached;
+              warnings.add('표의 누름틀은 표시된 텍스트로 가져옵니다. 누름틀 기능은 유지되지 않습니다.');
+            }
+          }
           if (data && !data.breaks.length && controls.length > 0 && controls.every(c => c.type === 'Field') &&
               data.controls.length === controls.length * 2) {
             const cached = cachedCellField(content, doc.getTextInCellByPath(section, para, json, 0, 0xffffffff), data.controls);
@@ -423,6 +455,7 @@ export function restoreCellContent(doc: HwpDocument, section: number, para: numb
             // An empty header definition is not a visible body object. Rich
             // headers stay explicit until their separate story is preserved.
             if (value?.kind === 'header' && (value.emptyHeader || headerPreserved)) return '';
+            if (type === 'Footer' && value?.kind === 'footer' && footerPreserved) return '';
           };
           if (controls.length && !controls.some(c => c.type === 'Table') && data?.controls.length === controls.length) {
             // Selection HTML appends omitted controls after all paragraph text.

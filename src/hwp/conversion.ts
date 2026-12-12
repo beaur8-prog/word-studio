@@ -22,7 +22,7 @@ import { activeHwpHorizontalMargin, parseHwpHorizontalMargins, type PageSettings
 import documentLimits from '../../electron/document-limits.json';
 import type { HwpProgressReporter } from './progress';
 import type { HwpLayoutMetadata } from './layout-metadata';
-import { cellContents, restoreCellContent, restoreHardLineBreaks, entities, type CellPath } from './cell-content';
+import { cellContents, matchesHwpUrl, restoreCellContent, restoreHardLineBreaks, entities, type CellPath } from './cell-content';
 import { serializedParts } from './serialized-parts';
 import { olePreview } from './ole-preview';
 import { objectImageSizes } from './object-image-sizes';
@@ -56,7 +56,7 @@ import { hwpCellBorders, hwpCompoundBorderAttributes, hwpExplicitWhiteFill, opaq
 import { physicalLineHeight, paragraphCss, sourceLinePitches, sourcePreciseColumnPitch, cellParagraphCss, paragraphAutoSpace, hwpBodyTextAtLineTop, sourceStoredMixedLine, sourceMixedBodyLinePair, sourceUniformMixedLinePair, sourceTerminalTextAtLineTop, sourceTextAfterInlineTableFits, sourceCenteredTerminalLine, sourceInitialTableLead, sourceHostBeforeFloatingTable, sourceHostOnPriorPage, sourceTerminalEmptyLine, sourceTerminalEmptyLineAfterTable, sourceInlineStrokeHeight, sourceKeptInlineTable, sourceKeptInlineTableAfterBody, sourceMixedCellLeading, sourceBlankAutoCellFits, sourceIntactCellBefore, sourceSplitCellBefore, sourcePaintedCellBefore, sourceReducedContinuationGap, sourceWholeParagraphPeerRow, sourceInlinePeerInMiddleFragment, sourceColumnCellWrap, sourceBeforeNestedCellTail, sourceCellBoundsTolerance, sourceScaledCellRun, sourceBodyPictureFlow, sourceInlineGroupReserve, sourcePaperHeadingLine, sourceTightInlinePicture, sourceInlineColumnTableIndent, type HwpPaintedLine, connectedHwpBorderGroup } from './paragraph-layout';
 import { hwpRunText, nativeLineTypography, preserveHwpBodyLineEnds, preserveHwpColumnLineEnds, preserveHwpSourceSpaces, restoreUniformLatinMetrics, restoreScriptFonts, sourceFontRuns, type HwpScriptTypography } from './script-fonts';
 import { restoreHwpFixedSpaces } from './fixed-spaces';
-import { metafilePreview } from './metafile-preview';
+import { metafilePreview, renderMetafile } from './metafile-preview';
 import { emptyLineCompatibilityWarning } from '../page-empty-lines';
 import { encodeHwpBodyLine } from '../hwp-body-line';
 import { restoreNativeContinuationPlacement, restoreNativePaperHeaderTable, restoreNativeRasterTablePair } from './export-table-placement';
@@ -245,11 +245,23 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
   const narrowGrid = tableProperties.treatAsChar && !tableProperties.hasCaption && !tableProperties.cellSpacing &&
     dims.colCount >= 8 && rows.length >= 5 && pageBoxes.length === cells.length &&
     cells.some(c => c.width > 0 && px(c.width) < 60) && pageBoxes.every(b => b.pageIndex === pageBoxes[0].pageIndex);
-  const verticalInset = (value: number) => Math.max(0, px(value) - (compactForm || continuedGrid || narrowGrid ? 1 : 0));
+  // A stacked inline form can have several tables in one host. Its
+  // vertical padding is included in the measured row heights.
+  const paddedGrid = tableProperties.treatAsChar && !tableProperties.hasCaption && !tableProperties.cellSpacing &&
+    tableProperties.pageBreak === 2 && rows.length >= 5 && dims.colCount <= 3 &&
+    px(tableProperties.paddingTop) >= 8 && px(tableProperties.paddingBottom) >= 8 &&
+    pageBoxes.length === cells.length && pageBoxes.every(b => b.pageIndex === pageBoxes[0].pageIndex) &&
+    (compactForm || paragraphControls.filter(c => c.ctrlId === 'tbl').length > 1);
+  const columnLabel = tableProperties.treatAsChar && !tableProperties.hasCaption && !tableProperties.cellSpacing &&
+    rows.length <= 2 && pageBoxes.length === cells.length && pageBoxes.length > 0 &&
+    pageBoxes.every(b => b.pageIndex === pageBoxes[0].pageIndex) && sourceBody(pageBoxes[0].pageIndex).columns === 2 &&
+    tableProperties.pageBreak === 0 && px(tableProperties.paddingTop) > 3;
+  const verticalInset = (value: number) => Math.max(0, px(value) -
+    (paddedGrid ? Math.min(4, px(value) / 3) : columnLabel ? 2 : compactForm || continuedGrid || narrowGrid ? 1 : 0));
   const horizontalInset = (value: number, width: number) => Math.max(0, px(value) -
     ((compactForm || narrowGrid) && px(width) < 85 ? Math.min(px(value) * .4, 2.5) : compactForm ? .75 : 0));
   const paintedRows = new Map<number, number>();
-  if (compactForm || paired) {
+  if (compactForm || paired || paddedGrid) {
     const single = new Set(cells.filter(c => c.rowSpan === 1).map(c => c.index));
     for (const box of pageBoxes) if (single.has(box.cellIdx) && box.h > 0)
       paintedRows.set(box.row, box.h);
@@ -1579,6 +1591,14 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
         const wrap = new RegExp(` ${hwpSourceWrapAttribute}="([^"]*)"`).exec(tag);
         const reference = wrap ? parseHwpSourceWrap(entities(wrap[1])) : undefined;
         const outer = authoredCellWidths.get(index);
+        const paintedCount = pitches.get(`lines:${key}`);
+        // In older files with no stored line segments, the point query
+        // reports one line even for a painted hanging paragraph.
+        const fitCount = paddedGrid && properties.indent < 0 && cellLineOptions.lines === 1 &&
+          paintedCount && paintedCount > 1 && paintedCount <= 6 && !pitches.has(`cross-page:${key}`) &&
+          !JSON.parse(doc.getParagraphLineMetrics(section, para, JSON.stringify([
+            { controlIndex: control, cellIndex: index, cellParaIndex: cellParagraph - 1 }]))).stored
+          ? paintedCount : cellLineOptions.lines;
         if (compactForm && outer && c.rowSpan === 1 && !c.textDirection &&
             pitches.get(`lines:${key}`) === 1 && (c.colSpan > 1 && text.includes(characterScaleProperty) ||
               tableProperties.treatAsChar && !text.includes(characterScaleProperty)) &&
@@ -1587,13 +1607,12 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
           if (available > 0) tag = tag.replace(/>$/, ` data-hwp-fit-line="${available}">`);
         } else if (outer && !c.textDirection && (!header || compactForm) && !tableSpaces && cellPages.get(index)?.size === 1 &&
             !/<(?:img|svg|table|br|sup|sub|a)\b|\t|<!--/i.test(text) &&
-            (compactForm || continuedGrid || outer < 60 || dims.rowCount <= 4) &&
-            cellLineOptions.lines >= 1 && cellLineOptions.lines <= 10 &&
-            pitches.get(`lines:${key}`) === cellLineOptions.lines) {
+            (compactForm || paddedGrid || continuedGrid || outer < 60 || dims.rowCount <= 4) &&
+            fitCount >= 1 && fitCount <= 10 && paintedCount === fitCount) {
           const available = outer - px(c.paddingLeft + c.paddingRight) - properties.marginLeft -
             properties.marginRight + Math.min(0, properties.indent);
           if (available > 8 && available <= outer)
-            tag = tag.replace(/>$/, ` data-hwp-fit-line="${available} ${cellLineOptions.lines}">`);
+            tag = tag.replace(/>$/, ` data-hwp-fit-line="${available} ${fitCount}">`);
         }
         if (wrap && reference && outer && (cellPages.get(index)?.size ?? 0) > 0) {
           const text = outer - px(c.paddingLeft + c.paddingRight) - properties.marginLeft - properties.marginRight + Math.min(0, properties.indent);
@@ -2151,6 +2170,7 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
   };
   let controlPositions: Map<string, any> | undefined;
   const positionKey = (section: number, para: number, control: number, path: CellPath = []) => `${section}:${para}:${control}:${JSON.stringify(path)}`;
+  const bodyShapes = new Map<string, any>();
   const controlPosition = (section: number, para: number, control: number, path: CellPath = []) => {
     if (!controlPositions) {
       controlPositions = new Map();
@@ -2159,6 +2179,9 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
         // can equal body indexes and must never replace the body's anchor.
         if (c.headerFooter || (c.parentParaIdx !== undefined && !c.cellPath?.length)) continue;
         const key = positionKey(c.secIdx, c.paraIdx, c.controlIdx, c.cellPath ?? []);
+        // Some nested tables reuse a body drawing's indices. Keep a unique
+        // drawing candidate without changing table lookup or guessing ties.
+        if (c.type === 'shape' && !c.cellPath?.length) bodyShapes.set(key, bodyShapes.has(key) ? null : { ...c, page });
         if (!controlPositions.has(key)) controlPositions.set(key, { ...c, page });
       }
     }
@@ -2176,6 +2199,17 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
   // A picture-only cell owns its exclusion area. Reusing a page-relative
   // Square/TopAndBottom wrap here pushes text out of neighbouring cells
   // when the table moves. Keep the paper fallback for crossing artwork.
+  const emptyPictureCell = (section: number, para: number, path: CellPath) => {
+    const address = JSON.stringify(path);
+    const count = doc.getCellParagraphCountByPath(section, para, address);
+    if (count < 2 || count > 8) return false;
+    for (let i = 0; i < count; i++) {
+      const other = JSON.stringify([...path.slice(0, -1), { ...path.at(-1)!, cellParaIndex: i }]);
+      if (doc.getTextInCellByPath(section, para, other, 0, 0xffffffff).trim()) return false;
+      if (i !== path.at(-1)!.cellParaIndex && JSON.parse(doc.getParagraphLineMetrics(section, para, other)).controlCount) return false;
+    }
+    return true;
+  };
   const cellPictureGeometry = (section: number, para: number, path: CellPath, position: any, props: any) => {
     const paper = floatingGeometry(position, props);
     if (!path.length || !paper.wrap.type || props.vertRelTo !== 'Para' ||
@@ -2183,15 +2217,36 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
         props.vertAlign !== 'Top') return paper;
     try {
       const address = JSON.stringify(path), { cellIndex } = path.at(-1)!;
-      if (doc.getTextInCellByPath(section, para, address, 0, 0xffffffff).trim() ||
-          JSON.parse(doc.getParagraphLineMetrics(section, para, address)).controlCount !== 1) return paper;
+      if (doc.getTextInCellByPath(section, para, address, 0, 0xffffffff).trim()) return paper;
+      const count = JSON.parse(doc.getParagraphLineMetrics(section, para, address)).controlCount;
+      // A column definition is metadata, not a second visible object.
+      if (count !== 1 && !(count === 2 && /^<!--\s*rhwp:\s*셀 안 ColumnDef\b/.test(
+          fragment(doc.exportControlHtml(section, para, address, 0))))) return paper;
       const boxes = JSON.parse(doc.getTableCellBboxesByPath(section, para, address))
         .filter((b: any) => b.cellIdx === cellIndex);
       const b = boxes[0];
-      if (boxes.length !== 1 || b.pageIndex !== position.page || position.x < b.x - .15 || position.y < b.y - .15 ||
+      if (boxes.length !== 1 || b.pageIndex !== position.page || position.y < b.y - .15 ||
           position.x + position.w > b.x + b.w + .15 || position.y + position.h > b.y + b.h + .15) return paper;
       if (JSON.parse(doc.getPageInfo(position.page)).columns?.length !== 1) return paper;
+      if (position.x < b.x - .15) {
+        // A full-height scan can bleed into the outer left margin of
+        // a single-cell frame. Its wrapped area belongs to that frame.
+        if (path.length !== 1 || props.vertOffset || props.horzOffset >= 0 ||
+            Math.abs(position.h - b.h) > .15 || Math.abs(position.x - b.x - px(props.horzOffset)) > .15 ||
+            doc.getCellParagraphCountByPath(section, para, address) !== 1) return paper;
+        const control = path[0].controlIndex;
+        const frame = JSON.parse(doc.getTableProperties(section, para, control));
+        if (JSON.parse(doc.getTableDimensions(section, para, control)).cellCount !== 1 ||
+            frame.outerLeft < -props.horzOffset || Math.abs(px(frame.tableHeight) - b.h) > .15) return paper;
+        return { ...paper, layoutInCell: true,
+          horizontalPosition: { relative: 'column', offset: Math.round(props.horzOffset * 127) },
+          verticalPosition: { relative: 'paragraph', offset: 0 } };
+      }
       if (doc.getCellParagraphCountByPath(section, para, address) !== 1) {
+        if (position.h > b.h * .85 && position.w > b.w * .85 && emptyPictureCell(section, para, path))
+          return { ...paper, layoutInCell: true, wrap: { type: 0 },
+            horizontalPosition: { relative: 'column', offset: Math.round(props.horzOffset * 127) },
+            verticalPosition: { relative: 'paragraph', offset: Math.round(props.vertOffset * 127) } };
         // The native cell can deliberately layer a picture across an
         // inline picture. Keep that overlap inside the original cell.
         const peers = JSON.parse(doc.getPageControlLayout(position.page)).controls.filter((other: any) =>
@@ -2363,12 +2418,19 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
   };
   const cellShapePosition = (section: number, para: number, path: CellPath, index: number, props: any) => {
     const position = controlPosition(section, para, index, path);
-    if (position || !props.treatAsChar && !(path.length > 1 && ['BehindText', 'InFrontOfText'].includes(props.textWrap))) return position;
+    if (position) return position;
+    const anchored = ['BehindText', 'Square'].includes(props.textWrap) &&
+      props.horzRelTo === 'Column' && props.vertRelTo === 'Para' &&
+      props.horzAlign === 'Left' && props.vertAlign === 'Top';
+    if (!props.treatAsChar && !anchored &&
+        !(path.length > 1 && ['BehindText', 'InFrontOfText'].includes(props.textWrap))) return;
     // The control-layout API omits inline shapes in nested tables. A unique
     // own-size subtree enclosed by the addressed source cell is unambiguous;
     // never crop the cell or take a similarly sized object elsewhere.
     const boxes = JSON.parse(doc.getTableCellBboxesByPath(section, para, JSON.stringify(path)));
-    for (const box of boxes.filter((b: any) => b.cellIdx === path.at(-1)!.cellIndex)) {
+    const own = boxes.filter((b: any) => b.cellIdx === path.at(-1)!.cellIndex);
+    if (anchored && !props.treatAsChar && own.length !== 1) return;
+    for (const box of own) {
       const matches: any[] = [];
       const find = (node: any, depth = 0) => {
         if (!node || depth > 40) return;
@@ -2378,42 +2440,66 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
         node.children?.forEach((n: any) => find(n, depth + 1)); if (node.child) find(node.child, depth + 1);
       };
       find(pageLayer(box.pageIndex));
-      if (matches.length === 1) { const b = matches[0].bounds; return { type: 'shape', page: box.pageIndex, x: b.x, y: b.y, w: b.width, h: b.height }; }
+      if (matches.length === 1) {
+        const b = matches[0].bounds;
+        const fillsEmptyCell = anchored && !props.treatAsChar && b.width > box.w * .85 &&
+          b.height > box.h * .85 && emptyPictureCell(section, para, path);
+        return { type: 'shape', page: box.pageIndex, x: b.x, y: b.y, w: b.width, h: b.height, fillsEmptyCell };
+      }
     }
   };
   let originalObjectImageSize: ReturnType<typeof objectImageSizes> | undefined;
   const objectImageBytes = new Map<string, Uint8Array>();
   let cachedObjectImageBytes = 0;
-  const objectLayer = (position: any, cell: boolean, subtree?: any) => {
+  const objectLayer = (position: any, cell: boolean, subtree?: any, paragraphBox = false, isolatedRoot?: any) => {
     if (!position || !['shape', 'line', 'ellipse', 'polygon', 'group'].includes(position.type)) return;
-    if (!pageLayer(position.page)) return;
     // Select one object subtree, never crop a page: a crop would also copy
     // unrelated text and background pictures underneath the shape.
     const matches: any[] = subtree ? [subtree] : [];
     const find = (node: any, depth = 0) => {
       if (!node || depth > 40) return;
       const b = node.bounds;
-      if ((cell || node.layer?.zOrder === position.zOrder) && b &&
+      const unlayeredBox = paragraphBox && position.type === 'shape' && !position.wrap && position.zOrder === 0 &&
+        !node.layer && node.kind === 'group' && node.children?.length;
+      if ((cell || node.layer?.zOrder === position.zOrder || unlayeredBox) && b &&
         [b.x - position.x, b.y - position.y, b.width - position.w, b.height - position.h].every(n => Math.abs(n) < 1)) {
         matches.push(node); return;
       }
       node.children?.forEach((child: any) => find(child, depth + 1));
       if (node.child) find(node.child, depth + 1);
     };
-    if (!subtree) find(layerRoot);
+    if (!subtree) {
+      const root = isolatedRoot ?? pageLayer(position.page);
+      if (!root) return;
+      find(root);
+    }
     return matches.length === 1 ? matches[0] : undefined;
   };
   const objectHtml = (position: any, props: any, label: string, cell = false, subtree?: any): string | undefined => {
     try {
-      const layer = objectLayer(position, cell, subtree);
+      const layer = objectLayer(position, cell, subtree, props.textWrap === 'TopAndBottom' &&
+        props.vertRelTo === 'Para' && props.horzRelTo === 'Para' && !props.treatAsChar);
       if (!layer) return;
       const node = structuredClone(layer), text: string[] = [];
       let count = 0, stroke = 0, needsBleed = false;
+      let sharedPng: { bytes: Uint8Array; url: string } | undefined;
+      let sharedBytes = 0;
       const supported = (node: any, depth = 0): boolean => {
         if (++count > 10000 || depth > 40) return false;
         if (node.kind === 'group') return Array.isArray(node.children) && node.children.every((child: any) => supported(child, depth + 1));
         if (node.kind === 'clipRect') return supported(node.child, depth + 1);
-        return node.kind === 'leaf' && Array.isArray(node.ops) && node.ops.every((op: any) => {
+        if (node.kind !== 'leaf' || !Array.isArray(node.ops)) return false;
+        // The preview paints simple underlines as part of the text run.
+        // Some print layers also carry a duplicate stroke for that run.
+        node.ops = node.ops.filter((op: any, i: number, ops: any[]) => {
+          if (op.type !== 'textDecoration') return true;
+          const run = ops[i - 1], line = op.decoration;
+          return !(run?.type === 'textRun' && run.paintStyle?.underline === 'bottom' &&
+            line?.kind === 'underline' && line.underline === 'bottom' && line.shape === 0 &&
+            !line.rotation && !line.isVertical && Number.isSafeInteger(run.source?.id) &&
+            run.source.id === op.source?.id && ['x', 'y', 'width', 'height'].every(k => run.bbox[k] === op.bbox[k]));
+        });
+        return node.ops.every((op: any) => {
           if (++count > 10000) return false;
           stroke = Math.max(stroke, Number(op.style?.strokeWidth ?? op.style?.width) || 0);
           if (op.type === 'textRun') {
@@ -2422,20 +2508,34 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
           } else if (!['rectangle', 'image'].includes(op.type)) needsBleed = true;
           if (op.transform?.rotation) needsBleed = true;
           if (op.type === 'image') {
-            if (!/^image\/(?:png|jpeg|gif|webp|bmp)$/.test(op.mime) || op.effect && op.effect !== 'realPic' || op.brightness || op.contrast) return false;
+            if (!/^image\/(?:png|jpeg|gif|webp|bmp)$/.test(op.mime) || op.effect && op.effect !== 'realPic' ||
+                ![op.brightness ?? 0, op.contrast ?? 0].every(v => Number.isInteger(v) && Math.abs(v) <= 100)) return false;
             let bytes: Uint8Array;
             if (typeof op.base64 === 'string') {
               if (op.base64.length > 4 * 1024 * 1024 || !/^[A-Za-z0-9+/]+=*$/.test(op.base64)) return false;
               bytes = Uint8Array.from(atob(op.base64), ch => ch.charCodeAt(0));
             } else if (typeof op.sourceImageKey === 'string') {
               bytes = objectImageBytes.get(op.sourceImageKey) ?? doc.getSourceImageBytes(op.sourceImageKey);
-              if (bytes.length > 3 * 1024 * 1024) return false;
+              // Several crops of the same scan share a single bounded
+              // image source. Keep large binary data out of the layer JSON.
+              const shared = bytes.length > 3 * 1024 * 1024;
+              if (shared) {
+                if (op.mime !== 'image/png' || op.brightness || op.contrast || bytes.length > 6 * 1024 * 1024 ||
+                    (sharedBytes += bytes.length) > 16 * 1024 * 1024) return false;
+                // HWP can assign distinct binary IDs to identical scans.
+                const prior = sharedPng?.bytes;
+                if (prior && (prior.length !== bytes.length || !prior.every((b, i) => bytes[i] === b))) return false;
+              }
               if (!objectImageBytes.has(op.sourceImageKey) && cachedObjectImageBytes + bytes.length <= 4 * 1024 * 1024) {
                 objectImageBytes.set(op.sourceImageKey, bytes); cachedObjectImageBytes += bytes.length;
               }
-              let binary = '';
-              for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-              op.base64 = btoa(binary);
+              if (!shared || !sharedPng) {
+                let binary = '';
+                for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+                if (shared) sharedPng = { bytes, url: 'data:image/png;base64,' + btoa(binary) };
+                else op.base64 = btoa(binary);
+              }
+              if (shared) op.sharedPng = true;
             } else return false;
             if (op.crop && !op.originalSizeHu) {
               originalObjectImageSize ??= objectImageSizes(doc);
@@ -2465,19 +2565,68 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
         props.vertRelTo === 'Paper' && props.textWrap === 'TopAndBottom'
         ? { width: b.width + padding * 2, height: b.height + padding * 2 } : undefined;
       const geometry = cell ? { ...floatingGeometry(position, props), layoutInCell: true,
+        ...(position.fillsEmptyCell ? { wrap: { type: 0 } } : {}),
         horizontalPosition: { relative: 'column', offset: Math.round((px(props.horzOffset || 0) - padding) * 9525) },
         verticalPosition: { relative: 'paragraph', offset: Math.round((px(props.vertOffset || 0) - padding) * 9525) } }
         : { ...floatingGeometry({ x: b.x - padding, y: b.y - padding }, props),
           ...(paperDrawing ? { hwpPaperDrawing: paperDrawing } : {}) };
       warnings.add('도형·글상자는 원래 위치와 모양의 그림으로 가져옵니다. 글상자 내용은 그림 설명에 보존하지만 개체 내부는 편집할 수 없습니다.');
-      return `<img data-inline-image="true" data-hwp-object="${escape(payload)}"${cell && props.treatAsChar ? '' : ` data-image-floating="${escape(JSON.stringify(geometry))}"`} src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==" width="${b.width + padding * 2}" height="${b.height + padding * 2}" alt="${escape([label || '도형', text.join('')].filter(Boolean).join(': '))}" />`;
+      const src = sharedPng?.url ?? 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==';
+      return `<img data-inline-image="true" data-hwp-object="${escape(payload)}"${cell && props.treatAsChar ? '' : ` data-image-floating="${escape(JSON.stringify(geometry))}"`} src="${src}" width="${b.width + padding * 2}" height="${b.height + padding * 2}" alt="${escape([label || '도형', text.join('')].filter(Boolean).join(': '))}" />`;
     } catch { return; }
   };
   const paperHeadingGaps = new Map<string, number>();
+  // A following table can suppress the entire inline heading in native
+  // layout. Relayout a disposable copy without that sibling, then extract
+  // only the heading's own drawing. Never mutate the open document.
+  let headingAttempts = 0;
+  const isolatedHeading = (para: number, props: any, label: string) => {
+    if (++headingAttempts > 4 || doc.getSectionCount() !== 1 || doc.pageCount() > 100 ||
+        doc.getTextRange(0, para, 0, 0xffffffff).trim()) return;
+    const siblings = byParagraph.get(para);
+    if (siblings?.length !== 2 || siblings[1].ctrlId !== 'tbl' || siblings[1].controlIndex !== 1) return;
+    const bytes = doc.exportHwpx();
+    if (bytes.length > 16 * 1024 * 1024) return;
+    const copy = new (doc.constructor as typeof HwpDocument)(bytes);
+    try {
+      const controls: Control[] = JSON.parse(copy.getControls());
+      const pair = controls.filter(c => c.list === 0 && c.para === para);
+      if (pair.length !== 2 || pair.some((c, i) => c.controlIndex !== i || c.ctrlId !== siblings[i].ctrlId) ||
+          copy.getControlTextPositions(0, para) !== doc.getControlTextPositions(0, para) ||
+          !JSON.parse(copy.deleteControlAt(0, para, 1)).ok || copy.pageCount() > 100) return;
+      let match;
+      for (let page = 0; page < copy.pageCount(); page++) {
+        for (const c of JSON.parse(copy.getPageControlLayout(page)).controls ?? []) {
+          if (c.type !== 'shape' || c.headerFooter || c.cellPath?.length || c.parentParaIdx !== undefined ||
+              c.secIdx !== 0 || c.paraIdx !== para || c.controlIdx !== 0 || c.wrap !== 'inFrontOfText' ||
+              Math.abs(c.w - px(props.width)) > .15 || c.h < px(props.height) - .15 || c.h > px(props.height) * 1.5) continue;
+          if (match) return;
+          match = { ...c, page };
+        }
+      }
+      if (!match) return;
+      const tree = JSON.parse(copy.getPageLayerTreeWithProfile(match.page, 'print', true, true));
+      if (tree.schemaVersion !== 1 || tree.unit !== 'px' || tree.coordinateSystem !== 'page-top-left-y-down' || !tree.root) return;
+      const layer = objectLayer(match, false, undefined, false, tree.root);
+      // Image keys belong to the temporary document. Only take self-contained text drawings.
+      const data = layer && JSON.stringify(layer);
+      if (!data || !data.includes('"textRun"') || data.includes('"sourceImageKey"')) return;
+      return objectHtml(match, props, label, true, layer);
+    } finally { copy.free(); }
+  };
   const shapeHtml = (section: number, para: number, control: Control, allowEditable?: 'both' | 'nested'): string | undefined => {
     try {
       const props = JSON.parse(doc.getShapeProperties(section, para, control.controlIndex));
-      const position = controlPosition(section, para, control.controlIndex);
+      let position = controlPosition(section, para, control.controlIndex);
+      if (!position && section === 0 && control.controlIndex === 0 && props.treatAsChar &&
+          props.textWrap === 'InFrontOfText' && props.allowOverlap && props.vertRelTo === 'Paper' && props.horzRelTo === 'Paper') {
+        return isolatedHeading(para, props, control.userDesc);
+      }
+      if (position?.type === 'table') {
+        const shape = bodyShapes.get(positionKey(section, para, control.controlIndex, []));
+        if (shape && Math.abs(shape.w - px(props.width)) < .15 &&
+            (Math.abs(shape.h - px(props.height)) < .15 || (props.treatAsChar && shape.h > px(props.height)))) position = shape;
+      }
       if (allowEditable && position?.type === 'shape' && (!props.treatAsChar || allowEditable === 'both')) {
         try {
           const layer = objectLayer(position, !!props.treatAsChar);
@@ -2507,6 +2656,7 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
     } catch { return; }
   };
   const storyChanges = new Map<string, Partial<PageSettings>>(), restoredHeaders = new Set<string>();
+  const restoredFooters = new Set<string>(), failedFooters = new Set<string>();
   const restarts = noteStory ? new Map<string, number>() : sourcePageNumberRestarts(doc, controls, serialized(), metadata);
   const definitions = headerDefinitions(serialized());
   const editableStories = editableHeaderStories(doc, definitions, isolated => editableHwp(isolated, undefined, undefined, true).html);
@@ -2570,14 +2720,25 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
         }
       }
     }
-    if (!preserved) { warnings.add('일부 머리말·꼬리말의 개체를 복원하지 못했습니다. 원본 보기와 비교하세요.'); continue; }
+    if (!preserved) {
+      if (definition.kind === 'footer') failedFooters.add(key);
+      warnings.add('일부 머리말·꼬리말의 개체를 복원하지 못했습니다. 원본 보기와 비교하세요.');
+      continue;
+    }
     const patch = storyChanges.get(key) ?? { differentFirstPage: false };
     if (definition.apply) patch.differentOddEven = true;
     for (const name of names) { (patch as any)[name] = entities(text); (patch as any)[name + 'Html'] = rich ? html : undefined; }
-    storyChanges.set(key, patch); restoredHeaders.add(key);
+    storyChanges.set(key, patch);
+    (definition.kind === 'header' ? restoredHeaders : restoredFooters).add(key);
   }
   for (const hidden of hiddenStories(serialized())) {
-    const key = `${hidden.section}:${hidden.para}`;
+    let key = `${hidden.section}:${hidden.para}`;
+    // First-page visibility applies to the sheet, including the text
+    // preceding the control. A new section mid-column would repeat the
+    // first column's title space above all subsequent columns.
+    if (hidden.section === 0 && hidden.para > 0 && doc.pageCount() === 1 &&
+        !storyChanges.has(key) && !restarts.has(key) && JSON.parse(doc.getPageInfo(0)).columns?.length > 1)
+      key = '0:0';
     const patch: Partial<PageSettings> = { ...storyChanges.get(key), differentFirstPage: true };
     if (hidden.header) { patch.firstHeader = ''; patch.firstHeaderHtml = ''; }
     if (hidden.footer) { patch.firstFooter = ''; patch.firstFooterHtml = ''; patch.firstPageNumbers = false; }
@@ -3025,6 +3186,31 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
           const field = unknown.length === fields.length ? fields[unknown.indexOf(c)] : undefined;
           const bookmark = field?.fieldType === 'BOOKMARK' ? hwpBookmark(field.bookmarkName) : undefined;
           if (bookmark) { appendInline(bookmark); continue; }
+          if (field?.fieldId && paragraphControls.length === 1) {
+            const entries = equationMetadata().get(wrapKey)!.controls;
+            const end = entries[1];
+            if (field.fieldType === 'HYPERLINK' && entries.length === 2 && entries[0] === field &&
+                end.kind === 'fieldEnd' && end.fieldId === field.fieldId && end.offset > pos && end.offset <= textLength) {
+              const url = doc.getTextRange(section, para, pos, end.offset - pos);
+              const label = inline(range(pos, end.offset));
+              if (matchesHwpUrl(url, field.fieldArgument) && !/<(?:a|img|br|svg)\b/i.test(label) &&
+                  entities(label.replace(/<[^>]*>/g, '')) === url) {
+                appendInline(`<a href="${escape(url)}">${label}</a>`);
+                cursor = end.offset;
+                continue;
+              }
+            }
+            if (field.fieldType === 'CLICK_HERE' && entries.length === 1 && pos < textLength) {
+              const next = equationMetadata().get(`${section}:${para + 1}`)?.controls;
+              if (next?.length === 1 && next[0].kind === 'fieldEnd' && next[0].fieldId === field.fieldId &&
+                  next[0].offset > 0 && next[0].offset <= doc.getParagraphLength(section, para + 1) &&
+                  doc.getTextRange(section, para, pos, textLength - pos).trim() &&
+                  doc.getTextRange(section, para + 1, 0, next[0].offset).trim()) {
+                warnings.add('누름틀은 표시된 텍스트로 가져옵니다. 누름틀 기능은 유지되지 않습니다.');
+                continue;
+              }
+            }
+          }
         }
         if (c.ctrlId === 'bokm') {
           const ordinal = paragraphControls.filter(c => c.ctrlId === 'bokm').indexOf(c);
@@ -3080,11 +3266,15 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
             const ordinal = paragraphControls.filter(c => c.userDesc === 'OLE').indexOf(c);
             const info = equationMetadata().get(`${section}:${para}`)?.controls.filter(c => c.kind === 'ole')[ordinal];
             const bytes = info?.binaryItem && serialized()[`BinData/${info.binaryItem}.OLE`];
-            const preview = bytes ? olePreview(bytes) : undefined;
+            const preview = bytes ? olePreview(bytes, wmf => renderMetafile(doc, wmf, 'wmf')) : undefined;
             const width = px((c.props as any).Width), height = px((c.props as any).Height);
             if (preview && width > 0 && height > 0 && width <= 10000 && height <= 10000) {
-              let binary = ''; for (let i = 0; i < preview.bytes.length; i += 8192) binary += String.fromCharCode(...preview.bytes.subarray(i, i + 8192));
-              controlHtml = `<img data-inline-image="true" src="data:image/bmp;base64,${btoa(binary)}" width="${width}" height="${height}" alt="${escape('OLE 미리보기' + (preview.description ? ': ' + preview.description : ''))}" />`;
+              if (preview.svg !== undefined) {
+                controlHtml = `<img data-inline-image="true" data-hwp-metafile="true" data-hwp-svg="${escape(preview.svg)}" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==" width="${width}" height="${height}" alt="OLE 미리보기" />`;
+              } else {
+                let binary = ''; for (let i = 0; i < preview.bytes.length; i += 8192) binary += String.fromCharCode(...preview.bytes.subarray(i, i + 8192));
+                controlHtml = `<img data-inline-image="true" src="data:image/bmp;base64,${btoa(binary)}" width="${width}" height="${height}" alt="${escape('OLE 미리보기' + (preview.description ? ': ' + preview.description : ''))}" />`;
+              }
               warnings.add('OLE 개체는 파일에 저장된 미리보기 그림으로 가져옵니다. 원본 OLE 데이터는 원본 한글 파일에 남아 있으며 편집본에서는 개체 내부를 편집할 수 없습니다.');
             }
           }
@@ -3111,7 +3301,8 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
             catch { return html; }
           }, noteReference, (path, html, policy) => nestedTableGeometry(doc, section, para, path, html, pitches, whiteFills, policy),
             (key, html) => captionKeys.has(key) ? html.replace(/^<table\b/, `<table data-hwp-caption-key="${key}"`) : html,
-            metadata?.fontSpace, metadata?.latinFaces);
+            metadata?.fontSpace, metadata?.latinFaces,
+            restoredFooters.has(wrapKey) && !failedFooters.has(wrapKey));
           const hasNextPageBreak = !hasColumns && paragraphControls.length === 1 &&
             !doc.getTextRange(section, para, 0, 0xffffffff).trim() &&
             metadata?.paragraphs[`${section}:${para + 1}`]?.pageBreak === true;
@@ -3313,6 +3504,16 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
           }
           if (fullWidth) { closeColumns(); append('<div data-column-count="1" data-column-space="0">'); }
           const tablePiece = pieces.length;
+          if (c.ctrlId === 'tbl' && !inlineTable && columnCount === 2 && !pos && c.pos === 0 &&
+              paragraphControls.length === 1 && !content && textLength && wrapPage !== undefined && wrapY !== undefined) {
+            const position = controlPosition(section, para, c.controlIndex);
+            const props = JSON.parse(doc.getTableProperties(section, para, c.controlIndex));
+            const native = JSON.parse(doc.getParagraphLineMetrics(section, para, '[]'));
+            if (position?.page === wrapPage && props.vertRelTo === 'Para' && props.textWrap === 'TopAndBottom' &&
+                !props.hasCaption && native.stored && native.lines?.length === 1 && px(props.vertOffset) >= native.lines[0].height &&
+                Math.abs(position.y - wrapY - px(props.vertOffset + props.outerTop)) < .2)
+              tableFollowingHost = tablePiece;
+          }
           if (c.ctrlId === 'tbl' && !inlineTable && !hasColumns && startsWithControl && !pos && c.pos === 0 &&
             paragraphControls.length === 1 && !content && textLength &&
             tableWidth >= px((pd.landscape ? pd.height : pd.width) - pd.marginLeft - pd.marginRight) * .8) {
@@ -3378,6 +3579,14 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
         }
       }
       appendInline(inline(range(cursor, 0xffffffff)));
+      // A control offset can report line zero even though the stored
+      // paragraph starts its text below a nearly full-width inline grid.
+      if (inlineTail && inlineTail.available - inlineTail.width < font && textLength > 1 &&
+          paragraphControls.length === 1 && !onlyWhitespace(content)) {
+        const metrics = JSON.parse(doc.getParagraphLineMetrics(section, para, '[]'));
+        if (metrics.stored && metrics.tables?.[0]?.inline && metrics.lines?.length > 1 &&
+            metrics.lines[1].textStart === 8 && metrics.lines[0].height > font) inlineTail = undefined;
+      }
       if (inlineTail && !onlyWhitespace(content) && !onlyFloating(content) &&
         !/<(?:br|table)\b/.test(content) && JSON.parse(doc.getLineInfo(section, para, cursor)).lineIndex === inlineTail.line &&
         JSON.parse(doc.getLineInfo(section, para, 0)).lineCount === inlineTail.line + 1) {

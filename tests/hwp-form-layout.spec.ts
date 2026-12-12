@@ -39,6 +39,77 @@ test('measured HWP lines only tighten a small overflow and remain editable', asy
   expect(result.every(r => !r.hint)).toBe(true);
 });
 
+test('empty link ranges leave the original cell text unlinked and retain an empty paragraph', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { cellUrlHtml } = await import('/src/hwp/cell-content.ts');
+    const start = { kind: 'fieldBegin', fieldType: 'HYPERLINK', offset: 0, fieldId: '4' };
+    const end = { kind: 'fieldEnd', offset: 0, fieldId: '4' };
+    const marker = '<!-- rhwp: 셀 안 Field -->';
+    const line = '<p><span>Next line</span></p>';
+    return [
+      cellUrlHtml(marker, '', [start, end]),
+      cellUrlHtml(line + marker, 'Next line', [start, end]),
+      !!cellUrlHtml(line + marker, 'Different', [start, end]),
+      !!cellUrlHtml(marker, '', [start, { ...end, fieldId: '5' }]),
+      !!cellUrlHtml(marker + marker, '', [start, end]),
+    ];
+  });
+  expect(result).toEqual(['<p></p>', '<p><span>Next line</span></p>', false, false, false]);
+});
+
+test('brightness and contrast affect only the requested copy of an embedded picture', async ({ page }) => {
+  await page.goto('/');
+  const pixels = await page.evaluate(async () => {
+    const { rasterizeHwpObject } = await import('/src/hwp/object-preview.ts');
+    const canvas = document.createElement('canvas');
+    canvas.width = 20; canvas.height = 10;
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = '#888'; ctx.fillRect(0, 0, 20, 10);
+    const base64 = canvas.toDataURL().split(',')[1];
+    const raw = JSON.stringify({ kind: 'leaf', bounds: { x: 0, y: 0, width: 20, height: 10 },
+      previewPadding: 0, ops: [0, 1].map(i => ({
+        type: 'image', mime: 'image/png', base64, brightness: i ? 0 : -25, contrast: i ? 0 : 55,
+        bbox: { x: i * 10, y: 0, width: 10, height: 10 },
+      })) });
+    const image = new Image();
+    image.src = await rasterizeHwpObject(raw, 20, 10);
+    await image.decode();
+    ctx.drawImage(image, 0, 0, 20, 10);
+    return [5, 15].map(x => [...ctx.getImageData(x, 5, 1, 1).data]);
+  });
+  expect(pixels).toEqual([[0, 0, 0, 255], [136, 136, 136, 255]]);
+});
+
+test('two crops reuse one embedded scan without fetching external images', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { rasterizeHwpObject } = await import('/src/hwp/object-preview.ts');
+    const scan = document.createElement('canvas');
+    scan.width = 20;
+    scan.height = 10;
+    const paint = scan.getContext('2d')!;
+    paint.fillStyle = 'red';
+    paint.fillRect(0, 0, 10, 10);
+    paint.fillStyle = 'blue';
+    paint.fillRect(10, 0, 10, 10);
+    const raw = JSON.stringify({ kind: 'leaf', bounds: { x: 0, y: 0, width: 20, height: 10 },
+      previewPadding: 0, ops: [10, 0].map((left, i) => ({
+        type: 'image', mime: 'image/png', sharedPng: true, originalSizeHu: [20, 10],
+        bbox: { x: i * 10, y: 0, width: 10, height: 10 },
+        crop: { left, top: 0, right: left + 10, bottom: 10 },
+      })) });
+    const image = new Image();
+    image.src = await rasterizeHwpObject(raw, 20, 10, undefined, scan.toDataURL());
+    await image.decode();
+    paint.drawImage(image, 0, 0, 20, 10);
+    const invalid = await Promise.all(['https://example.org/scan.png', 'data:image/png;base64,AAAA'].map(
+      source => rasterizeHwpObject(raw, 20, 10, undefined, source).then(() => false, () => true)));
+    return [[...paint.getImageData(5, 5, 1, 1).data], [...paint.getImageData(15, 5, 1, 1).data], invalid];
+  });
+  expect(result).toEqual([[0, 0, 255, 255], [255, 0, 0, 255], [true, true]]);
+});
+
 test('a verified one-line heading precedes an intact floating grid, but overlapping text does not', async ({ page }) => {
   await page.goto('/');
   const results = await page.evaluate(async () => {
