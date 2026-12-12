@@ -122,9 +122,15 @@ export function sourceHostBeforeFloatingTable(doc: HwpDocument, section: number,
   const { baseline, height, verticalPosition } = lines[0];
   const boxes = JSON.parse(doc.getTableCellBboxes(section, paragraph, control)) as { pageIndex: number; y: number }[];
   const first = boxes[0];
-  if (!first || first.pageIndex !== page || !boxes.some(box => box.pageIndex > page)) return false;
+  if (!first || first.pageIndex !== page) return false;
   const source = JSON.parse(doc.getPageInfo(page)), gap = first.y - y;
-  return source.columns?.length === 1 && baseline > 0 && height >= baseline && gap >= baseline - .1 && gap <= height + .1 &&
+  // A single-sheet form can offset the first row into the leading after
+  // its heading. Require the exact native offset and a full clear line.
+  const intact = boxes.every(box => box.pageIndex === page && box.y >= first.y - .1) &&
+    gap >= height - .1 && gap <= height + lines[0].spacing + .1 &&
+    Math.abs(gap - props.vertOffset / 75 - tables[0].outerTop) <= .15;
+  const continued = boxes.some(box => box.pageIndex > page) && gap >= baseline - .1 && gap <= height + .1;
+  return source.columns?.length === 1 && baseline > 0 && height >= baseline && (intact || continued) &&
     Math.abs(y - source.marginTop - source.marginHeader - verticalPosition) <= .15;
 }
 

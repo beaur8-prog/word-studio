@@ -56,6 +56,56 @@ function cellPageReferenceHtml(content: string, source: string, reference: PageR
   return linked && literal === source ? paragraph[1] + updated + paragraph[3] : undefined;
 }
 
+// The selected HTML contains the visible value plus a comment for each
+// field. Only discard comments after verifying the original text and ranges.
+function verifiedFieldParagraph(content: string, source: string, controls: SerializedControl[]) {
+  if (!controls.length || controls.length % 2 || !source.trim()) return;
+  for (let i = 0; i < controls.length; i += 2) {
+    const begin = controls[i], end = controls[i + 1];
+    if (begin.kind !== 'fieldBegin' || end.kind !== 'fieldEnd' || !begin.fieldId ||
+        begin.fieldId !== end.fieldId || begin.offset < (controls[i - 1]?.offset ?? 0) ||
+        end.offset <= begin.offset || end.offset > source.length) return;
+  }
+  const markers = /<!--\s*rhwp:\s*셀 안 Field\b[\s\S]*?-->/g;
+  if ([...content.matchAll(markers)].length !== controls.length / 2) return;
+  const plain = content.replace(markers, '').trim();
+  const match = /^<p\b[^>]*>\s*((?:<span\b[^>]*>[^<>]*<\/span>\s*)+)<\/p>$/.exec(plain);
+  if (!match) return;
+  const spans = [...match[1].matchAll(/<span\b[^>]*>([^<>]*)<\/span>/g)];
+  const values = spans.map(m => entities(m[1].replace(/&nbsp;/g, '\u00a0')));
+  if (values.join('') !== source) return;
+  return { plain, spans, values };
+}
+
+// A hidden or different target stays on the warning path.
+export function cellUrlHtml(content: string, source: string, controls: SerializedControl[]) {
+  const [begin, end] = controls;
+  if (controls.length !== 2 || begin.fieldType !== 'HYPERLINK') return;
+  const line = verifiedFieldParagraph(content, source, controls);
+  const url = source.slice(begin.offset, end.offset);
+  if (!line || !/^https?:\/\/[^\s<>"'\\]+$/i.test(url) ||
+      begin.fieldArgument?.replace(/\\([:;?&=])/g, '$1') !== url + ';1;0;0;') return;
+  let offset = 0, index = 0;
+  for (const span of line.spans) {
+    const value = line.values[index++];
+    if (offset === begin.offset && value === url) {
+      const start = span.index! + line.plain.indexOf('<span');
+      return line.plain.slice(0, start) + '<a href="' + url.replaceAll('&', '&amp;') + '">' +
+        span[0] + '</a>' + line.plain.slice(start + span[0].length);
+    }
+    offset += value.length;
+  }
+}
+
+export function cachedCellField(content: string, source: string, controls: SerializedControl[]) {
+  const type = controls[0]?.fieldType;
+  if (type !== 'FORMULA' && type !== 'CLICK_HERE') return;
+  if (controls.some((c, i) => i % 2 === 0 && c.fieldType !== type)) return;
+  if (type === 'FORMULA' && (controls.length !== 2 || controls[0].offset !== 0 ||
+      controls[1].offset !== source.length || !/^[+-]?\d+(?:[,.]\d+)*%?$/.test(source))) return;
+  return verifiedFieldParagraph(content, source, controls)?.plain;
+}
+
 /** Native selection HTML can omit explicit line-break characters. Offsets
  * come from the logical source text, never from cached visual line wrapping. */
 export function restoreHardLineBreaks(html: string, breaks: readonly number[]): string {
@@ -159,7 +209,8 @@ export function cellContents(doc: HwpDocument, files = serializedParts(doc)): Ma
         frame.equation.width = Number(attr('width')); frame.equation.height = Number(attr('height'));
       }
       if (name === 'stringParam' && parent?.name === 'parameters' && stack.at(-2)?.name === 'fieldBegin' &&
-          parent.control?.fieldType === 'CROSSREF' && attr('name') === 'Command' && !text.endsWith('/>')) {
+          (parent.control?.fieldType === 'CROSSREF' || parent.control?.fieldType === 'HYPERLINK') &&
+          attr('name') === 'Command' && !text.endsWith('/>')) {
         if (parent.control.fieldArgument === undefined) {
           parent.control.fieldArgument = '';
           frame.referenceArgument = parent.control;
@@ -333,6 +384,24 @@ export function restoreCellContent(doc: HwpDocument, section: number, para: numb
             } catch { break; }
           }
           const data = metadata().get(paragraphKey);
+          if (data && !data.breaks.length && controls.length > 0 && controls.every(c => c.type === 'Field') &&
+              data.controls.length === controls.length * 2) {
+            const cached = cachedCellField(content, doc.getTextInCellByPath(section, para, json, 0, 0xffffffff), data.controls);
+            if (cached) {
+              warnings.add(data.controls[0].fieldType === 'FORMULA'
+                ? '표 계산식은 저장된 결과값으로 가져옵니다. 셀을 수정해도 자동으로 다시 계산되지 않습니다.'
+                : '표의 누름틀은 표시된 텍스트로 가져옵니다. 누름틀 기능은 유지되지 않습니다.');
+              parts.push(annotate(scriptFonts(cached, path, paragraphKey), p, paragraphKey));
+              continue;
+            }
+          }
+          if (data?.controls[0]?.fieldType === 'HYPERLINK' && controls.length === 1 && controls[0].type === 'Field') {
+            const linked = cellUrlHtml(content, doc.getTextInCellByPath(section, para, json, 0, 0xffffffff), data.controls);
+            if (linked) {
+              parts.push(annotate(scriptFonts(linked, path, paragraphKey), p, paragraphKey));
+              continue;
+            }
+          }
           if (data?.pageReference && controls.length === 1 && controls[0].type === 'Field') {
             const linked = cellPageReferenceHtml(content, doc.getTextInCellByPath(section, para, json, 0, 0xffffffff), data.pageReference);
             if (linked) {

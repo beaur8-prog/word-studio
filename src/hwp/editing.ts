@@ -136,6 +136,34 @@ async function renderedBody(root: HTMLElement, doc: StudioDocument, checkpoint?:
   } finally { root.remove(); }
 }
 
+// Measure local fonts in dense forms before compensating a small overflow
+// on a verified single line. Leave wrapping enabled for subsequent edits.
+function fitMeasuredCellLines(root: HTMLElement) {
+  const lines = root.querySelectorAll<HTMLElement>('td > p[data-hwp-fit-line]');
+  if (!lines.length) return;
+  const probe = document.createElement('div');
+  probe.style.cssText = 'position:fixed;left:-100000px;top:0;visibility:hidden;pointer-events:none';
+  document.body.append(probe);
+  try {
+    for (const p of lines) {
+      const width = Number(p.dataset.hwpFitLine);
+      delete p.dataset.hwpFitLine;
+      const length = Array.from(p.textContent ?? '').length;
+      if (!(width > 0) || length < 3 || length > 1000 || p.querySelector('img,br,svg,table')) continue;
+      const runs = [...p.querySelectorAll<HTMLElement>('span')].filter(s => s.style.letterSpacing.endsWith('px') || s.style.fontSize);
+      if (!runs.length) continue;
+      const copy = p.cloneNode(true) as HTMLElement;
+      copy.style.cssText += ';width:max-content;white-space:pre;margin:0';
+      probe.replaceChildren(copy);
+      const excess = copy.getBoundingClientRect().width - width + (width < 100 ? 1.3 : 2);
+      if (excess <= 0 || excess > width * .12) continue;
+      const adjustment = Math.ceil(excess / length * 10) / 10;
+      if (adjustment > 1.1) continue;
+      for (const run of runs) run.style.letterSpacing = ((parseFloat(run.style.letterSpacing) || 0) - adjustment) + 'px';
+    }
+  } finally { probe.remove(); }
+}
+
 export function importEditableHwp(source: EditableHwp, name: string): StudioDocument {
   checkHwpHtmlSize(hwpHtmlBytes(source.html));
   const clean = sanitizeImportedHtml(source.html);
@@ -155,6 +183,7 @@ export function importEditableHwp(source: EditableHwp, name: string): StudioDocu
     parts.forEach((part, i) => { if (i) { const tab = document.createElement('span'); tab.dataset.docxTab = 'true'; tab.textContent = '\t'; fragment.append(tab); } fragment.append(document.createTextNode(part)); });
     node.replaceWith(fragment);
   }
+  fitMeasuredCellLines(root);
   sealHwpRowReserves(root);
   // Only native HWP import may bind a new witness. Reparsing an edited DOCX
   // must retain its original typography signature.

@@ -16,16 +16,22 @@ export function hwpSideBySideTableAnchor(doc: HwpDocument, section: number, para
   const page = JSON.parse(doc.getPageInfo(left.page));
   const metrics = JSON.parse(doc.getParagraphLineMetrics(section, paragraph, '[]'));
   const bodyTop = page.marginTop + page.marginHeader;
-  if (page.columns?.length !== 1 || !metrics.stored || metrics.lines?.length !== 1 || metrics.controlCount !== 2 ||
+  if (page.columns?.length !== 1 || !metrics.stored || metrics.lines?.length !== 1 ||
+      metrics.controlCount !== controls[1] + 1 || controls[1] !== controls[0] + 1 ||
       !close(metrics.lines[0].width, page.bodyRight - page.bodyLeft)) return;
   for (const [index, pos] of positions.entries()) {
     const address = [section, paragraph, controls[index]] as const;
     const props = JSON.parse(doc.getTableProperties(...address));
     const dims = JSON.parse(doc.getTableDimensions(...address));
-    if (pos.type !== 'table' || !props.treatAsChar || props.allowOverlap || props.hasCaption || !props.restrictInPage ||
-        props.textWrap !== 'TopAndBottom' || props.vertRelTo !== 'Para' || props.vertAlign !== 'Top' ||
+    // Some inline labels retain the old floating object's overlap flags.
+    // The stored line and both painted cell grids must independently agree.
+    const label = props.textWrap === 'InFrontOfText' && props.pageBreak === 0 &&
+      close(metrics.lines[0].height, Math.max(left.h, right.h) + (props.outerTop + props.outerBottom) / 75);
+    const top = bodyTop + (label ? metrics.lines[0].verticalPosition : 0);
+    if (pos.type !== 'table' || !props.treatAsChar || props.hasCaption || !props.restrictInPage ||
+        (!label && (props.allowOverlap || props.textWrap !== 'TopAndBottom')) || props.vertRelTo !== 'Para' || props.vertAlign !== 'Top' ||
         props.horzRelTo !== 'Para' || props.horzAlign !== 'Left' || props.vertOffset || props.horzOffset ||
-        dims.colCount < 2 || dims.rowCount < 2 || !close(pos.y, bodyTop + props.outerTop / 75) ||
+        dims.colCount < 2 || dims.rowCount < 2 || !close(pos.y, top + props.outerTop / 75) ||
         !(pos.x >= page.bodyLeft && pos.x + pos.w <= page.bodyRight + tolerance &&
           pos.y + pos.h <= page.footerArea?.y + tolerance)) return;
     const boxes: CellBox[] = JSON.parse(doc.getTableCellBboxes(...address));

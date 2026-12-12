@@ -3,7 +3,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 const paper = { size: 'A4', orientation: 'portrait', margin: 25.4, header: '', footer: '', pageNumbers: false };
-for (const [side, x, y] of [['right', 900, 100], ['left', -60, 100], ['bottom', 80, 1400], ['top', 80, -60]] as const) {
+for (const [side, x, y] of [['right', 900, 100], ['left', -60, 100], ['bottom', 80, 1400], ['rounded A4 bottom', 80, 1122.5], ['top', 80, -60]] as const) {
   test(`a wholly off-paper ${side} drawing keeps its asset and authored offsets without appearing on paper`, async ({ page }, testInfo) => {
     await page.goto('/');
     const source = await page.evaluate(({ x, y, paper }) => {

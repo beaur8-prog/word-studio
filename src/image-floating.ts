@@ -325,8 +325,12 @@ function rawOutsidePaper(img: HTMLElement, g: ImageFloating): boolean {
   if (!(width > 0 && height > 0 && paperWidth > 0 && paperHeight > 0)) return false;
   const horizontal = g.horizontalPosition, vertical = g.verticalPosition;
   const x = (horizontal.offset || 0) / 9525, y = (vertical.offset || 0) / 9525;
-  return (horizontal.relative === 'page' && !horizontal.align && (x >= paperWidth || x + width <= 0)) ||
-    (vertical.relative === 'page' && !vertical.align && (y >= paperHeight || y + height <= 0));
+  // HWP control layout reports tenths of a pixel. A drawing at the
+  // bottom edge of A4 (1122.52px) may start at 1122.5px. Treat this
+  // rounding residue as zero ink before the wrap engine clamps it inward.
+  const edge = .05;
+  return (horizontal.relative === 'page' && !horizontal.align && (x >= paperWidth - edge || x + width <= edge)) ||
+    (vertical.relative === 'page' && !vertical.align && (y >= paperHeight - edge || y + height <= edge));
 }
 
 /** A fitting foreground drawing in a single-paragraph cell stays in that
