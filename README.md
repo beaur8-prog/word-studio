@@ -1,6 +1,6 @@
 # Word Studio
 
-[문서 모음](doc/README.md) · [사용 안내](doc/USER_GUIDE.md) · [API와 MCP 설계](doc/WORD_STUDIO_API_MCP_DESIGN.md)
+[문서 모음](#문서-모음) · [사용 안내](doc/USER_GUIDE.md) · [API와 MCP 설계](doc/WORD_STUDIO_API_MCP_DESIGN.md)
 
 Windows·macOS·Linux용 로컬 문서 편집기입니다. 한국어 리본, 서식 편집, 표·그림·메모, DOCX 변환과 PDF 출력을 제공합니다. Microsoft Word의 화면과 배포 파일 구조를 관찰해 독립적으로 구현했습니다.
 
@@ -118,9 +118,22 @@ DOCX 가져오기에는 Mammoth를 사용합니다. 모든 글꼴·스타일 속
 
 DOCX의 머리글·바닥글 참조가 생략된 구역은 이전 구역의 같은 종류를 상속합니다. 빈 머리글·바닥글을 명시한 구역은 빈 상태를 유지합니다. 가져온 결과는 구역별 값으로 보관되며, Word의 ‘이전과 연결’ 편집 토글은 아직 제공하지 않습니다.
 
-## 설계 문서
+## 문서 모음
 
-[문서 편집 API와 MCP 연동 설계](doc/WORD_STUDIO_API_MCP_DESIGN.md)는 여러 창에서 대상 문서를 찾고, 현재 보이는 쪽과 선택 영역을 바탕으로 대화하며 수정하고, 출력 결과를 검증하는 방안을 다룹니다. 구현 전 제안입니다.
+| 문서 | 주요 내용 |
+|---|---|
+| [사용 안내](doc/USER_GUIDE.md) | 설치, 사용법, 버전별 변경 내역 |
+| [문서 편집 API와 MCP 연동 설계](doc/WORD_STUDIO_API_MCP_DESIGN.md) | 여러 창에서 대상 문서 선택, 현재 쪽과 선택 영역 조회, 대화형 수정과 실행 취소, 출력 검증을 위한 구현 전 제안 |
+| [Android UI 계획](doc/ANDROID_MOBILE_UI_PLAN.md) | 모바일 화면 구성과 입력 방식 |
+| [검증 기록](doc/VALIDATION.md) | 기능별 시험 방법과 검증 범위 |
+| [사용 사례와 호환성](doc/WORD_USE_CASES.md) | Word와의 동작 차이 |
+| [공식 샘플 검증](doc/OFFICIAL_SAMPLE_FIXES.md) | DOCX 샘플 20개에서 확인한 문제와 수정 내역 |
+
+### 과거 변환과 조판 조사
+
+[HWP와 HWPX 변환 검증](https://github.com/beaur8-prog/word-studio/blob/a7925e051ba064b84bebe440cdfddf7ca277fd86/HWP_VALIDATION.md)과 [Word 쪽 배치 및 DOCX 비교](https://github.com/beaur8-prog/word-studio/blob/a7925e051ba064b84bebe440cdfddf7ca277fd86/WORD_LAYOUT_12H_20261113_REPORT.md)는 당시 빌드와 시험 환경을 기준으로 작성했습니다. 다른 기간의 계획과 보고서는 [정리 전 Git 기록](https://github.com/beaur8-prog/word-studio/tree/a7925e051ba064b84bebe440cdfddf7ca277fd86)에서 확인할 수 있습니다.
+
+시험을 재현하려면 [분석 자료](analysis/)와 [HWP 샘플 안내](tests/fixtures/hwp/README.md)를 참고하세요.
 
 ## 검증
 
