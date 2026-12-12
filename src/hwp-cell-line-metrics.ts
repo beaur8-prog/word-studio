@@ -1,10 +1,12 @@
+import { dispatchLayoutDecorations } from './editor-layout-decorations';
+import { editorLayoutResume, editorLayoutSuspended } from './editor-layout-task';
 import { Extension } from '@tiptap/core';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { activeHwpCellLine, encodeHwpCellLine, hwpCellAdvance, hwpCellFontProfile, parseHwpCellLine, type HwpCellLine } from './hwp-cell-line';
 import { applyHwpCellTerminal, hwpCellPrefixStyle, hwpCellTerminalLayout, unwrapHwpCellPrefixes } from './hwp-cell-terminal';
 
-function multipleLines(p: HTMLElement): boolean {
+export function hwpCellHasMultipleLines(p: HTMLElement): boolean {
   if (p.querySelector('br:not(.ProseMirror-trailingBreak)')) return true;
   const seen = new Map<string, number>();
   let top: number | undefined, bottom = 0;
@@ -32,7 +34,7 @@ function viewHeight(p: HTMLElement, line: HwpCellLine, font: number, mixedGrowth
   // Inline objects must be allowed their full line budget. Mixed-size text
   // runs may still share a single baseline and retain its terminal height.
   const simple = !p.querySelector('img:not(.ProseMirror-separator),sub,sup,[data-note-reference],[data-word-overlap],[data-page-number]');
-  return simple && !mixedGrowth && !multipleLines(p) ? Math.min(advance, line.end * font / line.font)
+  return simple && !mixedGrowth && !hwpCellHasMultipleLines(p) ? Math.min(advance, line.end * font / line.font)
     : line.rule === 'Fixed' ? advance : Math.max(advance, font);
 }
 export function layoutHwpCellLines(root: HTMLElement) {
@@ -68,7 +70,14 @@ export const HwpCellLineMetrics = Extension.create({
   addGlobalAttributes: () => [{ types: ['paragraph', 'heading'], attributes: {
     hwpCellLine: { default: null,
       parseHTML: el => { const line = parseHwpCellLine(el.dataset.hwpCellLine || el.style.getPropertyValue('--hwp-cell-line')); return line ? encodeHwpCellLine(line) : null; },
-      renderHTML: attrs => { const line = activeHwpCellLine(attrs); return line ? { 'data-hwp-cell-line': encodeHwpCellLine(line) } : {}; },
+      renderHTML: attrs => {
+        const line = activeHwpCellLine(attrs);
+        return line ? {
+          'data-hwp-cell-line': encodeHwpCellLine(line),
+          // The live line decoration changes font-size after an edit.
+          'data-hwp-cell-authored-size': attrs.paragraphSize,
+        } : {};
+      },
     },
   } }],
   addProseMirrorPlugins: () => [new Plugin({
@@ -77,8 +86,11 @@ export const HwpCellLineMetrics = Extension.create({
     props: { decorations: state => key.getState(state) },
     view(view) {
       let frame = 0, signature = '', lastDocument = view.state.doc;
-      const schedule = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(() => {
-        if (!view.dom.isConnected || view.composing) return;
+      // Other planners dispatch transactions during the same animation frame.
+      // Keep the pending callback: cancelling it on every update can postpone
+      // cell metrics indefinitely in documents with floating drawings.
+      const schedule = () => { if (frame || editorLayoutSuspended()) return; frame = requestAnimationFrame(() => { frame = 0;
+        if (editorLayoutSuspended() || !view.dom.isConnected || view.composing) return;
         const decorations: Decoration[] = [], values: string[] = [];
         view.state.doc.descendants((node, pos) => {
           const line = activeHwpCellLine(node.attrs);
@@ -100,12 +112,19 @@ export const HwpCellLineMetrics = Extension.create({
         const next = values.join(',');
         if (next !== signature || lastDocument !== view.state.doc) {
           signature = next; lastDocument = view.state.doc;
-          view.dispatch(view.state.tr.setMeta(key, DecorationSet.create(view.state.doc, decorations)).setMeta('addToHistory', false));
+          dispatchLayoutDecorations(view, key, DecorationSet.create(view.state.doc, decorations));
         }
       }); };
       const resize = new ResizeObserver(schedule); resize.observe(view.dom);
-      document.fonts.addEventListener('loadingdone', schedule); schedule();
-      return { update: schedule, destroy() { cancelAnimationFrame(frame); resize.disconnect(); document.fonts.removeEventListener('loadingdone', schedule); } };
+      document.fonts.addEventListener('loadingdone', schedule);
+      document.addEventListener(editorLayoutResume, schedule);
+      schedule();
+      return { update: schedule, destroy() {
+        cancelAnimationFrame(frame);
+        resize.disconnect();
+        document.fonts.removeEventListener('loadingdone', schedule);
+        document.removeEventListener(editorLayoutResume, schedule);
+      } };
     },
   })],
 });

@@ -1,5 +1,6 @@
 import type { HwpDocument } from '@rhwp/core';
 import { strFromU8, strToU8, zipSync, unzipSync } from 'fflate';
+import { parseHwpxSection, type HwpLayoutMetadata } from './layout-metadata';
 import { elementRanges } from './markup-ranges';
 import { entities } from './cell-content';
 import documentLimits from '../../electron/document-limits.json';
@@ -56,6 +57,32 @@ export function editableHeaderStories(doc: HwpDocument, definitions: HeaderDefin
   } finally { isolated.free(); }
 }
 
+/** The reader's plain header text joins paragraphs with LF. Seed the first
+ * page with the same rich story used at its control when those LFs describe
+ * real empty paragraphs and the native first page displays that story. */
+export function initialBlankHeaderStory(doc: HwpDocument, definitions: HeaderDefinition[], stories: Map<HeaderDefinition, string>, text: string,
+  nativeLayer: () => boolean): string | undefined {
+  if (!/^\n+$/.test(text)) return;
+  const both = definitions.filter(definition => definition.section === 0 && definition.kind === 'header' && definition.apply === 0);
+  if (both.length !== 1) return;
+  const html = stories.get(both[0]);
+  if (!html || /<(?:br|img|svg|table)\b|data-(?:page-number|note-reference|docx-tab)/i.test(html) ||
+      entities(html.replace(/<[^>]*>/g, '')).trim()) return;
+  try {
+    const header = JSON.parse(doc.getHeaderFooter(0, true, 0));
+    if (!header.exists || header.text !== text || header.paraIndex !== both[0].para ||
+        header.paraCount !== text.length + 1 || elementRanges(html, 'p').length !== header.paraCount) return;
+    for (let index = 0; index < header.paraCount; index++) {
+      const paragraph = JSON.parse(doc.getHeaderFooterParaInfo(0, true, 0, index));
+      if (!paragraph.ok || paragraph.charCount !== 0) return;
+    }
+    const target = JSON.parse(doc.getHeaderFooterEditTarget(0, true));
+    if (target.ok && target.sectionIndex === 0 && target.applyTo === 0 && nativeLayer()) return html;
+  } catch {
+    // Page preview data is corroboration of the source story, not a requirement for import.
+  }
+}
+
 export function headerDefinitions(files: Record<string, Uint8Array>): HeaderDefinition[] {
   const result: HeaderDefinition[] = [];
   for (const [name, bytes] of Object.entries(files)) {
@@ -82,7 +109,12 @@ export function headerDefinitions(files: Record<string, Uint8Array>): HeaderDefi
  * indices may collide with body tables or controls nested inside cells. */
 export function headerPreviewPage(doc: HwpDocument, definition: HeaderDefinition): number | undefined {
   for (let page = 0; page < doc.pageCount(); page++) {
-    if (definition.apply && (page + 1) % 2 !== (definition.apply === 1 ? 0 : 1)) continue;
+    // Odd and even definitions can belong to the same paragraph. Its
+    // painted header follows the HWP folio, including page-number restarts.
+    if (definition.apply) {
+      const folio = JSON.parse(doc.getPageInfo(page)).pageNumber;
+      if (folio % 2 !== (definition.apply === 1 ? 0 : 1)) continue;
+    }
     const controls = JSON.parse(doc.getPageControlLayout(page)).controls ?? [];
     if (controls.some((c: any) => c.secIdx === definition.section && c.headerFooter?.kind === definition.kind && c.headerFooter.outerParaIdx === definition.para)) return page;
   }
@@ -92,6 +124,85 @@ export function headerLayer(root: any, kind: string): any | undefined {
   if (root?.groupKind?.kind === kind) return root;
   for (const child of root?.children ?? []) { const match = headerLayer(child, kind); if (match) return match; }
   return root?.child ? headerLayer(root.child, kind) : undefined;
+}
+
+/** A section-start pageNum control paints outside the body, even when the
+ * source has no footer story. Match the ordinary decimal source and its
+ * first native page before representing it as a live footer field. */
+export function initialPageNumberStory(doc: HwpDocument, controls: readonly { list: number; para: number; ctrlId: string }[],
+    files: Record<string, Uint8Array>, nativeLayer: () => any): string | undefined {
+  const positions = controls.filter(c => c.ctrlId === 'pgnp');
+  if (positions.length !== 1 || positions[0].list !== 0 || positions[0].para !== 0 || doc.getSectionCount() !== 1 ||
+      controls.some(c => ['foot', 'pghd', 'pgct'].includes(c.ctrlId))) return;
+  const section = files['Contents/section0.xml'], header = files['Contents/header.xml'];
+  if (!section || !header) return;
+  const xml = strFromU8(section);
+  const attribute = (tag: string, name: string) => tag.match(new RegExp(`\\s${name}="([^"]*)"`))?.[1];
+  const number = [...xml.matchAll(/<hp:pageNum\b[^>]*>/g)].map(match => match[0]);
+  const start = xml.match(/<hp:startNum\b[^>]*>/)?.[0] ?? '';
+  const visibility = xml.match(/<hp:visibility\b[^>]*>/)?.[0] ?? '';
+  const initial = strFromU8(header).match(/<hh:beginNum\b[^>]*>/)?.[0] ?? '';
+  if (number.length !== 1 || attribute(number[0], 'pos') !== 'BOTTOM_CENTER' ||
+      attribute(number[0], 'formatType') !== 'DIGIT' || attribute(number[0], 'sideChar') !== '-' ||
+      attribute(initial, 'page') !== '1' || !['0', '1'].includes(attribute(start, 'page') ?? '') ||
+      attribute(start, 'pageStartsOn') !== 'BOTH' || attribute(visibility, 'hideFirstPageNum') !== '0' ||
+      attribute(visibility, 'hideFirstFooter') !== '0' || /<hp:(?:footer|pageHiding)\b/.test(xml) ||
+      /<hp:(?:newNum|autoNum)\b[^>]*\bnumType="PAGE"/.test(xml)) return;
+  try {
+    const footer = nativeLayer();
+    const operations: any[] = [];
+    const visit = (node: any) => {
+      operations.push(...(node.ops ?? []));
+      node.children?.forEach(visit);
+      if (node.child) visit(node.child);
+    };
+    if (!footer) return;
+    visit(footer);
+    const run = operations[0], style = run?.paintStyle ?? run?.style;
+    if (operations.length !== 1 || run.type !== 'textRun' || (run.displayText ?? run.text) !== '- 1 -' ||
+        style?.fontFamily !== '함초롬돋움' || !Number.isFinite(style.fontSize) || Math.abs(style.fontSize - 40 / 3) > .01 ||
+        style.color !== '#000000' || style.bold || style.italic || !Number.isFinite(run.bbox?.height) ||
+        Math.abs(run.bbox.height - style.fontSize) > .01) return;
+    const font = 'font-family:함초롬돋움;font-size:10pt;color:#000000';
+    return `<p style="${font};text-align:center;line-height:10pt;margin:0"><span style="${font}">- </span><span data-page-number="PAGE" style="${font}">1</span><span style="${font}"> -</span></p>`;
+  } catch {
+    // The native footer is corroboration; the rest of the conversion can proceed without it.
+  }
+}
+
+/** A printed page restart can become a DOCX section at an existing page
+ * boundary. Corroborate the authored control against the reader's own folio. */
+export function sourcePageNumberRestarts(doc: HwpDocument, controls: { list: number; para: number; ctrlId: string }[],
+  files: Record<string, Uint8Array>, metadata?: HwpLayoutMetadata) {
+  const owners = controls.filter(c => c.list === 0 && c.ctrlId === 'nwno').map(c => c.para);
+  const starts = new Map<string, number>();
+  if (!owners.length) return starts;
+  let first = 0;
+  for (let section = 0; section < doc.getSectionCount(); section++) {
+    const count = doc.getParagraphCount(section);
+    const local = owners.filter(p => p >= first && p < first + count).map(p => p - first);
+    first += count;
+    const xml = files[`Contents/section${section}.xml`];
+    if (!local.length || !xml) continue;
+    let stored: HwpLayoutMetadata['paragraphs'] = {};
+    if (local.some(para => metadata?.paragraphs[`${section}:${para}`]?.pageNumberStart === undefined)) {
+      try { stored = parseHwpxSection(strFromU8(xml), section); }
+      catch { /* Some binary sources provide no compatible serialized paragraph metadata. */ }
+    }
+    for (const para of local) {
+      const key = `${section}:${para}`;
+      const number = metadata?.paragraphs[key]?.pageNumberStart ?? stored[key]?.pageNumberStart;
+      if (number === undefined || (para && !metadata?.paragraphs[key]?.pageBreak && !JSON.parse(doc.getParaPropertiesAt(section, para)).pageBreakBefore)) continue;
+      const position = JSON.parse(doc.getPageOfPosition(section, para));
+      if (!position.ok || !Number.isInteger(position.page) || position.page < 0 || position.page >= doc.pageCount()) continue;
+      const info = JSON.parse(doc.getPageInfo(position.page));
+      if (info.sectionIndex !== section || info.pageNumber !== number) continue;
+      if (para && JSON.parse(doc.getPageOfPosition(section, para - 1)).page >= position.page) continue;
+      const previous = position.page ? JSON.parse(doc.getPageInfo(position.page - 1)).pageNumber : 0;
+      if (number !== previous + 1) starts.set(key, number);
+    }
+  }
+  return starts;
 }
 
 export function hiddenStories(files: Record<string, Uint8Array>) {

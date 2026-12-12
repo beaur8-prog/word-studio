@@ -1,18 +1,23 @@
+import { boxedDigitHtml } from '../hwp-boxed-digit';
+import { circledComposition, circledCompositionHtml } from './circled-composition';
 import type { HwpDocument } from '@rhwp/core';
 import { strFromU8 } from 'fflate';
 import { serializedParts } from './serialized-parts';
-import { hwpBookmark, hwpTabAttribute, hwpTabDefinitions } from './text-navigation';
+import { hwpBookmark, hwpPageReferenceLink, hwpTabAttribute, hwpTabDefinitions } from './text-navigation';
 import type { DocumentTabStop } from '../document-tabs';
-import { restoreScriptFonts, sourceFontRuns } from './script-fonts';
+import { hwpRunObject, preserveHwpSourceSpaces, restoreMixedCellTracking, restoreScriptFonts, restoreUniformCellTracking, sourceFontRuns, type HwpScriptTypography } from './script-fonts';
+import { restoreHwpFixedSpaces } from './fixed-spaces';
 
 export type CellPath = { controlIndex: number; cellIndex: number; cellParaIndex: number }[];
 type Equation = { script: string; fontSize: number; color: number; width: number; height: number };
-export type SerializedControl = { offset: number; kind: string; numberType?: string; emptyHeader?: boolean; binaryItem?: string; noteId?: string; noteLabel?: string; bookmarkName?: string };
-type CellContent = { equations: Equation[]; controls: SerializedControl[]; breaks: number[]; tabStops?: DocumentTabStop[] };
+type PageReference = { target: string; start: number; end: number };
+export type SerializedControl = { offset: number; kind: string; numberType?: string; emptyHeader?: boolean; binaryItem?: string; noteId?: string; noteLabel?: string; bookmarkName?: string; fieldType?: string; fieldId?: string; boxedDigit?: string; circledNumber?: string; fieldArgument?: string };
+export type SerializedTablePolicy = { pageBreak: 'NONE' | 'TABLE' | 'CELL'; repeatHeader: boolean; treatAsChar?: boolean; outerLeft?: number };
+type CellContent = { equations: Equation[]; controls: SerializedControl[]; breaks: number[]; pageReference?: PageReference; fixedSpaces?: number[]; tabStops?: DocumentTabStop[]; tablePolicies?: (SerializedTablePolicy | undefined)[] };
 type Paragraph = { key: string; tables: number; cell: boolean; offset: number; tabRef: string; width: number; tabCell?: Cell };
 type Cell = { key: string; paragraphs: number; width?: number };
-type Table = { key: string; cells: number };
-type Frame = { name: string; paragraph?: Paragraph; table?: Table; cell?: Cell; equation?: Equation; control?: SerializedControl };
+type Table = { key: string; cells: number; policy?: SerializedTablePolicy; inlineAtLeft?: boolean };
+type Frame = { name: string; paragraph?: Paragraph; table?: Table; cell?: Cell; equation?: Equation; control?: SerializedControl; referenceArgument?: SerializedControl };
 const fragment = (html: string) => html.match(/<!--StartFragment-->([\s\S]*?)<!--EndFragment-->/)?.[1].trim() ?? html;
 export const entities = (text: string) => text.replace(/&(?:amp|lt|gt|quot|apos|#\d+|#x[\da-f]+);/gi, value => {
   const names: Record<string, string> = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&apos;': "'" };
@@ -20,6 +25,86 @@ export const entities = (text: string) => text.replace(/&(?:amp|lt|gt|quot|apos|
   const n = value[2].toLowerCase() === 'x' ? parseInt(value.slice(3, -1), 16) : Number(value.slice(2, -1));
   return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : '\ufffd';
 });
+
+/** The clipboard provides the cached digit run and emits the unsupported
+ * Field comment separately. Retain the exact text/style and link just the
+ * authored cached page number to its uniquely identified native bookmark. */
+function cellPageReferenceHtml(content: string, source: string, reference: PageReference) {
+  const markers = /<!--\s*rhwp:\s*셀 안 Field\b[\s\S]*?-->/g;
+  if ([...content.matchAll(markers)].length !== 1 || reference.end !== source.length) return;
+  const plain = content.replace(markers, '').trim();
+  const paragraph = /^(<p\b[^>]*>)([\s\S]*?)(<\/p>)$/.exec(plain);
+  const cache = source.slice(reference.start, reference.end);
+  if (!paragraph || !/^[0-9]{1,6}$/.test(cache) ||
+      /<\/?(?:a|p|table|img|br|svg)\b/i.test(paragraph[2])) return;
+  let offset = 0, depth = 0, literal = '', updated = '', linked = false;
+  for (const [part] of paragraph[2].matchAll(/<[^>]*>|[^<]+/g)) {
+    if (part.startsWith('<')) {
+      if (part.startsWith('<span ')) depth++;
+      if (part === '</span>') depth--;
+      updated += part;
+      continue;
+    }
+    if (!depth && /^[\t\r\n ]*[\r\n][\t\r\n ]*$/.test(part)) { updated += part; continue; }
+    const decoded = entities(part.replace(/&nbsp;/g, '\u00a0'));
+    if (offset <= reference.start && part.endsWith(cache) && reference.end - offset === decoded.length) {
+      updated += part.slice(0, -cache.length) + hwpPageReferenceLink(reference.target, cache);
+      linked = true;
+    } else updated += part;
+    offset += decoded.length; literal += decoded;
+  }
+  return linked && literal === source ? paragraph[1] + updated + paragraph[3] : undefined;
+}
+
+// The selected HTML contains the visible value plus a comment for each
+// field. Only discard comments after verifying the original text and ranges.
+function verifiedFieldParagraph(content: string, source: string, controls: SerializedControl[]) {
+  if (!controls.length || controls.length % 2 || !source.trim()) return;
+  for (let i = 0; i < controls.length; i += 2) {
+    const begin = controls[i], end = controls[i + 1];
+    if (begin.kind !== 'fieldBegin' || end.kind !== 'fieldEnd' || !begin.fieldId ||
+        begin.fieldId !== end.fieldId || begin.offset < (controls[i - 1]?.offset ?? 0) ||
+        end.offset <= begin.offset || end.offset > source.length) return;
+  }
+  const markers = /<!--\s*rhwp:\s*셀 안 Field\b[\s\S]*?-->/g;
+  if ([...content.matchAll(markers)].length !== controls.length / 2) return;
+  const plain = content.replace(markers, '').trim();
+  const match = /^<p\b[^>]*>\s*((?:<span\b[^>]*>[^<>]*<\/span>\s*)+)<\/p>$/.exec(plain);
+  if (!match) return;
+  const spans = [...match[1].matchAll(/<span\b[^>]*>([^<>]*)<\/span>/g)];
+  const values = spans.map(m => entities(m[1].replace(/&nbsp;/g, '\u00a0')));
+  if (values.join('') !== source) return;
+  return { plain, spans, values };
+}
+
+// A hidden or different target stays on the warning path.
+export function cellUrlHtml(content: string, source: string, controls: SerializedControl[]) {
+  const [begin, end] = controls;
+  if (controls.length !== 2 || begin.fieldType !== 'HYPERLINK') return;
+  const line = verifiedFieldParagraph(content, source, controls);
+  const url = source.slice(begin.offset, end.offset);
+  if (!line || !/^https?:\/\/[^\s<>"'\\]+$/i.test(url) ||
+      begin.fieldArgument?.replace(/\\([:;?&=])/g, '$1') !== url + ';1;0;0;') return;
+  let offset = 0, index = 0;
+  for (const span of line.spans) {
+    const value = line.values[index++];
+    if (offset === begin.offset && value === url) {
+      const start = span.index! + line.plain.indexOf('<span');
+      return line.plain.slice(0, start) + '<a href="' + url.replaceAll('&', '&amp;') + '">' +
+        span[0] + '</a>' + line.plain.slice(start + span[0].length);
+    }
+    offset += value.length;
+  }
+}
+
+export function cachedCellField(content: string, source: string, controls: SerializedControl[]) {
+  const type = controls[0]?.fieldType;
+  if (type !== 'FORMULA' && type !== 'CLICK_HERE') return;
+  if (controls.some((c, i) => i % 2 === 0 && c.fieldType !== type)) return;
+  if (type === 'FORMULA' && (controls.length !== 2 || controls[0].offset !== 0 ||
+      controls[1].offset !== source.length || !/^[+-]?\d+(?:[,.]\d+)*%?$/.test(source))) return;
+  return verifiedFieldParagraph(content, source, controls)?.plain;
+}
 
 /** Native selection HTML can omit explicit line-break characters. Offsets
  * come from the logical source text, never from cached visual line wrapping. */
@@ -72,6 +157,10 @@ export function cellContents(doc: HwpDocument, files = serializedParts(doc)): Ma
         const decoded = text.startsWith('<![CDATA[') ? text.slice(9, -3) : entities(text);
         if (parent?.control?.kind === 'header' && decoded.trim()) parent.control.emptyHeader = false;
         if (parent?.name === 'script' && parent.equation) parent.equation.script += decoded;
+        if (parent?.name === 'stringParam' && parent.referenceArgument && parent.referenceArgument.fieldArgument !== '!') {
+          const argument = (parent.referenceArgument.fieldArgument ?? '') + decoded;
+          parent.referenceArgument.fieldArgument = argument.length <= 1024 ? argument : '!';
+        }
         if (parent?.name === 't' && stack.at(-2)?.name === 'run' && parent.paragraph) parent.paragraph.offset += decoded.length;
         continue;
       }
@@ -88,9 +177,27 @@ export function cellContents(doc: HwpDocument, files = serializedParts(doc)): Ma
           frame.paragraph = { key: `${parent.cell.key}/p${parent.cell.paragraphs++}`, tables: 0, cell: true, offset: 0, tabRef: attr('paraPrIDRef'), width, tabCell: parent.cell };
           result.set(frame.paragraph.key, { equations: [], controls: [], breaks: [] });
         }
-        else frame.paragraph = undefined; // Header/footer and textbox stories.
+        else {
+          // Captions, headers and textboxes have independent paragraph/table
+          // counters. Their nested cells must not advance the owning cell.
+          frame.paragraph = undefined; frame.table = undefined; frame.cell = undefined;
+        }
       } else if (name === 'tbl' && frame.paragraph) {
-        frame.table = { key: `${frame.paragraph.key}/t${frame.paragraph.tables++}`, cells: 0 };
+        const ordinal = frame.paragraph.tables++;
+        frame.table = { key: `${frame.paragraph.key}/t${ordinal}`, cells: 0 };
+        const pageBreak = attr('pageBreak');
+        if (pageBreak === 'NONE' || pageBreak === 'TABLE' || pageBreak === 'CELL') {
+          const data = result.get(frame.paragraph.key)!;
+          const policy: SerializedTablePolicy = { pageBreak, repeatHeader: attr('repeatHeader') === '1' };
+          (data.tablePolicies ??= [])[ordinal] = policy; frame.table.policy = policy;
+        }
+      } else if (name === 'pos' && parent?.name === 'tbl' && frame.table?.policy) {
+        const inline = attr('treatAsChar');
+        if (inline === '0' || inline === '1') frame.table.policy.treatAsChar = inline === '1';
+        frame.table.inlineAtLeft = inline === '1' && attr('horzAlign') === 'LEFT' && attr('horzOffset') === '0';
+      } else if (name === 'outMargin' && parent?.name === 'tbl' && frame.table?.inlineAtLeft && frame.table.policy) {
+        const left = Number(attr('left'));
+        if (Number.isSafeInteger(left) && left > 0) frame.table.policy.outerLeft = left;
       } else if (name === 'tc' && frame.table) {
         frame.cell = { key: `${frame.table.key}/c${frame.table.cells++}`, paragraphs: 0 };
       } else if (name === 'cellSz' && frame.cell) {
@@ -101,18 +208,34 @@ export function cellContents(doc: HwpDocument, files = serializedParts(doc)): Ma
       } else if (name === 'sz' && parent?.name === 'equation' && frame.equation) {
         frame.equation.width = Number(attr('width')); frame.equation.height = Number(attr('height'));
       }
+      if (name === 'stringParam' && parent?.name === 'parameters' && stack.at(-2)?.name === 'fieldBegin' &&
+          (parent.control?.fieldType === 'CROSSREF' || parent.control?.fieldType === 'HYPERLINK') &&
+          attr('name') === 'Command' && !text.endsWith('/>')) {
+        if (parent.control.fieldArgument === undefined) {
+          parent.control.fieldArgument = '';
+          frame.referenceArgument = parent.control;
+        } else parent.control.fieldArgument = '!';
+      }
       if (parent?.control?.kind === 'header' && ['rect', 'line', 'pic', 'ellipse', 'polygon', 'container', 'tbl', 'equation', 'ole', 'autoNum', 'fieldBegin'].includes(name)) parent.control.emptyHeader = false;
       if (parent?.paragraph && ((parent.name === 'run' && !['t', 'ctrl'].includes(name)) || parent.name === 'ctrl')) {
         const control: SerializedControl = { offset: parent.paragraph.offset, kind: name };
         if (name === 'autoNum') control.numberType = attr('numType');
         if (name === 'header') control.emptyHeader = true;
         if (name === 'ole') control.binaryItem = attr('binaryItemIDRef');
+        if (name === 'compose' && attr('composeType') === 'SPREAD' && attr('charSz') === '-3') {
+          const kind = attr('circleType'), value = entities(attr('composeText'));
+          if (kind === 'SHAPE_RECTANGLE' && /^[0-9]$/.test(value)) control.boxedDigit = value;
+          if (kind === 'SHAPE_CIRCLE') control.circledNumber = circledComposition(value);
+        }
         if (name === 'bookmark') control.bookmarkName = entities(attr('name'));
+        if (name === 'fieldBegin') { control.fieldType = attr('type'); control.fieldId = attr('id'); if (control.fieldType === 'BOOKMARK') control.bookmarkName = entities(attr('name')); }
+        if (name === 'fieldEnd') control.fieldId = attr('beginIDRef');
         if (name === 'footNote' || name === 'endNote') { control.noteId = `hwp-note-${section}-${note++}`; control.noteLabel = attr('number') || '1'; }
         result.get(parent.paragraph.key)!.controls.push(control); frame.control = control;
       }
       if (parent?.name === 't' && parent.paragraph && ['tab', 'lineBreak', 'hyphen', 'nbSpace', 'fwSpace'].includes(name)) {
         if (name === 'tab') pendingTabs.set(parent.paragraph.key, parent.paragraph);
+        if (name === 'fwSpace') (result.get(parent.paragraph.key)!.fixedSpaces ??= []).push(parent.paragraph.offset);
         if (name === 'lineBreak' && parent.paragraph.cell) result.get(parent.paragraph.key)!.breaks.push(parent.paragraph.offset);
         parent.paragraph.offset++;
       }
@@ -122,6 +245,28 @@ export function cellContents(doc: HwpDocument, files = serializedParts(doc)): Ma
     // only after the whole section, rather than using the outer paper width.
     for (const p of pendingTabs.values()) result.get(p.key)!.tabStops = tabs(p.tabRef, spacing, p.tabCell?.width || p.width);
   }
+  // The native control API omits range ends. Only a verified BOOKMARK end
+  // may be excluded from index matching; keep unknown field types explicit.
+  // IDs may be reused in a later section.
+  const bookmarks = new Set([...result].flatMap(([key, value]) => value.controls
+    .filter(c => c.kind === 'fieldBegin' && c.fieldType === 'BOOKMARK' && c.fieldId)
+    .map(c => `${key.split(':')[0]}:${c.fieldId}`)));
+  const destinations = new Map<string, number>();
+  for (const value of result.values()) for (const control of value.controls) {
+    const name = control.bookmarkName;
+    if (name) destinations.set(name, (destinations.get(name) ?? 0) + 1);
+  }
+  for (const [key, value] of result) {
+    const [begin, end] = value.controls;
+    if (!key.includes('/c') || value.controls.length !== 2 || begin.kind !== 'fieldBegin' ||
+        begin.fieldType !== 'CROSSREF' || end.kind !== 'fieldEnd' || !begin.fieldId ||
+        begin.fieldId !== end.fieldId || end.offset <= begin.offset) continue;
+    const target = /^\?([^;\u0000-\u001f]{1,1000});6;0;1;0;$/.exec(begin.fieldArgument ?? '')?.[1];
+    if (target && destinations.get(target) === 1)
+      value.pageReference = { target, start: begin.offset, end: end.offset };
+  }
+  for (const [key, value] of result) value.controls = value.controls.filter(c =>
+    !(c.kind === 'fieldEnd' && bookmarks.has(`${key.split(':')[0]}:${c.fieldId}`)));
   return result;
 }
 
@@ -131,19 +276,38 @@ export function cellContents(doc: HwpDocument, files = serializedParts(doc)): Ma
 export function restoreCellContent(doc: HwpDocument, section: number, para: number, tableControl: number, tableOrdinal: number, html: string,
   equation: (value: Equation) => string, shape: (path: CellPath, index: number) => string | undefined, warnings: Set<string>, metadata: () => Map<string, CellContent>, headerPreserved = false,
   picture?: (path: CellPath, index: number, html: string) => string, note?: (value: SerializedControl) => string | undefined,
-  nestedTable?: (path: CellPath, html: string) => string) {
+  nestedTable?: (path: CellPath, html: string, policy?: SerializedTablePolicy) => string, caption?: (key: string, html: string) => string, fontSpace?: readonly boolean[],
+  latinFaces?: readonly (string | undefined)[]) {
   const breakKeys = [...metadata()].filter(([, value]) => value.breaks.length).map(([key]) => key);
   const hasBreaks = (prefix: string) => breakKeys.some(key => key.startsWith(prefix + '/'));
-  const fontCache = new Map<number, readonly string[]>();
-  const scriptFonts = (content: string, path: CellPath) => {
+  const fontCache = new Map<number, HwpScriptTypography>();
+  const scriptFonts = (content: string, path: CellPath, key: string) => {
     // Do not tokenize inline object payloads or guess text/control offsets.
-    if (/<(?:img|table)\b|<!--\s*rhwp:/i.test(content)) return content;
+    if (hwpRunObject.test(content)) return content;
     try {
       const json = JSON.stringify(path), text = doc.getTextInCellByPath(section, para, json, 0, 0xffffffff);
       if (!text) return content;
       const runs = sourceFontRuns(doc.getCharShapeRunsInCellByPath(section, para, json, 0, [...text].length), 0, text,
         offset => JSON.parse(doc.getCellCharPropertiesAtByPath(section, para, json, offset)), fontCache);
-      return restoreScriptFonts(content, text, runs);
+      const cell = path[0];
+      const singleShapeTail = cell.cellParaIndex > 0 && runs.length === 1 &&
+        runs[0].start === 0 && runs[0].end === text.length;
+      const mixedFirst = cell.cellParaIndex === 0 && runs.length > 1;
+      if (path.length === 1 && (singleShapeTail || mixedFirst) && /letter-spacing:-[\d.]+px/.test(content) &&
+          cell.cellParaIndex + 1 === doc.getCellParagraphCount(section, para, tableControl, cell.cellIndex)) {
+        const paragraph = JSON.parse(doc.getCellParaPropertiesAt(section, para, tableControl, cell.cellIndex, cell.cellParaIndex));
+        if (paragraph.indent < 0 && paragraph.alignment === 'justify') {
+          const metrics = JSON.parse(doc.getParagraphLineMetrics(section, para, json));
+          if (metrics.stored && metrics.controlCount === 0) {
+            const read = (offset: number) => JSON.parse(doc.getCellCharPropertiesAtByPath(section, para, json, offset));
+            if (singleShapeTail && metrics.lines?.length > 1) content = restoreUniformCellTracking(content, text, read(0));
+            if (mixedFirst && metrics.lines?.length === 1) content = restoreMixedCellTracking(content, text, runs, read);
+          }
+        }
+      }
+      const scripts = preserveHwpSourceSpaces(restoreScriptFonts(content, text, runs, false, latinFaces), text, runs, fontSpace,
+        () => doc.getParagraphLineMetrics(section, para, json));
+      return restoreHwpFixedSpaces(scripts, text, metadata().get(key)?.fixedSpaces ?? []);
     } catch {
       // Font recovery is optional. An unsupported character shape must not
       // discard controls, fields or pictures already repaired in this table.
@@ -160,8 +324,13 @@ export function restoreCellContent(doc: HwpDocument, section: number, para: numb
     });
   };
   const repair = (source: string, parents: CellPath, control: number, key: string, depth = 0): string => {
-    const finish = (html: string) => parents.length && nestedTable && depth <= 12
-      ? nestedTable([...parents, { controlIndex: control, cellIndex: 0, cellParaIndex: 0 }], html) : html;
+    const finish = (html: string) => {
+      const owner = key.match(/^(.*)\/t(\d+)$/);
+      const policy = owner ? metadata().get(owner[1])?.tablePolicies?.[Number(owner[2])] : undefined;
+      const geometry = parents.length && nestedTable && depth <= 12
+        ? nestedTable([...parents, { controlIndex: control, cellIndex: 0, cellParaIndex: 0 }], html, policy) : html;
+      return caption?.(key, geometry) ?? geometry;
+    };
     if (depth > 12) return finish(source);
     const tablePath = [...parents, { controlIndex: control, cellIndex: 0, cellParaIndex: 0 }];
     const dims = parents.length ? JSON.parse(doc.getTableDimensionsByPath(section, para, JSON.stringify(tablePath))) : JSON.parse(doc.getTableDimensions(section, para, control));
@@ -189,7 +358,7 @@ export function restoreCellContent(doc: HwpDocument, section: number, para: numb
         const formatted = original.replace(/<p\b[^>]*>[\s\S]*?<\/p>/g, content => {
           const index = p++, paragraphKey = `${key}/c${current.index}/p${index}`;
           path[path.length - 1].cellParaIndex = index;
-          const formatted = scriptFonts(content, path);
+          const formatted = scriptFonts(content, path, paragraphKey);
           // Top-level table geometry supplies flat cell tabs separately, but
           // plain nested cells do not visit that callback. Keep their source
           // paragraph stops too, without rebuilding the clipboard contents.
@@ -215,7 +384,38 @@ export function restoreCellContent(doc: HwpDocument, section: number, para: numb
             } catch { break; }
           }
           const data = metadata().get(paragraphKey);
-          const known = (value: SerializedControl | undefined): string | undefined => {
+          if (data && !data.breaks.length && controls.length > 0 && controls.every(c => c.type === 'Field') &&
+              data.controls.length === controls.length * 2) {
+            const cached = cachedCellField(content, doc.getTextInCellByPath(section, para, json, 0, 0xffffffff), data.controls);
+            if (cached) {
+              warnings.add(data.controls[0].fieldType === 'FORMULA'
+                ? '표 계산식은 저장된 결과값으로 가져옵니다. 셀을 수정해도 자동으로 다시 계산되지 않습니다.'
+                : '표의 누름틀은 표시된 텍스트로 가져옵니다. 누름틀 기능은 유지되지 않습니다.');
+              parts.push(annotate(scriptFonts(cached, path, paragraphKey), p, paragraphKey));
+              continue;
+            }
+          }
+          if (data?.controls[0]?.fieldType === 'HYPERLINK' && controls.length === 1 && controls[0].type === 'Field') {
+            const linked = cellUrlHtml(content, doc.getTextInCellByPath(section, para, json, 0, 0xffffffff), data.controls);
+            if (linked) {
+              parts.push(annotate(scriptFonts(linked, path, paragraphKey), p, paragraphKey));
+              continue;
+            }
+          }
+          if (data?.pageReference && controls.length === 1 && controls[0].type === 'Field') {
+            const linked = cellPageReferenceHtml(content, doc.getTextInCellByPath(section, para, json, 0, 0xffffffff), data.pageReference);
+            if (linked) {
+              warnings.add('한글 쪽 참조를 책갈피 링크로 가져오며 저장된 쪽 번호를 표시합니다.');
+              parts.push(annotate(scriptFonts(linked, path, paragraphKey), p, paragraphKey));
+              continue;
+            }
+          }
+          const known = (value: SerializedControl | undefined, type: string): string | undefined => {
+            if (type === 'CharOverlap' && value && (value.boxedDigit || value.circledNumber)) {
+              const char = JSON.parse(doc.getCellCharPropertiesAtByPath(section, para, json, value.offset));
+              return value.circledNumber ? circledCompositionHtml(value.circledNumber, char.fontSize)
+                : boxedDigitHtml(value.boxedDigit, char.fontSize);
+            }
             if (value?.bookmarkName) return hwpBookmark(value.bookmarkName);
             if (value?.noteId) return note?.(value);
             if (value?.kind === 'autoNum' && ['PAGE', 'TOTAL_PAGE'].includes(value.numberType ?? ''))
@@ -230,7 +430,7 @@ export function restoreCellContent(doc: HwpDocument, section: number, para: numb
             // of trusting that placeholder order as the inline position.
             let eq = 0;
             const replacements = controls.map((c, i) => ({ offset: data.controls[i].offset, html: c.type === 'Equation' && data.equations[eq]
-              ? equation(data.equations[eq++]) : c.type === 'Shape' ? shape(path, c.index) ?? c.html : known(data.controls[i]) ?? c.html }));
+              ? equation(data.equations[eq++]) : c.type === 'Shape' ? shape(path, c.index) ?? c.html : known(data.controls[i], c.type) ?? c.html }));
             const paragraph = content.match(/<p\b[^>]*>[\s\S]*?<\/p>/)?.[0] ?? '<p></p>';
             let offset = 0, next = 0, nextBreak = 0, output = '', spanDepth = 0;
             const emit = () => {
@@ -255,7 +455,7 @@ export function restoreCellContent(doc: HwpDocument, section: number, para: numb
               if (value[0] === '&') { emit(); output += value; offset += entities(value).length; }
               else for (const char of value) { emit(); output += char; offset += char.length; }
             }
-            parts.push(annotate(scriptFonts(output, path), p, paragraphKey)); continue;
+            parts.push(annotate(scriptFonts(output, path, paragraphKey), p, paragraphKey)); continue;
           }
           let next = 0, eq = 0, nested = 0;
           const tableRanges: [number, number][] = [];
@@ -269,7 +469,7 @@ export function restoreCellContent(doc: HwpDocument, section: number, para: numb
             const index = controls.findIndex((c, i) => i >= next && c.type === type);
             if (index < 0) return comment; next = index + 1;
             if (data?.controls.length === controls.length) {
-              const restored = known(data.controls[index]); if (restored !== undefined) return restored;
+              const restored = known(data.controls[index], type); if (restored !== undefined) return restored;
             }
             if (type === 'Equation') {
               const value = data?.equations[eq++];
@@ -291,6 +491,15 @@ export function restoreCellContent(doc: HwpDocument, section: number, para: numb
             }
           }
           content = fixed + content.slice(at);
+          if (controls.length === 1 && controls[0].type === 'Table' &&
+              /^<p\b[^>]*>[\s\S]*?<\/p>\s*<table\b/.test(content) &&
+              /^ +$/.test(doc.getTextInCellByPath(section, para, json, 0, 0xffffffff))) {
+            const { stored, controlCount, lines, tables } = JSON.parse(doc.getParagraphLineMetrics(section, para, json));
+            if (stored && controlCount === 1 && lines.length === 1 && tables.some((table: { index: number; inline: boolean }) =>
+              table.index === controls[0].index && table.inline)) {
+              content = content.replace(/^<p\b[^>]*>/, tag => tag.replace(/>$/, ' data-hwp-inline-table-spaces="true">'));
+            }
+          }
         }
         // Empty paragraphs also disappear from native selection HTML. Keep
         // their slots: tableGeometry applies the source paragraph formats by
@@ -303,7 +512,7 @@ export function restoreCellContent(doc: HwpDocument, section: number, para: numb
         // A control-only paragraph can consist solely of a nested table,
         // without an outer P. Carry the source index to following paragraphs
         // so tableGeometry does not shift their formatting by one slot.
-        content = annotate(scriptFonts(content, path), p, paragraphKey);
+        content = annotate(scriptFonts(content, path, paragraphKey), p, paragraphKey);
         parts.push(content.replace(/<img\b(?![^>]*\bdata-inline-image=)/g, '<img data-inline-image="true"'));
       }
       output += source.slice(cursor, start) + parts.join('\n'); cursor = match.index!;

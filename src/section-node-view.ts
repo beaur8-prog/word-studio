@@ -1,7 +1,7 @@
 import type { Node as PMNode } from '@tiptap/pm/model';
-import { defaultPage, pageMargins, pageFurniture, paperDimensions, type PageSettings } from './types';
+import { defaultPage, pageMargins, pageFurniture, printedPageNumber, paperDimensions, type PageSettings } from './types';
 import { sanitizeImportedHtml } from './document-html';
-import { layoutFurnitureImages } from './furniture-layout';
+import { layoutFurnitureImages, updateUniformTablePageBody } from './furniture-layout';
 
 export function sectionSettings(raw: unknown): PageSettings {
   try {
@@ -22,6 +22,8 @@ export class SectionNodeView {
   private observer: ResizeObserver;
   private frame = 0;
   private signature = '';
+  private stack: HTMLElement | null = null;
+  private pageCount = () => this.schedule();
   constructor(private node: PMNode) {
     this.dom.className = 'document-section-content'; this.contentDOM.className = 'section-editable';
     this.backgrounds.className = 'section-papers'; this.backgrounds.contentEditable = 'false'; this.backgrounds.setAttribute('aria-hidden', 'true');
@@ -29,41 +31,67 @@ export class SectionNodeView {
     this.observer = new ResizeObserver(() => this.schedule()); this.observer.observe(this.contentDOM);
     this.schedule();
   }
-  private schedule() { cancelAnimationFrame(this.frame); this.frame = requestAnimationFrame(() => this.layout()); }
+  private schedule() { if (this.frame) return; this.frame = requestAnimationFrame(() => { this.frame = 0; this.layout(); }); }
   private layout() {
     const page = sectionSettings(this.node.attrs.page), [width, height] = pageDimensions(page), margins = pageMargins(page);
     const px = 96 / 25.4, count = Math.max(1, Number(this.dom.dataset.pages) || 1);
+    const stack = this.dom.closest<HTMLElement>('.document-stack');
+    if (stack !== this.stack) {
+      this.stack?.removeEventListener('pagecount', this.pageCount);
+      this.stack = stack; stack?.addEventListener('pagecount', this.pageCount);
+    }
+    const sections = [...(stack?.querySelectorAll<HTMLElement>('.document-section-content') ?? [])];
+    let before = 0;
+    const starts = sections.slice(0, sections.indexOf(this.dom)).map(section => {
+      const index = before;
+      before += Number(section.dataset.pages) || 1;
+      return { index, settings: sectionSettings(section.dataset.sectionContent) };
+    });
+    starts.push({ index: before, settings: page });
+    const firstNumber = printedPageNumber(before, undefined, starts);
+    const total = Number(stack?.dataset.pages) || count;
     this.dom.style.width = `${width}px`; this.dom.dataset.sectionContent = this.node.attrs.page;
     this.dom.dataset.pageHeight = String(height);
     this.dom.dataset.hideEmptyLines = String(page.hideEmptyLines === true);
-    const signature = `${this.node.attrs.page}:${count}`;
+    this.dom.dataset.suppressBottomSpacing = String(page.suppressBottomSpacing !== false);
+    const signature = `${this.node.attrs.page}:${count}:${before}:${firstNumber}:${total}`;
     if (signature !== this.signature) {
-      this.signature = signature; this.backgrounds.replaceChildren();
+      this.signature = signature;
+      for (const old of this.backgrounds.querySelectorAll('.section-header,.section-footer')) this.observer.unobserve(old);
+      this.backgrounds.replaceChildren();
       for (let i = 0; i < count; i++) {
         const paper = document.createElement('div'); paper.className = 'section-paper';
         Object.assign(paper.style, { top: `${i * (height + 24)}px`, width: `${width}px`, height: `${height}px` });
-        const furniture = pageFurniture(page, i + 1), header = document.createElement('div'), footer = document.createElement('div');
+        const number = firstNumber + i;
+        const furniture = pageFurniture(page, number, i === 0), header = document.createElement('div'), footer = document.createElement('div');
         header.className = 'section-header document-furniture'; footer.className = 'section-footer document-furniture';
         if (furniture.headerHtml) header.innerHTML = sanitizeImportedHtml(furniture.headerHtml).html; else header.textContent = furniture.header;
         if (furniture.footerHtml) footer.innerHTML = sanitizeImportedHtml(furniture.footerHtml).html; else footer.textContent = furniture.footer;
-        if (furniture.pageNumbers && !/data-page-number/.test((furniture.headerHtml || '') + (furniture.footerHtml || ''))) footer.append(document.createTextNode(String(i + 1)));
+        if (furniture.pageNumbers && !/data-page-number/.test((furniture.headerHtml || '') + (furniture.footerHtml || ''))) {
+          const field = document.createElement('span'); field.dataset.pageNumber = 'PAGE'; footer.append(field);
+        }
         for (const element of [header, footer]) Object.assign(element.style, { left: `${margins.left * px}px`, right: `${margins.right * px}px` });
         header.style.top = `${(page.headerDistance ?? Math.max(0, margins.top / 2 - 3)) * px}px`;
         footer.style.bottom = `${(page.footerDistance ?? Math.max(0, margins.bottom / 2 - 3)) * px}px`;
         paper.append(header, footer); this.backgrounds.append(paper);
         layoutFurnitureImages(paper);
         this.observer.observe(header); this.observer.observe(footer);
-        for (const field of paper.querySelectorAll<HTMLElement>('[data-page-number]')) field.textContent = String(field.dataset.pageNumber === 'NUMPAGES' ? count : i + 1);
+        for (const field of paper.querySelectorAll<HTMLElement>('[data-page-number]')) field.textContent = String(field.dataset.pageNumber === 'NUMPAGES' ? total : number);
       }
     }
     const occupied = (selector: string, distance: number) => Math.max(0, ...[...this.backgrounds.querySelectorAll<HTMLElement>(selector)].map(el =>
       el.textContent?.trim() || el.querySelector('img,table') ? distance * px + el.offsetHeight + 2 : 0));
-    const top = Math.max(margins.top * px, occupied('.section-header', page.headerDistance ?? Math.max(0, margins.top / 2 - 3)));
-    const bottom = Math.max(margins.bottom * px, occupied('.section-footer', page.footerDistance ?? Math.max(0, margins.bottom / 2 - 3)));
+    const story = {
+      top: occupied('.section-header', page.headerDistance ?? Math.max(0, margins.top / 2 - 3)),
+      bottom: occupied('.section-footer', page.footerDistance ?? Math.max(0, margins.bottom / 2 - 3)),
+    };
+    const top = Math.max(margins.top * px, story.top), bottom = Math.max(margins.bottom * px, story.bottom);
     Object.assign(this.contentDOM.style, { padding: `${top}px ${margins.right * px}px ${bottom}px ${margins.left * px}px`, minHeight: `${count * (height + 24) - 24}px` });
     this.dom.dataset.margin = String(top); this.dom.dataset.bottomMargin = String(bottom);
+    this.dom.dataset.leftMargin = String(margins.left * px); this.dom.dataset.rightMargin = String(margins.right * px);
+    updateUniformTablePageBody(this.dom, page, this.contentDOM.querySelector('[data-section-page]') ? undefined : story);
   }
   update(node: PMNode) { if (node.type !== this.node.type) return false; this.node = node; this.schedule(); return true; }
   ignoreMutation(mutation: { target: globalThis.Node; type?: string }) { return mutation.target === this.dom || (mutation.type === 'attributes' && mutation.target === this.contentDOM) || !this.contentDOM.contains(mutation.target); }
-  destroy() { cancelAnimationFrame(this.frame); this.observer.disconnect(); }
+  destroy() { cancelAnimationFrame(this.frame); this.stack?.removeEventListener('pagecount', this.pageCount); this.observer.disconnect(); }
 }

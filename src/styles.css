@@ -621,6 +621,7 @@ button:hover:not(:disabled) {
 }
 .document-workspace {
   overflow: auto;
+  overflow-anchor: none;
   flex: 1;
   min-width: 0;
   padding: 13px 24px 35px;
@@ -723,13 +724,15 @@ button:hover:not(:disabled) {
 .paper-footer > span:last-child {
   margin-left: auto;
 }
+/* The measured narrow native Gothic is replaced by a bundled natural face. */
+.narrow-korean-gothic { --studio-korean-sans-fallback: "Noto Sans KR", sans-serif; }
 .tiptap {
   font-synthesis: weight style;
   position: relative;
   outline: 0 !important;
   padding: var(--page-padding, var(--page-margin));
   min-height: var(--page-height);
-  font-family: "Malgun Gothic", "맑은 고딕", Arial, sans-serif;
+  font-family: "Malgun Gothic", "맑은 고딕", Arial, var(--studio-korean-sans-fallback, sans-serif);
   font-size: 11pt;
   line-height: 1.65;
   overflow-wrap: break-word;
@@ -741,20 +744,65 @@ button:hover:not(:disabled) {
   color: #242932;
   caret-color: #2864a8;
 }
+.tiptap p[data-word-cell-scale-hanging] { text-indent: var(--word-cell-scale-indent) !important; }
+.tiptap p[data-hwp-editor-single-cell-line],
+.tiptap p[data-hwp-editor-single-cell-line] :is(span,strong,b,em,i) {
+  white-space: pre !important;
+}
+.tiptap p[data-hwp-editor-single-cell-line] { text-indent: var(--hwp-editor-single-line-indent) !important; }
+.tiptap p[data-hwp-editor-intact-tail],
+.tiptap p[data-hwp-editor-intact-tail] span { font-family: "KoPub돋움체 Light", "Noto Sans KR" !important; }
+.tiptap p[data-hwp-editor-intact-tail] > span:last-child { word-break: keep-all; }
+/* Imported Word body paragraphs keep trailing spaces on a filled line. */
+.tiptap p[data-word-hanging-spaces] { white-space: pre-wrap; }
+.tiptap p[data-word-floating-spaces] {
+  white-space: pre-wrap;
+  word-spacing: var(--word-floating-space-adjustment);
+}
 .tiptap > :first-child {
   margin-top: 0;
 }
-/* DOCX uses either name for the default face. When it is unavailable, use
-   the same fallback as authored text instead of Chromium's default serif. */
-.tiptap [style*='font-family: "Malgun Gothic"'],
-.tiptap [style*='font-family: "맑은 고딕"'] {
-  font-family: "Malgun Gothic", "맑은 고딕", Arial, sans-serif !important;
+/* Installed requested faces win; the measured narrow native fallback uses
+   bundled Gothic while Arial keeps Latin advances. Match one authored family,
+   leaving explicit fallback lists and the saved font names untouched. */
+.tiptap [style*='font-family:Malgun Gothic;' i],
+.tiptap [style$='font-family:Malgun Gothic' i],
+.tiptap [style*='font-family: Malgun Gothic;' i],
+.tiptap [style$='font-family: Malgun Gothic' i],
+.tiptap [style*='font-family:"Malgun Gothic";' i],
+.tiptap [style$='font-family:"Malgun Gothic"' i],
+.tiptap [style*='font-family: "Malgun Gothic";' i],
+.tiptap [style$='font-family: "Malgun Gothic"' i],
+.tiptap [style*='font-family:맑은 고딕;' i],
+.tiptap [style$='font-family:맑은 고딕' i],
+.tiptap [style*='font-family: 맑은 고딕;' i],
+.tiptap [style$='font-family: 맑은 고딕' i],
+.tiptap [style*='font-family:"맑은 고딕";' i],
+.tiptap [style$='font-family:"맑은 고딕"' i],
+.tiptap [style*='font-family: "맑은 고딕";' i],
+.tiptap [style$='font-family: "맑은 고딕"' i] {
+  font-family: "Malgun Gothic", "맑은 고딕", Arial, var(--studio-korean-sans-fallback, sans-serif) !important;
 }
+.narrow-korean-gothic .tiptap [style*='font-family:한양중고딕;' i],
+.narrow-korean-gothic .tiptap [style$='font-family:한양중고딕' i],
+.narrow-korean-gothic .tiptap [style*='font-family: 한양중고딕;' i],
+.narrow-korean-gothic .tiptap [style$='font-family: 한양중고딕' i],
+.narrow-korean-gothic .tiptap [style*='font-family:"한양중고딕";' i],
+.narrow-korean-gothic .tiptap [style$='font-family:"한양중고딕"' i],
+.narrow-korean-gothic .tiptap [style*='font-family: "한양중고딕";' i],
+.narrow-korean-gothic .tiptap [style$='font-family: "한양중고딕"' i] {
+  font-family: "한양중고딕", Arial, "Noto Sans KR", sans-serif !important;
+}
+
 .tiptap p {
   margin: 0 0 10px;
   min-height: 1.65em;
 }
 .tiptap { isolation: isolate; }
+table[data-hwp-centered-borders-active="true"] > :is(thead, tbody) > tr > :is(td, th)[style*="--hwp-centered-padding-top"] {
+  padding-top: var(--hwp-centered-padding-top) !important;
+  padding-bottom: var(--hwp-centered-padding-bottom) !important;
+}
 .column-break { break-before: column; height: 0; margin: 0; padding: 0; }
 .tiptap h1,
 .tiptap h2,
@@ -796,6 +844,12 @@ button:hover:not(:disabled) {
 .tiptap li > ol {
   margin-bottom: 4px;
 }
+/* Word spacing belongs to its paragraphs. Imported structural list shells
+   must not add Studio's authored-list margins, including at nested levels. */
+:is(.tiptap, .document-furniture) :is(ol, ul):has(> li[data-list-id]) {
+  margin-top: 0;
+  margin-bottom: 0;
+}
 .tiptap table {
   width: 100%;
   border-collapse: collapse;
@@ -809,6 +863,27 @@ button:hover:not(:disabled) {
 }
 .tiptap .tableWrapper table {
   margin: 0;
+}
+.tiptap td:has(> .cell-table-frame) {
+  vertical-align: top !important;
+}
+.tiptap td:has(> .cell-table-frame) > p {
+  display: inline-block;
+  vertical-align: top;
+  width: 0;
+  height: 0;
+  min-height: 0;
+  margin: 0 !important;
+}
+.tiptap td > .cell-table-frame {
+  display: inline-block;
+  vertical-align: top;
+  width: var(--cell-table-frame-width);
+  margin: var(--cell-table-top, 0px) 0 0 var(--cell-table-left, 0px) !important;
+}
+.tiptap td > .cell-table-frame > table {
+  width: var(--cell-table-width) !important;
+  margin: 0 !important;
 }
 .tiptap td,
 .tiptap th {
@@ -824,6 +899,13 @@ button:hover:not(:disabled) {
   background: #edf2f7;
   text-align: left;
   color: #365471;
+}
+.tiptap :is(td,th):is([data-cell-tl2br],[data-cell-tr2bl])::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: var(--cell-tl2br, linear-gradient(transparent, transparent)), var(--cell-tr2bl, linear-gradient(transparent, transparent));
 }
 .tiptap td > p,
 .tiptap th > p {
@@ -844,8 +926,53 @@ button:hover:not(:disabled) {
 .tiptap [data-exact-line-height]:not(:has([data-note-reference], sup, sub)) :is(span, strong, em, b, i, u, s, mark, a) {
   line-height: min(1em, var(--exact-line-height));
 }
-.tiptap [data-hwp-body-layout] :is(span, strong, em, b, i, u, s, mark, a) {
+.tiptap [data-exact-line-height]:has([data-hwp-footnote-mark]):not(:has(sup, sub, [data-note-reference]:not([data-hwp-footnote-mark])))
+  :is(span, strong, em, b, i, u, s, mark, a) {
+  line-height: min(1em, var(--exact-line-height));
+}
+.tiptap :is([data-hwp-body-layout="true"], [data-hwp-body-layout="mixed-top"]) :is(span, strong, em, b, i, u, s, mark, a) {
   line-height: var(--hwp-body-ratio) !important;
+}
+.tiptap [data-hwp-body-layout="paper-heading"] [data-hwp-body-run] {
+  line-height: var(--hwp-body-ratio) !important;
+}
+.tiptap [data-hwp-body-layout="mixed-top"] [data-hwp-body-run] {
+  position: relative;
+  top: calc(var(--hwp-body-ink-offset) + var(--hwp-editor-body-end-shift, 0px));
+}
+.tiptap [data-hwp-body-layout="top"] :is(span, strong, em, b, i, a):not(.pagination-gap, [data-flow-widget]) {
+  line-height: 1em;
+  vertical-align: top;
+}
+.tiptap p[data-hwp-inline-table-spaces-layout] :is(span, strong, em, b, i, u, s, mark, a):not([data-flow-widget]) {
+  vertical-align: top;
+}
+.tiptap p[data-hwp-column-end] {
+  display: flow-root;
+  break-inside: avoid;
+  line-height: var(--hwp-column-em) !important;
+  --exact-line-height: var(--hwp-column-em) !important;
+  height: var(--hwp-column-height, auto);
+}
+.tiptap p[data-hwp-column-scaled="true"] {
+  width: var(--hwp-column-scaled-width);
+  /* A view decoration can be withdrawn without touching the model style. */
+  text-indent: var(--hwp-column-scaled-indent) !important;
+  transform: scaleX(var(--hwp-column-scale));
+  transform-origin: left center;
+}
+.tiptap p[data-hwp-column-paint="true"] > span {
+  position: relative;
+  top: var(--hwp-column-paint-offset);
+}
+.tiptap [data-hwp-column-tail="true"] {
+  white-space: pre-wrap;
+}
+.tiptap .table-wrap-frame {
+  float: left;
+  width: max-content;
+  max-width: none;
+  margin: var(--table-wrap-top) var(--table-wrap-right) var(--table-wrap-bottom) var(--table-wrap-left) !important;
 }
 .tiptap .table-overlay-frame {
   position: relative;
@@ -864,9 +991,64 @@ button:hover:not(:disabled) {
   z-index: 1;
 }
 .tiptap [data-word-line-rule] { letter-spacing: normal; }
+.tiptap p[style*="--word-fallback-space-adjustment"] {
+  word-spacing: var(--word-fallback-space-adjustment);
+}
+/* Imported heading runs already carry the resolved Word formatting. Studio's
+   authored heading weight and extra top padding must not add another layer. */
+.tiptap :is(h1, h2, h3, h4, h5, h6)[data-word-line-rule] {
+  padding-top: 0;
+  font-weight: 400;
+  font-style: normal;
+}
 .word-overlap { display: inline-grid; vertical-align: baseline; text-indent: 0; }
 .word-overlap > span { grid-area: 1 / 1; align-self: center; justify-self: center; }
+.hwp-boxed-digit {
+  display: inline-grid;
+  place-items: center;
+  width: 1em;
+  height: 1em;
+  vertical-align: middle;
+  text-indent: 0;
+  line-height: 1em;
+  box-shadow: inset 0 0 0 .04em currentColor;
+}
+.tiptap .hwp-boxed-digit > span {
+  font-size: .7em;
+  line-height: 1em;
+}
 .tiptap p:empty::after { content: '\200b'; }
+/* The margin-to-padding transfer leaves text in place. The background is
+   sliced across native column fragments so only the logical endpoints get caps. */
+.tiptap [data-paragraph-border-box-layout] {
+  --paragraph-box-fill: linear-gradient(var(--paragraph-box-color), var(--paragraph-box-color));
+  margin-left: var(--paragraph-box-left-margin) !important;
+  margin-right: var(--paragraph-box-right-margin) !important;
+  padding-left: var(--paragraph-box-left-inset);
+  padding-right: var(--paragraph-box-right-inset);
+  background-image: var(--paragraph-box-fill), var(--paragraph-box-fill), var(--paragraph-box-fill), var(--paragraph-box-fill);
+  background-position: left top, right top, left top, left bottom;
+  background-size: var(--paragraph-box-stroke) 100%, var(--paragraph-box-stroke) 100%,
+    100% var(--paragraph-box-top, 0px), 100% var(--paragraph-box-bottom, 0px);
+  background-repeat: no-repeat;
+  box-decoration-break: slice;
+  print-color-adjust: exact;
+}
+.tiptap [data-paragraph-border-box-start] { --paragraph-box-top: var(--paragraph-box-stroke); }
+.tiptap [data-paragraph-border-box-end] { --paragraph-box-bottom: var(--paragraph-box-stroke); }
+.tiptap [data-word-bottom-border-layout]:not([data-print-soft-end]) {
+  position: relative;
+  padding-bottom: calc(var(--word-bottom-border-space) + var(--word-bottom-border-width));
+}
+.tiptap [data-word-bottom-border-layout]:not([data-print-soft-end])::before {
+  content: "";
+  position: absolute;
+  inset: auto 0 0 var(--word-bottom-border-inset, 0px);
+  height: var(--word-bottom-border-width);
+  background-color: var(--word-bottom-border-color);
+  print-color-adjust: exact;
+  pointer-events: none;
+}
 .tiptap [data-print-trailing-break]::after { content: '\200b'; }
 /* Restore natural line boxes while measuring pagination. The document model,
    paragraph marks and undo history retain the original blank paragraphs. */
@@ -912,11 +1094,21 @@ button:hover:not(:disabled) {
   margin: 10px 0 15px;
   break-inside: avoid;
 }
+/* A foreground overlay anchored to the paper paints beyond the cell that
+   holds its anchor. Keep ordinary and cell-bound images at the cell width. */
+.tiptap :is(td,th) img[data-image-floating]:not(:is([data-document-note],.document-furniture,.document-textbox) img) {
+  max-width: var(--table-cell-image-max-width, 100%);
+}
 .tiptap img.ProseMirror-selectednode {
   outline: 3px solid #86aede;
 }
 .tiptap img[data-inline-image] { display: inline; margin: 0; vertical-align: baseline; }
-.tiptap img.ProseMirror-separator { display: inline !important; width: 0 !important; height: 0 !important; margin: 0 !important; }
+/* A source object-only line aligns its own top; a CSS baseline would add the
+   paragraph font's descender below the picture and can create an extra page. */
+.tiptap :is(p,h1,h2,h3,h4,h5,h6)[data-word-text-alignment="top"] img[data-inline-image]:not([data-image-floating]) { vertical-align: top; }
+/* Zero-sized caret images must not enlarge an authored exact/empty line.
+   Top alignment retains Chromium's caret separator without a baseline strut. */
+.tiptap img.ProseMirror-separator { display: inline !important; width: 0 !important; height: 0 !important; margin: 0 !important; vertical-align: top !important; }
 .document-tab { display: inline-block; position: relative; height: 0; line-height: 0; vertical-align: baseline; white-space: pre; text-indent: 0; }
 .document-tab[data-leader='dot']::after { content: ''; border-bottom: .06em dotted currentColor; }
 .document-tab[data-leader='hyphen']::after { content: ''; border-bottom: .06em dashed currentColor; }
@@ -964,19 +1156,29 @@ button:hover:not(:disabled) {
 }
 .pagination-row-gap { display: table-row; }
 .tiptap .pagination-row-gap > td { padding: 0 !important; border: 0 !important; font-size: 0; line-height: 0; }
-.pagination-measuring-cells .pagination-cell-gap { display: none !important; }
+/* A view-only TR changes collapsed border geometry by half a border even
+   after its height is subtracted. Measure the source rows without that TR,
+   or a borderline row can alternately fit and move on every layout pass. */
+.pagination-measuring-cells .pagination-cell-gap,
+.pagination-measuring-cells .pagination-row-gap { display: none !important; }
 .tiptap .pagination-split-row, .tiptap .pagination-merge-row { height: var(--pagination-row-height) !important; }
 .pagination-measuring-cells .pagination-split-row, .pagination-measuring-cells .pagination-merge-row { height: var(--pagination-source-row-height) !important; }
 .tiptap .pagination-split-row > td,
-.pagination-measuring-cells tr[data-row-split="allow"] > td { vertical-align: top !important; }
+.pagination-measuring-cells tr[data-row-split="allow"] > td,
+.pagination-measuring-cells tr[data-word-row-split="allow"]:not([data-row-split="avoid"]) > td { vertical-align: top !important; }
 .tiptap .section-break { padding: 0; border: 0; font-size: 0; }
 .comment-anchor { background: #ffe8a640; border-bottom: 2px solid #e6b956; }
 .section-break { border-block: 1px dashed #91b1dc; color: #7086a0; font-size: 10px; padding: 5px; }
 .print-layout.measuring { position: absolute; left: -100000px; top: 0; visibility: hidden; }
-.print-layout.preview { position: fixed; inset: 0; z-index: 150; background: #414852; overflow: auto; padding: 76px 30px 30px; }
+.print-layout.preview { overflow-anchor: none; position: fixed; inset: 0; z-index: 150; background: #414852; overflow: auto; padding: 76px 30px 30px; }
 .print-page { position: relative; box-sizing: border-box; background: white; color: #242932; margin: 0 auto 24px; box-shadow: 0 4px 22px #0003; overflow: hidden; }
 .print-layout .print-content { position: absolute; padding: 0; min-height: 0; box-sizing: border-box; color: #242932; font-size: 11pt; overflow: visible; }
 .print-content > :first-child { margin-top: 0; }
+:is(.tiptap, .tiptap > .document-section-content:first-child > .section-editable) > .tableWrapper:first-child:has(> table[data-hwp-centered-borders="initialFormRows"]),
+.print-page[data-page="1"] .print-content > table[data-hwp-centered-borders="initialFormRows"]:first-child {
+  margin-top: var(--hwp-first-table-top, 0px);
+}
+table[data-hwp-grid-origin-active] { translate: var(--hwp-grid-origin-shift) 0; }
 .print-content table { width: 100%; }
 .print-header, .print-footer { position: absolute; color: #737c86; font: 9pt 'Malgun Gothic', sans-serif; white-space: pre-wrap; overflow: hidden; }
 .print-footer { display: flex; justify-content: space-between; gap: 20px; }
@@ -1988,20 +2190,60 @@ button:hover:not(:disabled) {
   body.studio-printing .print-page { margin: 0 !important; box-shadow: none !important; break-after: page; break-inside: avoid; }
   body.studio-printing .print-page:last-child { break-after: auto; }
   body.studio-printing .print-content { position: absolute !important; padding: 0 !important; }
+  body.studio-printing .print-content > [data-native-print-column-height]:only-child {
+    height: var(--native-print-column-height) !important;
+  }
   /* Positioned cells paint their fill over collapsed borders in Chromium PDF. */
   body.studio-printing .print-content td, body.studio-printing .print-content th { position: static !important; }
+  /* Keep the printed diagonals anchored to the four corners of their cell. */
+  body.studio-printing .print-content :is(td,th):is([data-cell-tl2br],[data-cell-tr2bl]) { position: relative !important; }
   body.studio-printing .print-content p, body.studio-printing .print-content h1, body.studio-printing .print-content h2, body.studio-printing .print-content h3 { orphans: 1; widows: 1; break-after: auto; }
+  /* Positioned list labels otherwise paint their body text after later
+     static paragraphs. Keep sibling blocks in document order for PDF readers
+     without changing their flow coordinates or saved document formatting. */
+  .print-content:has(li[data-word-list-layout]) > :is(p,h1,h2,h3,h4,h5,h6,ol,ul,blockquote,table) { position: relative; }
   body.studio-printing .print-header, body.studio-printing .print-footer { display: flex !important; }
 }
 
 .tiptap li[data-list-label]::marker { content: attr(data-list-label) " "; }
-.document-bookmark { display: inline; font-size: 0; }
+/* rFonts belongs to the marker; it must not change the paragraph face. */
+:is(.tiptap, .document-furniture) li[data-list-font]::marker,
+:is(.tiptap, .document-furniture) li[data-list-font]::before { font-family: var(--word-list-marker-font, inherit); }
+:is(.tiptap, .document-furniture) li[data-list-glyph]::marker { content: attr(data-list-glyph) " "; }
+:is(.tiptap, .document-furniture) li[data-print-list-continuation]::marker { content: ""; }
+/* An imported Word hanging indent locates the marker. Its first body line
+   starts at the same source indent as continuation lines. */
+:is(.tiptap, .document-furniture) li[data-word-list-layout] { position: relative; }
+:is(.tiptap, .document-furniture) li[data-word-list-layout]::marker { content: ""; }
+:is(.tiptap, .document-furniture) li[data-word-list-layout]::before {
+  content: attr(data-list-label); position: absolute;
+  left: var(--word-list-marker-left); top: var(--word-list-marker-top); white-space: pre;
+}
+:is(.tiptap, .document-furniture) li[data-word-list-layout][data-list-glyph]::before { content: attr(data-list-glyph); }
+:is(.tiptap, .document-furniture) li[data-word-list-layout][data-print-list-continuation]::before { content: none; }
+:is(.tiptap, .document-furniture) [data-word-list-paragraph] { text-indent: 0 !important; }
+.tiptap li > p[data-word-native-list-indent] {
+  margin-left: var(--word-native-list-left) !important;
+  text-indent: var(--word-native-list-first) !important;
+}
+/* The hidden marker of a continued list fragment has no strut to match. */
+.tiptap li[data-word-symbol-body-strut-ready="yes"]:not([data-print-list-continuation]) { line-height: var(--word-symbol-body-strut); }
+.tiptap li[data-print-list-continuation] > p[data-word-native-list-indent] { text-indent: 0 !important; }
+
+/* An empty anchor has no glyphs. A zero font size still inherits an absolute
+   paragraph leading, which adds descent and can push a table onto the next
+   page. Keep the source anchor/caret position without contributing a line box,
+   including inside exact-spaced and imported Hancom paragraphs. */
+.document-bookmark { display: inline; font-size: 0; line-height: 0 !important; }
 
 .document-furniture, .print-footnotes { padding: 0; min-height: 0; font-size: 9pt; line-height: 1.4; }
 .document-furniture { overflow: visible; }
 .document-furniture:has(*) { white-space: normal; }
 .print-footer > .document-furniture { flex: 1; min-width: 0; }
 .document-furniture p { margin: 0; }
+/* An authored empty Word story paragraph owns a line too. Static HTML would
+   collapse it, lowering the footer and incorrectly enlarging the body area. */
+.document-furniture p[data-word-paragraph-style]:empty { min-height: 1lh; }
 .document-furniture img { max-width: 100%; object-fit: contain; }
 .document-furniture table, .print-footnotes table { margin: 0; border-collapse: collapse; table-layout: fixed; max-width: 100%; }
 .document-symbol { font-family: 'Studio Symbols 2', 'Studio Symbols', 'Studio Math', 'Studio Text', 'Studio Devanagari', 'Studio Emoji', 'Apple Symbols', 'Segoe UI Symbol', 'Noto Sans Symbols 2', 'Noto Sans Symbols', sans-serif; }
@@ -2013,6 +2255,24 @@ button:hover:not(:disabled) {
 .print-footnotes { position: absolute; }
 .print-footnotes .document-note { border: 0; margin: 4px 0 0; padding: 0; }
 .print-footnotes:has(.document-note) { border-top: 1px solid #77818b; padding-top: 6px; }
+.print-footnotes[data-hwp-footnote-layout-active] {
+  border-top: var(--hwp-note-separator-stroke) solid transparent;
+  padding-top: var(--hwp-note-spacing-below);
+}
+.print-footnotes[data-hwp-footnote-layout-active]::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  top: calc(0px - var(--hwp-note-separator-stroke));
+  width: min(100%, var(--hwp-note-separator-width));
+  height: var(--hwp-note-separator-stroke);
+  background: #000;
+}
+.print-footnotes[data-hwp-footnote-layout-active] .document-note::before { display: none; }
+.print-footnotes[data-hwp-footnote-layout-active] .document-note > p:first-child { display: block; }
+.print-footnotes [data-hwp-footnote-label]::before {
+  content: attr(data-hwp-footnote-label);
+}
 
 .document-stack .tiptap:has(> .document-section-content) { padding: 0; min-height: 0; }
 .document-stack:has(.document-section-content) { min-height: 0 !important; }
@@ -2037,3 +2297,71 @@ button:hover:not(:disabled) {
 .pagination-headers { position:absolute; inset:0; pointer-events:none; z-index:2; }
 .pagination-headers .tiptap { background:transparent; }
 @media print { .pagination-headers { display:none; } }
+
+/* Updates stay visible while the editor continues to work. */
+.update-status { min-width: 0; display: inline-flex; align-items: center; gap: 6px; color: var(--accent); max-width: 340px; }
+.update-status span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.update-status.update-error { color: #e38673; }
+.update-spinner { animation: update-spin 1.1s linear infinite; flex-shrink: 0; }
+@keyframes update-spin { to { transform: rotate(360deg); } }
+.update-dialog { width: 540px; color: var(--chrome-text); }
+.update-dialog::backdrop { background: #0008; }
+.update-versions { display: flex; gap: 32px; margin: 0 0 18px; }
+.update-versions div { display: flex; align-items: baseline; gap: 10px; }
+.update-versions dt { color: var(--chrome-secondary); font-size: 12px; }
+.update-versions dd { margin: 0; font-size: 16px; }
+.update-progress { padding: 16px; border: 1px solid var(--chrome-border); border-radius: 6px; margin-bottom: 18px; }
+.update-progress strong { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.update-progress progress { width: 100%; height: 10px; margin: 16px 0 6px; accent-color: var(--accent); }
+.update-progress small { display: block; color: var(--chrome-secondary); margin-top: 8px; }
+.update-error { color: #e38673; overflow-wrap: anywhere; font-size: 12px; }
+.update-automatic { display: flex; align-items: center; gap: 9px; font-size: 13px; }
+.update-help { word-break: keep-all; color: var(--chrome-secondary); font-size: 12px; line-height: 1.7; }
+.update-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 18px 0; }
+.update-dialog button:not(.icon-button), .update-manual a { border: 1px solid var(--chrome-border); padding: 9px 12px; border-radius: 4px; background: var(--chrome-field); color: var(--chrome-text); font-size: 12px; }
+.update-dialog .update-actions button { display: inline-flex; align-items: center; gap: 6px; }
+.update-dialog button.primary { background: #2c65a2; border-color: #3974b1; color: white; }
+.update-dialog button:disabled { opacity: .45; cursor: default; }
+.update-manual { border-top: 1px solid var(--chrome-border); padding: 16px 0 8px; font-size: 12px; }
+.update-manual p { color: var(--chrome-secondary); }
+.update-manual a { display: inline-block; text-decoration: none; }
+@media (prefers-reduced-motion: reduce) { .update-spinner { animation: none; } }
+@media print { .update-dialog { display: none !important; } }
+
+.file-operation-wait { display: flex; align-items: center; gap: 10px; }
+.file-operation-spinner { width: 15px; height: 15px; flex-shrink: 0; border: 2px solid var(--chrome-border); border-top-color: var(--accent); border-radius: 50%; animation: update-spin 1s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .file-operation-spinner { animation: none; } }
+
+/* Textbox stories retain their own formatting context in editor and print. */
+.document-textbox { position:relative; display:block; color:#000; }
+.document-textbox[data-textbox-position="floating"] { height:0; margin:0; padding:0; }
+.document-textbox[data-textbox-position="floating"] > .document-textbox-content { position:absolute; left:0; top:0; transform:translate(var(--textbox-left,0px),var(--textbox-top,0px)); z-index:1; }
+.document-textbox-content { position:relative; overflow:visible; }
+.document-textbox-content:focus-within { outline:1px dotted #8795aa; outline-offset:2px; }
+.document-textbox-content[style*="--textbox-decoration-fill"]::after {
+  content:"";
+  position:absolute;
+  left:var(--textbox-decoration-x);
+  top:var(--textbox-decoration-y);
+  width:var(--textbox-decoration-width);
+  height:var(--textbox-decoration-height);
+  background:var(--textbox-decoration-fill);
+  z-index:1;
+  pointer-events:none;
+}
+
+.document-textbox-content[style*="--textbox-shape-fill"]::before { content:""; position:absolute; inset:0; background:var(--textbox-shape-fill); clip-path:polygon(0 0,calc(100% - var(--textbox-arrow-inset)) 0,100% 50%,calc(100% - var(--textbox-arrow-inset)) 100%,0 100%); z-index:-1; pointer-events:none; }
+
+/* View-only paragraph-mark strut where static HTML has no inline line box. */
+.tiptap [data-print-drawing-anchor]::after,
+.tiptap [data-print-empty-heading]::after { content:''; display:inline-block; width:0; }
+
+/* Screen magnification must never change PDF/physical page dimensions. */
+@media screen { .print-layout.preview > .print-page { zoom: var(--print-preview-scale, 1); } }
+
+/* A prepaginated Word image owns an explicit frame, even when its bitmap's
+   intrinsic ratio differs. Keep screen preview and printed ink in that frame. */
+.print-layout img[data-inline-image][width][height] {
+  object-fit: fill;
+  max-height: none;
+}

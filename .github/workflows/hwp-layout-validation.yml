@@ -6,6 +6,10 @@ on:
         description: 'Retry Windows validation after unchanged product passes Linux'
         type: boolean
         default: false
+      validator_only:
+        description: 'Build a temporary macOS OpenXML SDK checker for the local corpus'
+        type: boolean
+        default: false
   pull_request:
     paths:
       - '.github/workflows/hwp-layout-validation.yml'
@@ -18,24 +22,70 @@ on:
       - 'src/docx-hwp-cell-line.ts'
       - 'src/*pagination.ts'
       - 'src/editor-lines.ts'
+      - 'src/list-fragments.ts'
+      - 'src/word-list-labels.ts'
+      - 'src/word-numbering.ts'
       - 'src/page-empty-lines.ts'
       - 'src/column-layout.ts'
       - 'src/document-tabs.ts'
       - 'src/styles.css'
+      - 'src/korean-font-fallbacks.css'
+      - 'src/word-font-fallbacks.ts'
       - 'src/print-layout.ts'
+      - 'src/print-fonts.ts'
       - 'src/paragraph-fit.ts'
+      - 'src/row-split-policy.ts'
       - 'src/table-anchor.ts'
       - 'src/table-anchor-data.ts'
       - 'src/table-format.ts'
       - 'src/document-io.ts'
       - 'src/docx-metadata.ts'
+      - 'src/docx-package-text.ts'
+      - 'src/docx-textboxes.ts'
+      - 'src/textbox-frame.ts'
+      - 'src/docx-stories.ts'
+      - 'src/section-frame-settings.ts'
+      - 'src/floating-layout.ts'
+      - 'src/floating-cell-relative.ts'
+      - 'src/paper-inset.ts'
+      - 'src/furniture-layout.ts'
+      - 'src/image-floating.ts'
       - 'src/docx-format.ts'
+      - 'src/table-grid-widths.ts'
+      - 'src/word-line-metrics.ts'
+      - 'src/word-contextual-spacing.ts'
+      - 'src/word-heading-defaults.ts'
       - 'src/imported-format.ts'
+      - 'src/paragraph-text-alignment.ts'
       - 'src/document-html.ts'
       - 'src/docx-table-cell.ts'
       - 'tests/hwp-*'
       - 'tests/paragraph-flow.spec.ts'
+      - 'tests/list-pagination.spec.ts'
+      - 'tests/docx-imported-headings.spec.ts'
+      - 'tests/docx-heading-default-marks.spec.ts'
+      - 'tests/docx-layout.spec.ts'
+      - 'tests/docx-grid-budget.spec.ts'
+      - 'tests/docx-inactive-stories.spec.ts'
+      - 'tests/io.spec.ts'
+      - 'tests/docx-unicode.spec.ts'
+      - 'tests/word-line-metrics*.spec.ts'
+      - 'tests/paragraph-widows.spec.ts'
+      - 'tests/paragraph-autospace.spec.ts'
+      - 'tests/paragraph-contextual-spacing.spec.ts'
+      - 'tests/paragraph-text-alignment.spec.ts'
+      - 'tests/docx-compression.spec.ts'
+      - 'tests/table-end-paragraph.spec.ts'
+      - 'tests/table-layout-mode.spec.ts'
       - 'tests/paragraph-fit.spec.ts'
+      - 'tests/word-page-bottom-spacing.spec.ts'
+      - 'tests/oversized-word-rows.spec.ts'
+      - 'tests/section-geometry-layout.spec.ts'
+      - 'tests/print-font-readiness.spec.ts'
+      - 'tests/tab-prefix-pagination.spec.ts'
+      - 'tests/korean-gothic-fallbacks.spec.ts'
+      - 'tests/korean-font-fallbacks.spec.ts'
+      - 'tests/word-font-fallbacks.spec.ts'
       - 'tests/paragraph-blank-breaks.spec.ts'
       - 'tests/official-sample-regressions.spec.ts'
       - 'scripts/verify-cell-pdf-order.py'
@@ -45,19 +95,41 @@ on:
       - 'tests/column-page-breaks.spec.ts'
       - 'tests/column-table-borders.spec.ts'
       - 'tests/repeating-header-boundary.spec.ts'
+      - 'tests/repeating-header-merged-flow.spec.ts'
+      - 'tests/floating-cell-offpaper.spec.ts'
+      - 'tests/print-image-extent.spec.ts'
+      - 'tests/print-floating-anchor-move.spec.ts'
+      - 'tests/floating-cell-scope.spec.ts'
+      - 'tests/floating-cell-relative.spec.ts'
+      - 'tests/furniture-table-grid.spec.ts'
+      - 'tests/layout-frame-fairness.spec.ts'
+      - 'tests/floating-page-segments.spec.ts'
+      - 'tests/floating-source-scopes.spec.ts'
+      - 'tests/zero-page-margins.spec.ts'
+      - 'tests/tab-live-selection.spec.ts'
+      - 'tests/hwp-script-fallback-layout.spec.ts'
+      - 'tests/hwp-script-fonts-fixture.cjs'
+      - 'tests/word-normal-spacing-save.spec.ts'
+      - 'tests/desktop-print-coordination.spec.ts'
+      - 'tests/print-page-style.spec.ts'
       - 'tests/borderless-tables.spec.ts'
       - 'tests/section-table-boundary.spec.ts'
+      - 'tests/table-wrap.spec.ts'
       - 'tests/table-export-layout.spec.ts'
       - 'tests/table-spacing.spec.ts'
       - 'tests/docx-bookmark-names.spec.ts'
       - 'tests/docx-floating-size.spec.ts'
+      - 'tests/docx-textboxes.spec.ts'
       - 'tests/footnote-flow.spec.ts'
 permissions:
   contents: read
 jobs:
   windows-layout:
+    if: ${{ !inputs.validator_only }}
     runs-on: windows-latest
-    timeout-minutes: 50
+    # The two unchanged 110-case terminal matrices take about 30 minutes on
+    # Windows. Keep the full general group and allow time for its final checks.
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -69,12 +141,22 @@ jobs:
         run: python -m pip install --disable-pip-version-check --quiet pypdf==6.10.0
       # Recycle Chromium after the long cell matrix. A single Windows browser
       # previously exhausted network buffers and could not load App.tsx.
-      - name: Test native terminal cell matrix in a separate browser
-        run: npx playwright test tests/hwp-cell-terminal.spec.ts --output=test-results/terminal-matrix --reporter=line
+      - name: Test native HWP table and object conversion
+        run: node --test tests/hwp-table-captions.test.cjs tests/hwp-empty-cell-terminal.test.cjs tests/hwp-inline-wrap.test.cjs tests/hwp-object-images.test.cjs tests/hwp-cell-break-policy.test.cjs tests/hwp-range-bookmarks.test.cjs
+      - name: Test HWP table, object and saved DOCX layouts
+        run: npx playwright test tests/hwp-table-captions.spec.ts tests/hwp-empty-cell-terminal.spec.ts tests/hwp-inline-wrap.spec.ts tests/hwp-object-images.spec.ts tests/paragraph-text-alignment.spec.ts tests/hwp-cell-break-policy.spec.ts tests/docx-grid-budget.spec.ts tests/docx-inactive-stories.spec.ts tests/hwp-range-bookmarks.spec.ts tests/io.spec.ts tests/docx-unicode.spec.ts --output=test-results/hwp-conversion --reporter=line
+      # Windows can exhaust CSS network buffers within the 110-case matrix.
+      # Keep every case/assertion and recycle Chromium between the two formats.
+      - name: Test HWP terminal cell matrix in a separate browser
+        run: npx playwright test tests/hwp-cell-terminal.spec.ts --grep "\bhwp " --output=test-results/terminal-matrix-hwp --reporter=line
+        env:
+          HWP_LAYOUT_DIAGNOSTICS: '1'
+      - name: Test HWPX terminal cell matrix in a separate browser
+        run: npx playwright test tests/hwp-cell-terminal.spec.ts --grep "\bhwpx " --output=test-results/terminal-matrix-hwpx --reporter=line
         env:
           HWP_LAYOUT_DIAGNOSTICS: '1'
       - name: Test font metrics, paragraph pagination and inline tables
-        run: npx playwright test tests/paragraph-flow.spec.ts tests/paragraph-fit.spec.ts tests/paragraph-blank-breaks.spec.ts tests/official-sample-regressions.spec.ts tests/exact-line-height.spec.ts tests/footnote-flow.spec.ts tests/hwp-textflow.spec.ts tests/hwp-inline-tables.spec.ts tests/hwp-inline-tail.spec.ts tests/hwp-cell-paragraphs.spec.ts tests/hwp-merge-row-break.spec.ts tests/hwp-paragraph-table.spec.ts tests/hwp-empty-lines.spec.ts tests/hwp-cell-colors.spec.ts tests/hwp-row-flow.spec.ts tests/exact-line-boundary.spec.ts tests/table-anchor.spec.ts tests/hwp-navigation.spec.ts tests/hwp-nested-grid.spec.ts tests/hwp-nested-height.spec.ts tests/hwp-cell-reflow.spec.ts tests/hwp-cell-style.spec.ts tests/hwp-cell-rules.spec.ts tests/merged-cell-flow.spec.ts tests/merged-cell-reserve.spec.ts tests/table-spacing.spec.ts tests/table-export-layout.spec.ts tests/column-page-breaks.spec.ts tests/column-table-borders.spec.ts tests/repeating-header-boundary.spec.ts tests/borderless-tables.spec.ts tests/hwp-nested-borders.spec.ts tests/hwp-hard-breaks.spec.ts tests/hwp-word-wrap.spec.ts tests/section-table-boundary.spec.ts tests/docx-bookmark-names.spec.ts tests/docx-floating-size.spec.ts tests/hwp-shapes.spec.ts tests/hwp-crop.spec.ts tests/hwp-floating-export.spec.ts tests/hwp-floating-cells.spec.ts tests/hwp-page-budget.spec.ts tests/hwp-script-fonts.spec.ts tests/hwp-script-cells.spec.ts tests/hwp-compound-tabs.spec.ts tests/hwp-table-indent.spec.ts --output=test-results/general --reporter=line
+        run: npx playwright test tests/tab-live-selection.spec.ts tests/furniture-table-grid.spec.ts tests/layout-frame-fairness.spec.ts tests/floating-cell-relative.spec.ts tests/floating-page-segments.spec.ts tests/floating-source-scopes.spec.ts tests/zero-page-margins.spec.ts tests/floating-cell-offpaper.spec.ts tests/print-image-extent.spec.ts tests/print-floating-anchor-move.spec.ts tests/print-page-style.spec.ts tests/desktop-print-coordination.spec.ts tests/floating-cell-scope.spec.ts tests/word-normal-spacing-save.spec.ts tests/print-font-readiness.spec.ts tests/section-geometry-layout.spec.ts tests/tab-prefix-pagination.spec.ts tests/korean-gothic-fallbacks.spec.ts tests/korean-font-fallbacks.spec.ts tests/word-font-fallbacks.spec.ts tests/docx-imported-headings.spec.ts tests/docx-heading-default-marks.spec.ts tests/docx-layout.spec.ts tests/word-line-metrics.spec.ts tests/word-line-metrics-capacity.spec.ts tests/paragraph-flow.spec.ts tests/paragraph-fit.spec.ts tests/word-page-bottom-spacing.spec.ts tests/oversized-word-rows.spec.ts tests/paragraph-widows.spec.ts tests/paragraph-autospace.spec.ts tests/paragraph-contextual-spacing.spec.ts tests/list-pagination.spec.ts tests/docx-compression.spec.ts tests/table-end-paragraph.spec.ts tests/table-layout-mode.spec.ts tests/paragraph-blank-breaks.spec.ts tests/official-sample-regressions.spec.ts tests/exact-line-height.spec.ts tests/footnote-flow.spec.ts tests/hwp-textflow.spec.ts tests/hwp-inline-tables.spec.ts tests/hwp-inline-tail.spec.ts tests/hwp-cell-paragraphs.spec.ts tests/hwp-merge-row-break.spec.ts tests/hwp-paragraph-table.spec.ts tests/hwp-empty-lines.spec.ts tests/hwp-cell-colors.spec.ts tests/hwp-row-flow.spec.ts tests/exact-line-boundary.spec.ts tests/table-anchor.spec.ts tests/table-wrap.spec.ts tests/hwp-navigation.spec.ts tests/hwp-nested-grid.spec.ts tests/hwp-nested-height.spec.ts tests/hwp-cell-reflow.spec.ts tests/hwp-cell-style.spec.ts tests/hwp-cell-rules.spec.ts tests/merged-cell-flow.spec.ts tests/merged-cell-reserve.spec.ts tests/table-spacing.spec.ts tests/table-export-layout.spec.ts tests/column-page-breaks.spec.ts tests/column-table-borders.spec.ts tests/repeating-header-boundary.spec.ts tests/repeating-header-merged-flow.spec.ts tests/borderless-tables.spec.ts tests/hwp-nested-borders.spec.ts tests/hwp-hard-breaks.spec.ts tests/hwp-word-wrap.spec.ts tests/section-table-boundary.spec.ts tests/docx-bookmark-names.spec.ts tests/docx-floating-size.spec.ts tests/docx-textboxes.spec.ts tests/hwp-shapes.spec.ts tests/hwp-crop.spec.ts tests/hwp-floating-export.spec.ts tests/hwp-floating-cells.spec.ts tests/hwp-page-budget.spec.ts tests/hwp-script-fonts.spec.ts tests/hwp-script-fallback-layout.spec.ts tests/hwp-script-cells.spec.ts tests/hwp-compound-tabs.spec.ts tests/hwp-table-indent.spec.ts --output=test-results/general --reporter=line
         env:
           HWP_LAYOUT_DIAGNOSTICS: '1'
       - name: Verify cell PDF text order
@@ -85,9 +167,12 @@ jobs:
           name: windows-layout-evidence
           path: test-results/
   linux-navigation:
-    if: ${{ !inputs.windows_only }}
+    if: ${{ !inputs.windows_only && !inputs.validator_only }}
     runs-on: ubuntu-22.04
-    timeout-minutes: 50
+    # The complete general group now includes the long terminal matrix and
+    # continuous floating-layout checks. Keep every case; 50 minutes stopped
+    # a passing run at case 458/532 before its final validation steps.
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -99,8 +184,17 @@ jobs:
         run: python -m pip install --disable-pip-version-check --quiet pypdf==6.10.0
       - name: Prepare Linux browser and fonts
         run: bash scripts/prepare-linux-ci.sh browser
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Test native HWP table and object conversion
+        run: node --test tests/hwp-table-captions.test.cjs tests/hwp-empty-cell-terminal.test.cjs tests/hwp-inline-wrap.test.cjs tests/hwp-object-images.test.cjs tests/hwp-cell-break-policy.test.cjs tests/hwp-range-bookmarks.test.cjs
+      - name: Test HWP table, object and saved DOCX layouts
+        run: npx playwright test tests/hwp-table-captions.spec.ts tests/hwp-empty-cell-terminal.spec.ts tests/hwp-inline-wrap.spec.ts tests/hwp-object-images.spec.ts tests/paragraph-text-alignment.spec.ts tests/hwp-cell-break-policy.spec.ts tests/docx-grid-budget.spec.ts tests/docx-inactive-stories.spec.ts tests/hwp-range-bookmarks.spec.ts tests/io.spec.ts tests/docx-unicode.spec.ts --output=test-results/hwp-conversion --reporter=line
+      - name: Verify synthetic HWP conversion DOCX with the OpenXML SDK
+        run: dotnet run --project scripts/word-openxml-validator -- test-results/hwp-conversion 110
       - name: Test navigation and page boundaries
-        run: npx playwright test tests/paragraph-fit.spec.ts tests/paragraph-blank-breaks.spec.ts tests/official-sample-regressions.spec.ts tests/exact-line-height.spec.ts tests/hwp-merge-row-break.spec.ts tests/hwp-paragraph-table.spec.ts tests/hwp-empty-lines.spec.ts tests/hwp-cell-colors.spec.ts tests/hwp-row-flow.spec.ts tests/exact-line-boundary.spec.ts tests/table-anchor.spec.ts tests/merged-cell-reserve.spec.ts tests/hwp-navigation.spec.ts tests/hwp-nested-grid.spec.ts tests/hwp-nested-height.spec.ts tests/hwp-cell-reflow.spec.ts tests/hwp-cell-terminal.spec.ts tests/hwp-cell-style.spec.ts tests/hwp-cell-rules.spec.ts tests/word-use-cases.spec.ts tests/table-spacing.spec.ts tests/table-export-layout.spec.ts tests/column-page-breaks.spec.ts tests/editor-page-boundaries.spec.ts tests/column-table-borders.spec.ts tests/repeating-header-boundary.spec.ts tests/borderless-tables.spec.ts tests/hwp-nested-borders.spec.ts tests/hwp-hard-breaks.spec.ts tests/hwp-word-wrap.spec.ts tests/section-table-boundary.spec.ts tests/docx-bookmark-names.spec.ts tests/docx-floating-size.spec.ts tests/hwp-shapes.spec.ts tests/hwp-crop.spec.ts tests/hwp-floating-export.spec.ts tests/hwp-floating-cells.spec.ts tests/hwp-page-budget.spec.ts tests/hwp-script-fonts.spec.ts tests/hwp-script-cells.spec.ts tests/hwp-compound-tabs.spec.ts tests/hwp-table-indent.spec.ts --reporter=line
+        run: npx playwright test tests/tab-live-selection.spec.ts tests/furniture-table-grid.spec.ts tests/layout-frame-fairness.spec.ts tests/floating-cell-relative.spec.ts tests/floating-page-segments.spec.ts tests/floating-source-scopes.spec.ts tests/zero-page-margins.spec.ts tests/floating-cell-offpaper.spec.ts tests/print-image-extent.spec.ts tests/print-floating-anchor-move.spec.ts tests/print-page-style.spec.ts tests/desktop-print-coordination.spec.ts tests/floating-cell-scope.spec.ts tests/word-normal-spacing-save.spec.ts tests/print-font-readiness.spec.ts tests/section-geometry-layout.spec.ts tests/tab-prefix-pagination.spec.ts tests/korean-gothic-fallbacks.spec.ts tests/korean-font-fallbacks.spec.ts tests/word-font-fallbacks.spec.ts tests/docx-imported-headings.spec.ts tests/docx-heading-default-marks.spec.ts tests/docx-layout.spec.ts tests/word-line-metrics.spec.ts tests/word-line-metrics-capacity.spec.ts tests/paragraph-fit.spec.ts tests/word-page-bottom-spacing.spec.ts tests/oversized-word-rows.spec.ts tests/paragraph-widows.spec.ts tests/paragraph-autospace.spec.ts tests/paragraph-contextual-spacing.spec.ts tests/list-pagination.spec.ts tests/docx-compression.spec.ts tests/table-end-paragraph.spec.ts tests/table-layout-mode.spec.ts tests/paragraph-blank-breaks.spec.ts tests/official-sample-regressions.spec.ts tests/exact-line-height.spec.ts tests/hwp-merge-row-break.spec.ts tests/hwp-paragraph-table.spec.ts tests/hwp-empty-lines.spec.ts tests/hwp-cell-colors.spec.ts tests/hwp-row-flow.spec.ts tests/exact-line-boundary.spec.ts tests/table-anchor.spec.ts tests/table-wrap.spec.ts tests/merged-cell-reserve.spec.ts tests/hwp-navigation.spec.ts tests/hwp-nested-grid.spec.ts tests/hwp-nested-height.spec.ts tests/hwp-cell-reflow.spec.ts tests/hwp-cell-terminal.spec.ts tests/hwp-cell-style.spec.ts tests/hwp-cell-rules.spec.ts tests/word-use-cases.spec.ts tests/table-spacing.spec.ts tests/table-export-layout.spec.ts tests/column-page-breaks.spec.ts tests/editor-page-boundaries.spec.ts tests/column-table-borders.spec.ts tests/repeating-header-boundary.spec.ts tests/repeating-header-merged-flow.spec.ts tests/borderless-tables.spec.ts tests/hwp-nested-borders.spec.ts tests/hwp-hard-breaks.spec.ts tests/hwp-word-wrap.spec.ts tests/section-table-boundary.spec.ts tests/docx-bookmark-names.spec.ts tests/docx-floating-size.spec.ts tests/docx-textboxes.spec.ts tests/hwp-shapes.spec.ts tests/hwp-crop.spec.ts tests/hwp-floating-export.spec.ts tests/hwp-floating-cells.spec.ts tests/hwp-page-budget.spec.ts tests/hwp-script-fonts.spec.ts tests/hwp-script-fallback-layout.spec.ts tests/hwp-script-cells.spec.ts tests/hwp-compound-tabs.spec.ts tests/hwp-table-indent.spec.ts --reporter=line
         env:
           PLAYWRIGHT_CHANNEL: chromium
       - name: Verify cell PDF text order
@@ -110,3 +204,23 @@ jobs:
         with:
           name: linux-navigation-evidence
           path: test-results/
+
+  local-openxml-validator:
+    if: ${{ inputs.validator_only }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Build untrimmed SDK checker for macOS Apple Silicon
+        run: dotnet publish scripts/word-openxml-validator/Validator.csproj -c Release -r osx-arm64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:PublishTrimmed=false -o /tmp/openxml-validator-osx-arm64
+      - name: Preserve executable permissions in a temporary tool archive
+        run: tar -czf /tmp/openxml-validator-osx-arm64.tar.gz -C /tmp/openxml-validator-osx-arm64 .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openxml-validator-osx-arm64
+          path: /tmp/openxml-validator-osx-arm64.tar.gz
+          retention-days: 1
+          compression-level: 0

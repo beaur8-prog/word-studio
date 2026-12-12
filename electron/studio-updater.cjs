@@ -1,7 +1,7 @@
 'use strict';
 
-// Canonical updater source. sync-updater.cjs copies this module and its Windows
-// helper into each independent app before its existing ASAR packaging step.
+// Shared handoff: office-studio PR #1, e3cf073c86af1d8587e9e4a6049edc3d76e72d10.
+// Word keeps its explicit update controls, progress and normal document close guards.
 const fs = require('node:fs/promises');
 const fsSync = require('node:fs');
 const path = require('node:path');
@@ -75,12 +75,13 @@ async function verifyFile(file, asset) {
   const stat = await fs.lstat(file);
   if (!stat.isFile() || stat.size !== asset.bytes || await hashFile(file) !== asset.sha256) throw new Error('업데이트 파일이 원본과 일치하지 않습니다.');
 }
-async function download(asset, cache, fetchImpl, signal, progress = () => {}) {
+async function download(asset, cache, fetchImpl, signal, progress = () => {}, verifying = () => {}) {
+  signal?.throwIfAborted();
   await fs.mkdir(cache, { recursive: true, mode: 0o700 });
   const directory = path.join(cache, asset.sha256);
   await fs.mkdir(directory, { recursive: true, mode: 0o700 });
   const destination = path.join(directory, asset.filename);
-  try { await verifyFile(destination, asset); return destination; }
+  try { await fs.access(destination); verifying(); await verifyFile(destination, asset); signal?.throwIfAborted(); return destination; }
   catch (error) {
     if (error.code !== 'ENOENT') await fs.rm(destination, { force: true });
   }
@@ -98,8 +99,9 @@ async function download(asset, cache, fetchImpl, signal, progress = () => {}) {
         if (bytes > asset.bytes) throw new Error('업데이트 크기가 배포 정보와 다릅니다.');
         hash.update(chunk);
         await handle.writeFile(chunk);
-        progress(Math.floor(bytes / asset.bytes * 100));
+        progress(Math.floor(bytes / asset.bytes * 100), bytes);
       }
+      verifying();
       if (bytes !== asset.bytes || hash.digest('hex') !== asset.sha256) throw new Error('업데이트 파일이 원본과 일치하지 않습니다.');
       await handle.sync();
     } finally { await handle.close(); }
@@ -115,17 +117,18 @@ function powershellCommand(script, jobFile) {
 }
 
 function createStudioUpdater({ app, dialog, shell, Notification, id, getWindow, platform = process.platform, arch = process.arch,
-  fetchImpl = globalThis.fetch, launch = spawn, executable = process.execPath, pid = process.pid, logger = console }) {
+  fetchImpl = globalThis.fetch, launch = spawn, executable = process.execPath, pid = process.pid, logger = console, helperReadyTimeout = 15_000 }) {
   if (!Object.hasOwn(PRODUCTS, id)) throw new Error('Unknown Studio app');
   const product = PRODUCTS[id];
   const releasePage = `https://github.com/beaur8-prog/${id}-studio/releases/latest`;
   const cache = path.join(app.getPath('userData'), 'updates');
   const settingsFile = path.join(cache, 'settings.json');
-  let enabled = true, busy = null, ready = null, pendingJob = null, controller = null;
-  let startTimer, interval, disposed = false, manualWaiting = false, notification;
+  let enabled = true, busy = null, ready = null, available = null, pendingJob = null, controller = null;
+  let startTimer, interval, disposed = false, manualWaiting = false, manualActive = false, presentingInstall = false, notification;
   const listeners = new Set();
   const changed = () => { for (const listener of listeners) listener(); };
-  const state = { phase: 'idle', percent: 0, version: null };
+  const state = { phase: 'idle', percent: 0, version: null, transferred: 0, total: 0, error: null, checkedAt: null, result: null };
+  const supported = ['darwin', 'win32'].includes(platform) && ['arm64', 'x64'].includes(arch) && (platform !== 'win32' || arch === 'x64');
   function update(patch) { Object.assign(state, patch); changed(); }
   function window() { const win = getWindow?.(); return win && !win.isDestroyed() ? win : undefined; }
   function message(options) { const win = window(); return win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options); }
@@ -139,16 +142,19 @@ function createStudioUpdater({ app, dialog, shell, Notification, id, getWindow, 
     const job = pendingJob;
     pendingJob = null;
     if (job) {
-      app.removeListener('quit', onQuit);
       await fs.rm(job, { force: true }).catch(() => {});
+      await fs.rm(job + '.ready', { force: true }).catch(() => {});
+      await fs.rm(job + '.ps1', { force: true }).catch(() => {});
     }
     if (ready) update({ phase: 'ready' });
   }
   async function installNow(freshlyChecked = false) {
     if (!freshlyChecked) return check(true);
-    if (!ready || pendingJob || disposed) return;
+    if (!ready || pendingJob || disposed || presentingInstall) return;
+    presentingInstall = true;
     try {
-      await verifyFile(ready.file, ready.asset);
+      try { await verifyFile(ready.file, ready.asset); }
+      catch (error) { ready = null; throw error; }
       if (platform === 'darwin') {
         const answer = await message({ type: 'info', title: product + ' 업데이트', message: ready.asset.version + ' 버전 다운로드가 완료되었습니다.',
           detail: '현재 Mac 배포본은 자동 교체용 배포 서명이 없어 직접 교체해야 합니다. 문서를 저장하고 앱을 종료한 뒤, ZIP 압축을 풀어 응용 프로그램 폴더의 기존 앱을 교체하세요.',
@@ -165,7 +171,7 @@ function createStudioUpdater({ app, dialog, shell, Notification, id, getWindow, 
         return;
       }
       const answer = await message({ type: 'info', title: product + ' 업데이트', message: ready.asset.version + ' 버전을 설치할까요?',
-        detail: '앱을 종료한 뒤 새 버전을 설치하고 다시 실행합니다. 문서 저장·종료가 취소되면 업데이트도 취소됩니다.',
+        detail: '앱을 종료하면 설치 진행 화면이 열립니다. 설치가 끝나면 새 버전을 다시 실행합니다. 문서 저장·종료가 취소되면 업데이트도 취소됩니다.',
         buttons: ['종료하고 업데이트', '나중에'], defaultId: 1, cancelId: 1, noLink: true });
       if (answer.response !== 0 || disposed) return;
       const job = path.join(path.dirname(ready.file), 'install-' + randomUUID() + '.json');
@@ -173,17 +179,25 @@ function createStudioUpdater({ app, dialog, shell, Notification, id, getWindow, 
         bytes: ready.asset.bytes, sha256: ready.asset.sha256, executable, version: ready.asset.version,
         log: path.join(cache, 'last-install.log') }), { flag: 'wx', mode: 0o600 });
       pendingJob = job;
-      app.once('quit', onQuit);
-      update({ phase: 'installing' });
+      update({ phase: 'installing', error: null });
+      // Acknowledge the waiting helper before normal save/close handling.
+      if (!await prepareWindowsHelper(job)) return;
+      if (pendingJob !== job || disposed) return;
       // Never use destroy(), exit(), or quitAndInstall(): normal app.quit()
       // lets the editor's existing recovery/save and beforeunload logic finish.
       app.quit();
-    } catch (error) { await showError(error); }
+    } catch (error) {
+      await cancelInstall();
+      update({ phase: ready ? 'ready' : 'error', error: String(error.message).slice(0, 300) });
+      await showError(error);
+    } finally { presentingInstall = false; }
   }
   async function showError(error) {
     logger.warn('Studio updater:', error.message);
-    await message({ type: 'warning', title: product + ' 업데이트', message: '업데이트를 완료하지 못했습니다.',
-      detail: '작업은 계속할 수 있습니다. 네트워크와 디스크 공간을 확인한 뒤 도움말에서 다시 시도하세요.\n\n' + String(error.message).slice(0, 300), buttons: ['확인'] });
+    const answer = await message({ type: 'warning', title: product + ' 업데이트', message: '업데이트를 완료하지 못했습니다.',
+      detail: '작업은 계속할 수 있습니다. ' + (ready && platform === 'win32' ? '문서를 저장하고 앱을 종료한 뒤 내려받은 설치 파일을 직접 실행할 수 있습니다.\n로그 폴더: ' + cache : '네트워크와 디스크 공간을 확인한 뒤 도움말에서 다시 시도하세요.') + '\n\n' + String(error.message).slice(0, 300),
+      buttons: ready && platform === 'win32' ? ['설치 파일 보기', '나중에'] : ['확인'], defaultId: ready && platform === 'win32' ? 1 : 0, cancelId: ready && platform === 'win32' ? 1 : 0, noLink: true });
+    if (ready && platform === 'win32' && answer.response === 0) shell.showItemInFolder(ready.file);
   }
   function notifyReady() {
     if (!Notification?.isSupported?.() || disposed) return;
@@ -192,90 +206,173 @@ function createStudioUpdater({ app, dialog, shell, Notification, id, getWindow, 
     notification.on('click', () => { void installNow(); });
     notification.show();
   }
-  async function performCheck() {
+  async function fetchDownload(asset, signal) {
+    update({ phase: 'downloading', version: asset.version, percent: 0, transferred: 0, total: asset.bytes, error: null });
+    const file = await download(asset, cache, fetchImpl, signal, (percent, transferred) => {
+      if (percent !== state.percent || state.phase !== 'downloading') update({ phase: 'downloading', percent, transferred });
+    }, () => update({ phase: 'verifying' }));
+    signal.throwIfAborted();
+    if (disposed) return;
+    ready = { asset, file };
+    update({ phase: 'ready', percent: 100, transferred: asset.bytes });
+  }
+  async function performCheck({ downloadUpdate, prompt }) {
     controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30 * 60 * 1000)]);
     try {
-      update({ phase: 'checking', percent: 0 });
+      update({ phase: 'checking', percent: 0, error: null, result: null });
       const endpoint = platform === 'darwin' ? 'releases?per_page=20' : 'releases/latest';
       const response = await fetchImpl(`https://api.github.com/repos/beaur8-prog/${id}-studio/${endpoint}`, {
         headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': product.replaceAll(' ', '-') + '-Updater' },
         signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
       });
       const release = await readJSON(response);
+      signal.throwIfAborted();
       const options = { id, currentVersion: app.getVersion(), platform, arch };
       const asset = platform === 'darwin' ? selectMacRelease(release, options) : selectRelease(release, options);
+      available = asset;
       if (!asset) {
-        ready = null; update({ phase: 'idle', version: null });
+        ready = null;
+        update({ phase: 'idle', version: null, transferred: 0, total: 0, result: 'latest', checkedAt: Date.now() });
         if (manualWaiting) await message({ type: 'info', title: product + ' 업데이트', message: '최신 버전을 사용하고 있습니다.', buttons: ['확인'] });
         return;
       }
-      update({ phase: 'downloading', version: asset.version });
-      const file = await download(asset, cache, fetchImpl, signal, percent => { if (percent !== state.percent) update({ percent }); });
-      if (disposed) return;
-      ready = { asset, file }; update({ phase: 'ready', percent: 100 });
+      if (ready && ['sha256', 'version', 'filename', 'bytes'].some(key => ready.asset[key] !== asset[key])) ready = null;
+      update({ phase: ready ? 'ready' : 'available', version: asset.version, percent: ready ? 100 : 0,
+        transferred: ready ? asset.bytes : 0, total: asset.bytes, result: 'available', checkedAt: Date.now() });
+      if (!downloadUpdate) return;
+      await fetchDownload(asset, signal);
       if (manualWaiting) await installNow(true); else notifyReady();
     } catch (error) {
       if (!disposed && !controller.signal.aborted) {
-        update({ phase: ready ? 'ready' : 'error' });
-        if (manualWaiting) await showError(error); else logger.warn('Studio update check:', error.message);
+        update({ phase: 'error', error: String(error.message).slice(0, 300) });
+        if (manualWaiting || prompt) await showError(error); else logger.warn('Studio update check:', error.message);
       }
-    } finally { controller = null; manualWaiting = false; }
+    } finally { controller = null; manualWaiting = false; manualActive = false; }
   }
-  async function check(manual = false) {
-    if (disposed) return;
-    if (platform === 'linux') { if (manual) await shell.openExternal(releasePage); return; }
-    if (!app.isPackaged) { if (manual) await message({ type: 'info', message: '설치된 배포 앱에서 업데이트를 확인할 수 있습니다.', buttons: ['확인'] }); return; }
-    if (manual) manualWaiting = true;
+  async function check(manual = false, { downloadUpdate = true, prompt = manual } = {}) {
+    if (disposed || pendingJob || presentingInstall) return;
+    if (!supported) { if (manual && prompt) await openReleasePage(); return; }
+    if (!app.isPackaged) { if (manual && prompt) await message({ type: 'info', message: '설치된 배포 앱에서 업데이트를 확인할 수 있습니다.', buttons: ['확인'] }); return; }
+    if (manual) manualActive = true;
+    if (manual && prompt) manualWaiting = true;
     if (busy) return busy;
-    // Refresh release metadata even for cached files: removed/revoked releases
-    // and downgrades must not be installed just because a cache exists.
-    busy = performCheck();
+    // Always refresh metadata, including when a verified download is cached.
+    busy = performCheck({ downloadUpdate, prompt });
     try { await busy; } catch (error) { logger.warn('Studio updater:', error.message); } finally { busy = null; }
   }
+  async function downloadUpdate() {
+    if (disposed || pendingJob || presentingInstall || busy || !app.isPackaged || !supported) return busy;
+    await check(true, { downloadUpdate: false, prompt: false });
+    if (disposed || pendingJob || busy || !available || state.phase === 'error') return;
+    const asset = available;
+    manualActive = true;
+    controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30 * 60 * 1000)]);
+    busy = (async () => {
+      try { await fetchDownload(asset, signal); }
+      catch (error) {
+        if (!disposed && !controller.signal.aborted) update({ phase: 'error', error: String(error.message).slice(0, 300) });
+      } finally { controller = null; manualActive = false; }
+    })();
+    try { await busy; } finally { busy = null; }
+  }
+  async function installPrepared() {
+    if (disposed || pendingJob || presentingInstall || busy || !ready) return;
+    await check(true, { downloadUpdate: false, prompt: false });
+    if (!disposed && state.phase === 'ready') await installNow(true);
+  }
+  function cancel() {
+    if (!controller || pendingJob) return;
+    controller.abort();
+    update({ phase: ready ? 'ready' : available ? 'available' : 'idle', percent: ready ? 100 : 0,
+      transferred: ready ? ready.asset.bytes : 0, error: null });
+  }
+  async function openReleasePage() { await shell.openExternal(releasePage); }
   async function setAutomatic(value) {
     const previous = enabled;
     enabled = Boolean(value);
     try { await saveSettings(); }
     catch (error) { enabled = previous; changed(); await showError(error); return; }
-    if (!enabled && !manualWaiting) { controller?.abort(); update({ phase: ready ? 'ready' : 'idle', percent: 0 }); }
+    if (!enabled && !manualActive && controller) cancel();
     changed();
   }
-  function menuTemplate() {
-    if (platform === 'linux') return [{ label: '최신 버전 다운로드…', click: () => { void check(true); } }];
+  function menuTemplate({ showUpdates } = {}) {
+    const open = checkNow => {
+      if (showUpdates) showUpdates(checkNow);
+      else if (checkNow) void check(true);
+      else void openReleasePage();
+    };
     const label = state.phase === 'downloading' ? `업데이트 다운로드 중… ${state.percent}%`
-      : state.phase === 'checking' ? '업데이트 확인 중…' : state.phase === 'installing' ? '업데이트 설치 대기 중…' : '업데이트 확인…';
+      : state.phase === 'checking' ? '업데이트 확인 중…' : state.phase === 'verifying' ? '업데이트 파일 검증 중…'
+      : state.phase === 'installing' ? '업데이트 설치 대기 중…' : '업데이트 확인…';
     return [
-      { label, enabled: !['checking', 'downloading', 'installing'].includes(state.phase), click: () => { void check(true); } },
-      { label: '업데이트 자동 확인·다운로드', type: 'checkbox', checked: enabled, click: item => { void setAutomatic(item.checked); } },
+      { label, click: () => open(true) },
+      { label: '수동 업데이트·설정…', click: () => open(false) },
+      ...(supported ? [{ label: '업데이트 자동 확인·다운로드', type: 'checkbox', checked: enabled,
+        enabled: state.phase !== 'installing', click: item => { void setAutomatic(item.checked); } }] : []),
+      { label: '다운로드 페이지 열기…', click: () => { void openReleasePage(); } },
     ];
   }
-  const onQuit = () => {
-    if (!pendingJob || platform !== 'win32') return;
+  async function prepareWindowsHelper(job) {
+    const log = path.join(cache, 'last-install.log');
+    const startupLog = path.join(cache, 'helper-startup.log');
+    await fs.writeFile(log, 'Preparing ' + id + ' update helper at ' + new Date().toISOString() + '\n', { mode: 0o600 });
+    let descriptor, helper, failure;
     try {
       const script = fsSync.readFileSync(path.join(__dirname, 'studio-update-windows.ps1'), 'utf8');
-      const encoded = powershellCommand(script, pendingJob);
-      const helper = launch(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe'),
-        ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { detached: true, stdio: 'ignore', windowsHide: true });
-      helper.on('error', error => logger.warn('Could not launch Studio update installer:', error.message));
+      await fs.writeFile(job + '.ps1', script, { flag: 'wx', mode: 0o600 });
+      const digest = createHash('sha256').update(script).digest('hex');
+      // Keep the cmd.exe command short and pass all user paths as encoded data.
+      // Authenticate the extracted helper before evaluating its script block.
+      const bootstrap = "param($JobFile)\n$bytes = [IO.File]::ReadAllBytes($JobFile + '.ps1')\n" +
+        "if ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)).Replace('-','').ToLowerInvariant() -ne '" + digest + "') { throw 'Update helper checksum mismatch.' }\n" +
+        "& ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString($bytes))) -JobFile $JobFile";
+      const encoded = powershellCommand(bootstrap, job);
+      descriptor = fsSync.openSync(startupLog, 'w', 0o600);
+      // A detached PowerShell console can exit before executing any script.
+      // Give cmd.exe a hidden console and let its PowerShell child inherit it;
+      // start /b allows that child to outlive both the wrapper and the editor.
+      const command = 'start "" /b "%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoLogo -NoProfile -NonInteractive -EncodedCommand ' + encoded;
+      helper = launch(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/cmd.exe'),
+        ['/d', '/s', '/c', command], { detached: false, stdio: ['ignore', descriptor, descriptor], windowsHide: true, windowsVerbatimArguments: true });
+      helper.on('error', error => { failure = error; });
+      helper.on('exit', code => { if (code !== 0) failure ||= new Error('업데이트 설치 도우미를 실행하지 못했습니다. 종료 코드: ' + code); });
       helper.unref();
-    } catch (error) { logger.warn('Could not launch Studio update installer:', error.message); }
-  };
+    } catch (error) {
+      await fs.appendFile(log, 'Helper startup failed: ' + error.message + '\n');
+      throw error;
+    } finally { if (descriptor !== undefined) fsSync.closeSync(descriptor); }
+    const deadline = Date.now() + helperReadyTimeout;
+    while (Date.now() < deadline) {
+      if (pendingJob !== job || disposed) return false;
+      if (failure) break;
+      try {
+        const acknowledgement = JSON.parse((await fs.readFile(job + '.ready', 'utf8')).replace(/^\uFEFF/, ''));
+        if (acknowledgement.schema !== 1 || acknowledgement.parentPid !== pid || acknowledgement.id !== id) throw new Error('업데이트 설치 도우미 응답이 올바르지 않습니다.');
+        return true;
+      } catch (error) { if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error; }
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    const error = failure || new Error('업데이트 설치 도우미가 시작되지 않았습니다. helper-startup.log를 확인하세요.');
+    await fs.appendFile(log, 'Helper startup failed: ' + error.message + '\n');
+    throw error;
+  }
   async function start() {
     try { const saved = JSON.parse(await fs.readFile(settingsFile, 'utf8')); if (typeof saved.automatic === 'boolean') enabled = saved.automatic; }
     catch (error) { if (error.code !== 'ENOENT') logger.warn('Studio update preferences:', error.message); }
     changed();
-    if (disposed || !app.isPackaged || platform === 'linux' || process.env.STUDIO_DISABLE_UPDATES === '1') return;
+    if (disposed || !app.isPackaged || !supported || process.env.STUDIO_DISABLE_UPDATES === '1') return;
     startTimer = setTimeout(() => { if (enabled) void check(); }, 15_000);
     interval = setInterval(() => { if (enabled && !busy && !pendingJob) void check(); }, CHECK_INTERVAL);
     startTimer.unref?.(); interval.unref?.();
   }
   function dispose() {
     disposed = true; clearTimeout(startTimer); clearInterval(interval); controller?.abort(); notification?.close();
-    app.removeListener('quit', onQuit); listeners.clear();
+    listeners.clear();
   }
-  return { start, check, installNow, cancelInstall, setAutomatic, menuTemplate, onChange: callback => { listeners.add(callback); return () => listeners.delete(callback); },
-    getState: () => ({ ...state, automatic: enabled }), dispose };
+  return { start, check, downloadUpdate, installNow, installPrepared, cancelInstall, cancel, openReleasePage, setAutomatic, menuTemplate, onChange: callback => { listeners.add(callback); return () => listeners.delete(callback); },
+    getState: () => ({ ...state, automatic: enabled, currentVersion: app.getVersion(), platform, packaged: app.isPackaged, supported }), dispose };
 }
 
 module.exports = { createStudioUpdater, selectRelease, selectMacRelease, newer, readJSON, download, verifyFile, powershellCommand };

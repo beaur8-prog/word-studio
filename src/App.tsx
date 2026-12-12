@@ -1,12 +1,17 @@
+import { version as APP_VERSION } from "../package.json";
 import { documentScale } from './document-scale';
-import { layoutFurnitureImages } from './furniture-layout';
-import { useEffect, useRef, useState } from "react";
+import { visibleEditorPages } from './editor-visible-pages';
+import { layoutFurnitureImages, updateUniformTablePageBody } from './furniture-layout';
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useDocumentZoom } from "./document-zoom-gesture";
+import { usePrintPreviewZoom } from "./print-preview-zoom";
 import type { CSSProperties, ReactNode } from "react";
 const escapeHtml = (text: string) => { const el = document.createElement('span'); el.textContent = text; return el.innerHTML; };
 import { EditorContent, useEditor } from "@tiptap/react";
 import { generateJSON } from "@tiptap/core";
 import { EditorState } from '@tiptap/pm/state';
 import { DocumentHistory, documentMetadata, changeDocumentMetadata, dispatchHistoryEvent } from './document-history';
+import { wordLayoutOptions } from './word-trailing-spaces';
 import {
   Save,
   Undo2,
@@ -66,8 +71,10 @@ import {
   Trash2,
   Heading1,
   CalendarDays,
+  RefreshCw,
 } from "lucide-react";
 import { editorExtensions, parseDocumentHtml } from "./extensions";
+import { UpdateCenter, UpdateStatus, useStudioUpdates } from './UpdateCenter';
 import { TableContextMenu } from './TableContextMenu';
 import { HwpReader } from './hwp/HwpReader';
 import { importEditableHwp, exportEditableHwp } from './hwp/editing';
@@ -76,9 +83,10 @@ import { HwpProgressPanel } from './hwp/ProgressPanel';
 import { paintHwpProgress, type HwpOperation, type HwpProgressReporter } from './hwp/progress';
 import type { EditableHwp } from './hwp/conversion';
 import { clipboardHtml, pasteClipboard, tableClipboardText } from './clipboard';
-import { defaultPage, pageMargins, pageFurniture, paperSize } from "./types";
+import { defaultPage, hasUniformTablePageBody, pageMargins, pageFurniture, printedPageNumber, paperSize, wordContentLanguage } from "./types";
 import { readHistory, readPreviousVersions, saveRecovery, recoveryNotice } from './recovery';
 import { createPrintLayout, type PrintLayout } from './print-layout';
+import { suspendEditorReflow, withoutEditorReflow } from './editor-layout-task';
 import type { StudioDocument, PageSettings, Comment } from "./types";
 import {
   exportDocx,
@@ -89,7 +97,6 @@ import {
   documentFileLimit,
 } from "./document-io";
 
-const sample = `<p style="color:#526d92;font-size:10pt">STUDIO / WORKING DOCUMENT</p><h1>아이디어를 기록하고,<br>다음 단계를 만드세요.</h1><p>생각의 시작부터 완성된 문서까지. Word Studio에서 글을 쓰고, 내용을 정리하고, 나만의 문서를 만들어 보세요.</p><h2>01. 문서 작성 시작하기</h2><p>이 문장은 자유롭게 수정할 수 있습니다. 텍스트를 선택한 다음 <strong>홈</strong> 탭에서 글꼴과 크기, 색상을 바꿔 보세요. 제목 스타일을 적용하면 왼쪽 탐색 창에 문서의 구조가 표시됩니다.</p><h2>02. 한눈에 보는 작업 계획</h2><table><tr><th><p>단계</p></th><th><p>주요 작업</p></th><th><p>상태</p></th></tr><tr><td><p>기획</p></td><td><p>핵심 아이디어와 목표 정리</p></td><td><p>진행 중</p></td></tr><tr><td><p>작성</p></td><td><p>자료 수집과 초안 작성</p></td><td><p>예정</p></td></tr><tr><td><p>검토</p></td><td><p>내용 검토와 최종 문서 공유</p></td><td><p>예정</p></td></tr></table><h2>03. 작은 체크리스트</h2><ul><li><p>읽는 사람을 떠올리며 목적을 분명하게 씁니다.</p></li><li><p>표와 이미지를 추가해 내용을 더 쉽게 전달합니다.</p></li><li><p>완성된 문서는 DOCX 또는 PDF로 내보냅니다.</p></li></ul><p><em>좋은 문서는 작은 메모에서 시작됩니다.</em></p>`;
 const blank = (title = "문서1", html = "<p></p>"): StudioDocument => ({
   id: crypto.randomUUID(),
   format: "word-studio",
@@ -100,15 +107,6 @@ const blank = (title = "문서1", html = "<p></p>"): StudioDocument => ({
   comments: [],
   updatedAt: new Date().toISOString(),
 });
-function readInitial() {
-  if (readHistory().length) return readHistory()[0];
-  try {
-    const raw = localStorage.getItem("word-studio-current");
-    return raw ? validateDocument(JSON.parse(raw)) : blank("시작하기", sample);
-  } catch {
-    return blank("시작하기", sample);
-  }
-}
 // Timestamps change on render; compare only the editable document state.
 function documentContents(doc: StudioDocument) {
   const { updatedAt, ...contents } = doc;
@@ -320,11 +318,22 @@ function download(blob: Blob, name: string) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-export default function App() {
-  const [initial] = useState(readInitial),
+export type AndroidEditorAPI = { getDocument(): StudioDocument; focus(): void; back(): boolean };
+export type AndroidEditorSession = {
+  initial: StudioDocument; active: boolean; modes: ReactNode | ((locked: boolean) => ReactNode);
+  onReady(api: AndroidEditorAPI | null): void; onDocument(doc: StudioDocument, changed: boolean): void;
+  onOpen(): void; onViewer(): void; onPrint(pdf?: boolean): void; onSaved(): void; onBusy?(value: boolean): void; onComposing(value: boolean): void;
+};
+export default function App({ androidSession }: { androidSession?: AndroidEditorSession } = {}) {
+  const session = useRef(androidSession); session.current = androidSession;
+  const [initial] = useState(() => androidSession?.initial ?? blank()),
     [documentId, setDocumentId] = useState(initial.id || crypto.randomUUID()),
     [title, setTitle] = useState(initial.title),
     [page, setPage] = useState<PageSettings>(initial.page),
+    [wordDefaultLanguage, setWordDefaultLanguage] = useState(initial.wordDefaultLanguage),
+    [wordAutoHyphenation, setWordAutoHyphenation] = useState(initial.wordAutoHyphenation),
+    [wordWrapTrailSpaces, setWordWrapTrailSpaces] = useState(initial.wordWrapTrailSpaces),
+    [wordDefaultHangingSpaces, setWordDefaultHangingSpaces] = useState(initial.wordDefaultHangingSpaces),
     [comments, setComments] = useState<Comment[]>(initial.comments),
     [tab, setTab] = useState("홈"),
     [revision, setRevision] = useState(0),
@@ -346,7 +355,7 @@ export default function App() {
     [findIndex, setFindIndex] = useState(0),
     [readOnly, setReadOnly] = useState(false),
     [marks, setMarks] = useState(false),
-    [saved, setSaved] = useState("이 PC에 저장됨"),
+    [saved, setSaved] = useState("새 문서"),
     [toast, setToast] = useState(""),
     [modal, setModal] = useState<
       "new" | "link" | "header" | "comment" | "stats" | "about" | null
@@ -360,12 +369,23 @@ export default function App() {
     [busy, setBusy] = useState(false),
     [tableRows, setTableRows] = useState(3),
     [tableCols, setTableCols] = useState(3);
+  const updates = useStudioUpdates();
+  const showUpdates = useRef(updates.show);
+  showUpdates.current = updates.show;
   const [printPreview, setPrintPreview] = useState<PrintLayout | null>(null);
+  const [previewPreparing, setPreviewPreparing] = useState(false);
   const [hwpFile, setHwpFile] = useState<File | null>(null);
   const [hwpOriginal, setHwpOriginal] = useState<File | null>(null);
-  const [hwpExport, setHwpExport] = useState<HwpExportFile | null>(null);
+  const [hwpExport, setHwpExport] = useState<(HwpExportFile & { resumeLayout(): void }) | null>(null);
+  useEffect(() => () => hwpExport?.resumeLayout(), [hwpExport]);
   const [hwpOperation, setHwpOperation] = useState<HwpOperation>();
-  const fileSavePending = useRef(false);
+  const fileActionPending = useRef(false);
+  const [fileOperation, setFileOperation] = useState<import('./desktop').NativeFileOperation | null>(null);
+  const nativeFileOperation = useRef<import('./desktop').NativeFileOperation | null>(null);
+  const failedFileRequest = useRef(false);
+  useEffect(() => window.wordDesktop?.onFileOperation?.(operation => {
+    nativeFileOperation.current = operation; setFileOperation(operation);
+  }), []);
   const [openRequestVersion, setOpenRequestVersion] = useState(0);
   const [requestedFile, setRequestedFile] = useState<{ name: string; data: Uint8Array } | null>(null);
   const takingRequestedFile = useRef(false);
@@ -373,18 +393,30 @@ export default function App() {
   const [failedTransition, setFailedTransition] = useState<StudioDocument | null>(null);
   const transitioning = useRef(false);
   const outputLayout = useRef<PrintLayout | null>(null);
+  const pendingPreview = useRef<{ controller: AbortController; task: Promise<PrintLayout | undefined> } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null),
     imageInput = useRef<HTMLInputElement>(null),
     stackRef = useRef<HTMLDivElement>(null),
+    scaledRef = useRef<HTMLDivElement>(null),
     workspaceRef = useRef<HTMLDivElement>(null),
     currentRef = useRef<StudioDocument>(initial),
     toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const pendingRecovery = useRef(false), recoveryEpoch = useRef(0);
+  const startupTouched = useRef(false);
   const commentRange = useRef<{ from: number; to: number } | null>(null);
   const editor = useEditor({
+    immediatelyRender: androidSession ? false : undefined,
     extensions: [...editorExtensions, DocumentHistory],
     content: initial.content,
-    onUpdate() {
+    onCreate({ editor }) {
+      editor.view.dispatch(editor.state.tr
+        .setMeta(documentMetadata, { page: initial.page, comments: initial.comments, ...wordLayoutOptions(initial) })
+        .setMeta('addToHistory', false));
+    },
+    onUpdate({ editor }) {
+      // Editor initialization can emit an update without changing the blank
+      // body. Only a real edit makes the startup document recoverable.
+      if (!startupTouched.current && !editor.state.doc.eq(editor.schema.nodeFromJSON(initial.content))) startupTouched.current = true;
       pendingRecovery.current = true;
       setRevision((x) => x + 1);
       setSaved("저장 중…");
@@ -415,6 +447,12 @@ export default function App() {
       transformPastedHTML: (html) => sanitizeImportedHtml(html).html,
     },
   });
+  const gestureZoom = useDocumentZoom(workspaceRef, scaledRef, zoom / 100, value => setZoom(value * 100), !!editor && (!androidSession || androidSession.active) && !printPreview && !hwpFile);
+  const changeZoom = (value: number | ((current: number) => number)) => {
+    const next = typeof value === 'function' ? value(zoom) : value;
+    gestureZoom(next / 100);
+  };
+  const previewZoom = usePrintPreviewZoom(printPreview);
   const notify = (message: string) => {
     setToast(message);
     clearTimeout(toastTimer.current);
@@ -427,10 +465,59 @@ export default function App() {
     title,
     content: editor?.getJSON() ?? initial.content,
     page,
+    wordDefaultLanguage,
+    wordAutoHyphenation,
+    wordWrapTrailSpaces,
+    wordDefaultHangingSpaces,
     comments,
     updatedAt: new Date().toISOString(),
   };
+  const lastSessionDocument = useRef<string | undefined>(undefined);
   useEffect(() => {
+    if (!editor || !session.current) return;
+    const doc = currentRef.current, signature = JSON.stringify([doc.id, doc.title, doc.page, doc.wordDefaultLanguage, doc.wordAutoHyphenation, doc.wordWrapTrailSpaces, doc.wordDefaultHangingSpaces, doc.comments, doc.content]);
+    if (lastSessionDocument.current === signature) return;
+    const changed = lastSessionDocument.current !== undefined;
+    lastSessionDocument.current = signature; session.current.onDocument(structuredClone(doc), changed);
+  }, [editor, documentId, title, page, wordDefaultLanguage, wordAutoHyphenation, wordWrapTrailSpaces, wordDefaultHangingSpaces, comments, revision]);
+  const overlays = useRef({ modal, command, fileMenu }); overlays.current = { modal, command, fileMenu };
+  useEffect(() => {
+    if (!editor || !session.current) return;
+    const api: AndroidEditorAPI = {
+      getDocument: () => structuredClone(currentRef.current),
+      focus: () => { editor.commands.focus(undefined, { scrollIntoView: false }); },
+      back: () => {
+        const dialog = document.querySelector<HTMLDialogElement>('.android-tablet-editor dialog[open]');
+        if (dialog) { dialog.dispatchEvent(new Event('cancel', { cancelable: true })); return true; }
+        const state = overlays.current;
+        if (!state.modal && !state.command && !state.fileMenu) return false;
+        setModal(null); setCommand(false); setFileMenu(false); return true;
+      },
+    };
+    session.current.onReady(api);
+    return () => session.current?.onReady(null);
+  }, [editor]);
+  useEffect(() => {
+    if (!editor || !androidSession?.active) return;
+    const frame = requestAnimationFrame(() => editor.commands.focus(undefined, { scrollIntoView: false }));
+    return () => cancelAnimationFrame(frame);
+  }, [editor, androidSession?.active]);
+  const unusedStartupDocument = (doc: StudioDocument) => !startupTouched.current && doc.id === initial.id &&
+    doc.title === initial.title && doc.wordDefaultLanguage === initial.wordDefaultLanguage && doc.wordAutoHyphenation === initial.wordAutoHyphenation &&
+    doc.wordWrapTrailSpaces === initial.wordWrapTrailSpaces && doc.wordDefaultHangingSpaces === initial.wordDefaultHangingSpaces &&
+    JSON.stringify(doc.page) === JSON.stringify(initial.page) &&
+    JSON.stringify(doc.comments) === JSON.stringify(initial.comments) &&
+    !!editor?.schema.nodeFromJSON(doc.content).eq(editor.schema.nodeFromJSON(initial.content));
+  useEffect(() => {
+    if (!editor) return;
+    // Opening the app alone must not create recovery entries or evict real work
+    // from the recent list. Once touched, even undoing back to blank is saved.
+    if (unusedStartupDocument(currentRef.current)) {
+      pendingRecovery.current = false;
+      setSaved('새 문서');
+      return;
+    }
+    startupTouched.current = true;
     pendingRecovery.current = true;
     setSaved('저장 중…');
     const epoch = ++recoveryEpoch.current;
@@ -439,14 +526,14 @@ export default function App() {
       void saveRecovery(snapshot).then(() => {
         if (epoch === recoveryEpoch.current) {
           pendingRecovery.current = false;
-          setSaved("이 PC에 저장됨");
+          setSaved(session.current ? "기기에 저장됨" : "이 PC에 저장됨");
         }
       }).catch(() => {
         if (epoch === recoveryEpoch.current) setSaved("자동 저장 실패 · 파일로 저장하세요");
       });
     }, 600);
     return () => clearTimeout(id);
-  }, [documentId, title, page, comments, revision]);
+  }, [editor, documentId, title, page, wordDefaultLanguage, wordAutoHyphenation, wordWrapTrailSpaces, wordDefaultHangingSpaces, comments, revision]);
   useEffect(() => {
     const persist = (event: BeforeUnloadEvent) => {
       if (pendingRecovery.current) {
@@ -468,13 +555,25 @@ export default function App() {
     document.title = `${title} — Word Studio`;
   }, [title]);
   useEffect(() => {
-    editor?.setEditable(!readOnly);
-  }, [editor, readOnly]);
+    editor?.setEditable(!readOnly && (!androidSession || (androidSession.active && !busy)));
+  }, [editor, readOnly, androidSession?.active, androidSession ? busy : undefined]);
   useEffect(() => {
     const el = stackRef.current;
-    const change = (e: Event) => setPages((e as CustomEvent).detail);
+    let frame = 0;
+    const change = (e: Event) => {
+      const requested = (e as CustomEvent<number>).detail;
+      cancelAnimationFrame(frame);
+      // Pagination emits before committing its new decorations. Measure the
+      // painted extent on the next frame, after table fragments have moved.
+      frame = requestAnimationFrame(() => {
+        if (!editor || !el) return;
+        const count = visibleEditorPages(editor.view.dom, Number(el.dataset.pageHeight) || 1122.52, requested);
+        setPages(count);
+        setCurrentPage(current => Math.min(current, count));
+      });
+    };
     el?.addEventListener("pagecount", change);
-    return () => el?.removeEventListener("pagecount", change);
+    return () => { cancelAnimationFrame(frame); el?.removeEventListener("pagecount", change); };
   }, [editor]);
   useEffect(() => {
     const stack = stackRef.current; if (!stack || !editor) return;
@@ -499,27 +598,33 @@ export default function App() {
     stack.addEventListener('pagecount', update); update();
     return () => { cancelAnimationFrame(frame); stack.removeEventListener('pagecount', update); };
   }, [editor, page, pages]);
+  const numberForPaper = (index: number) => printedPageNumber(index, page.pageNumberStart, paperStories);
   const furnitureForPaper = (index: number) => {
     const change = paperStories.filter(item => item.index <= index).at(-1);
-    return pageFurniture(change?.settings ?? page, index + 1, index === (change?.index ?? 0));
+    return pageFurniture(change?.settings ?? page, numberForPaper(index), index === (change?.index ?? 0));
   };
   useEffect(() => {
     const stack = stackRef.current; if (!stack || !editor) return;
     let frame = 0;
     const update = () => {
       cancelAnimationFrame(frame); frame = requestAnimationFrame(() => {
+        const root = editor.view.dom;
         stack.querySelectorAll<HTMLElement>('.paper').forEach(layoutFurnitureImages);
         const margins = pageMargins(page), px = 96 / 25.4;
         const scale = documentScale(stack);
         const occupied = (selector: string, distance: number) => Math.max(0, ...[...stack.querySelectorAll<HTMLElement>(selector)].map(el =>
           el.textContent?.trim() || el.querySelector('img,table') ? distance * px + el.getBoundingClientRect().height / scale + 2 : 0));
-        const top = Math.max(margins.top * px, occupied('.paper-header', page.headerDistance ?? Math.max(0, margins.top / 2 - 3)));
-        const bottom = Math.max(margins.bottom * px, occupied('.paper-footer', page.footerDistance ?? Math.max(0, margins.bottom / 2 - 3)));
+        const story = {
+          top: occupied('.paper-header', page.headerDistance ?? Math.max(0, margins.top / 2 - 3)),
+          bottom: occupied('.paper-footer', page.footerDistance ?? Math.max(0, margins.bottom / 2 - 3)),
+        };
+        const top = Math.max(margins.top * px, story.top), bottom = Math.max(margins.bottom * px, story.bottom);
         stack.style.setProperty('--page-padding', `${top}px ${margins.right * px}px ${bottom}px ${margins.left * px}px`);
         stack.dataset.margin = String(top); stack.dataset.bottomMargin = String(bottom);
+        updateUniformTablePageBody(stack, page, root.querySelector(':scope > [data-section-page]') ? undefined : story);
         for (const field of stack.querySelectorAll<HTMLElement>('.paper [data-page-number]')) {
           const index = [...stack.querySelectorAll('.paper')].indexOf(field.closest('.paper')!);
-          field.textContent = String(field.dataset.pageNumber === 'NUMPAGES' ? pages : index + 1);
+          field.textContent = String(field.dataset.pageNumber === 'NUMPAGES' ? pages : numberForPaper(index));
         }
       });
     };
@@ -533,8 +638,14 @@ export default function App() {
       requestAnimationFrame(() =>
         editor.view.dispatch(editor.state.tr.setMeta("addToHistory", false)),
       );
-  }, [page, editor]);
-  useEffect(() => () => clearTimeout(toastTimer.current), []);
+  }, [page, editor, wordDefaultLanguage]);
+  useEffect(() => () => {
+    clearTimeout(toastTimer.current);
+    pendingPreview.current?.controller.abort();
+    pendingPreview.current = null;
+    outputLayout.current?.dispose();
+    document.body.classList.remove('studio-printing');
+  }, []);
   const activateDocument = (doc: StudioDocument) => {
     if (!editor) return;
     setHwpOriginal(null);
@@ -543,16 +654,21 @@ export default function App() {
     editor.view.updateState(EditorState.create({
       schema: editor.schema, doc: editor.schema.nodeFromJSON(doc.content), plugins: editor.state.plugins,
     }));
-    editor.view.dispatch(editor.state.tr.setMeta(documentMetadata, { page: doc.page, comments: doc.comments }).setMeta('addToHistory', false));
+    editor.view.dispatch(editor.state.tr.setMeta(documentMetadata, { page: doc.page, comments: doc.comments,
+      ...wordLayoutOptions(doc) }).setMeta('addToHistory', false));
     ++recoveryEpoch.current;
+    startupTouched.current = true;
     pendingRecovery.current = true;
-    outputLayout.current?.dispose(); outputLayout.current = null;
-    document.body.classList.remove('studio-printing'); setPrintPreview(null);
+    closePreview();
     setFailedTransition(null);
     transitioning.current = false;
     setDocumentId(doc.id || crypto.randomUUID());
     setTitle(doc.title);
     setPage(doc.page);
+    setWordDefaultLanguage(doc.wordDefaultLanguage);
+    setWordAutoHyphenation(doc.wordAutoHyphenation);
+    setWordWrapTrailSpaces(doc.wordWrapTrailSpaces);
+    setWordDefaultHangingSpaces(doc.wordDefaultHangingSpaces);
     setComments(doc.comments);
     setRevision(value => value + 1);
     setModal(null);
@@ -576,7 +692,7 @@ export default function App() {
       let snapshot: StudioDocument;
       do {
         snapshot = structuredClone(currentRef.current);
-        await saveRecovery(snapshot);
+        if (!unusedStartupDocument(snapshot)) await saveRecovery(snapshot);
       } while (documentContents(snapshot) !== documentContents(currentRef.current));
       activateDocument(next);
       return true;
@@ -598,10 +714,12 @@ export default function App() {
     setHwpFile(null);
     setBusy(true);
     try {
-      const result = await importFile(file);
-      const loaded = await loadDoc(result.document, result.html);
-      if (loaded) { setHwpFile(null); setHwpOriginal(null); }
-      if (loaded && result.warnings.length) notify(result.warnings.join(" "));
+      await withoutEditorReflow(async () => {
+        const result = await importFile(file);
+        const loaded = await loadDoc(result.document, result.html);
+        if (loaded) { setHwpFile(null); setHwpOriginal(null); }
+        if (loaded && result.warnings.length) notify(result.warnings.join(" "));
+      });
     } catch (e) {
       notify(
         `파일을 열지 못했습니다: ${e instanceof Error ? e.message : String(e)}`,
@@ -627,30 +745,34 @@ export default function App() {
     finally { setBusy(false); setHwpOperation(undefined); }
   };
   const open = async () => {
+    if (fileActionPending.current || nativeFileOperation.current) return;
+    if (session.current) { session.current.onOpen(); return; }
     setFileMenu(false);
     if (window.wordDesktop) {
+      fileActionPending.current = true;
       try {
         const f = await window.wordDesktop.openFile();
         if (f) await readFile(new File([new Uint8Array(f.data)], f.name));
       } catch (e) {
         notify(String(e));
-      }
+      } finally { fileActionPending.current = false; }
     } else fileInput.current?.click();
   };
   useEffect(() => window.wordDesktop?.onOpenRequested?.(() => {
+    failedFileRequest.current = false;
     setOpenRequestVersion(version => version + 1);
   }), []);
   useEffect(() => {
-    if (!editor || editor.isDestroyed || busy || modal || command || failedTransition || hwpFile || hwpExport || hwpOperation ||
-        requestedFile || takingRequestedFile.current || !window.wordDesktop?.takeRequestedFile) return;
+    if (!editor || editor.isDestroyed || busy || modal || updates.open || command || failedTransition || hwpFile || hwpExport || hwpOperation ||
+        requestedFile || takingRequestedFile.current || failedFileRequest.current || nativeFileOperation.current || !window.wordDesktop?.takeRequestedFile) return;
     takingRequestedFile.current = true;
     void window.wordDesktop.takeRequestedFile().then(setRequestedFile).catch(error => {
-      notify(`파일을 열지 못했습니다: ${error instanceof Error ? error.message : String(error)}`);
-      setOpenRequestVersion(version => version + 1);
+      failedFileRequest.current = true;
+      notify(`파일을 열지 못했습니다: ${error instanceof Error ? error.message : String(error)}. 파일 메뉴에서 다시 열어 주세요.`);
     }).finally(() => { takingRequestedFile.current = false; });
-  }, [editor, busy, modal, command, failedTransition, hwpFile, hwpExport, hwpOperation, requestedFile, openRequestVersion]);
+  }, [editor, busy, modal, updates.open, command, failedTransition, hwpFile, hwpExport, hwpOperation, requestedFile, openRequestVersion, fileOperation]);
   useEffect(() => {
-    if (!requestedFile || !editor || editor.isDestroyed || busy || modal || command || failedTransition || hwpFile || hwpExport ||
+    if (!requestedFile || !editor || editor.isDestroyed || busy || modal || updates.open || command || failedTransition || hwpFile || hwpExport ||
         hwpOperation || openingRequestedFile.current) return;
     openingRequestedFile.current = true;
     // Reuse import, HWP original view and recovery-failure protection. Check
@@ -660,16 +782,17 @@ export default function App() {
       setRequestedFile(null);
       setOpenRequestVersion(version => version + 1);
     });
-  }, [requestedFile, editor, busy, modal, command, failedTransition, hwpFile, hwpExport, hwpOperation]);
+  }, [requestedFile, editor, busy, modal, updates.open, command, failedTransition, hwpFile, hwpExport, hwpOperation]);
   const toggleFileMenu = () => {
     setFileMenu((open) => !open);
     if (fileMenu) editor?.commands.focus();
   };
   const save = async (
-    extension: "wordstudio" | "docx" | "html" | "txt" | "hwp" | "hwpx" = "wordstudio",
+    extension: "wordstudio" | "docx" | "html" | "txt" | "hwp" | "hwpx" = androidSession ? "docx" : "wordstudio",
   ): Promise<boolean> => {
-    if (!editor || fileSavePending.current) return false;
-    fileSavePending.current = true;
+    if (!editor || hwpExport || fileActionPending.current || nativeFileOperation.current) return false;
+    fileActionPending.current = true;
+    session.current?.onBusy?.(true);
     const startedAt = Date.now();
     const report: HwpProgressReporter = progress => setHwpOperation({ progress, startedAt });
     setBusy(true);
@@ -680,13 +803,19 @@ export default function App() {
       }
       const doc = structuredClone(currentRef.current);
       if (extension === 'hwp' || extension === 'hwpx') {
-        const result = await exportEditableHwp(doc, extension, report);
-        setHwpExport({ ...result, extension, name: `${doc.title.replace(/[<>:"/\\|?*]/g, '-') || '문서'}.${extension}` });
-        return false; // The conversion review owns the subsequent native save.
+        const resumeLayout = suspendEditorReflow();
+        try {
+          const result = await exportEditableHwp(doc, extension, report);
+          setHwpExport({ ...result, resumeLayout, extension, name: `${doc.title.replace(/[<>:"/\\|?*]/g, '-') || '문서'}.${extension}` });
+          return false; // The review releases the editor after saving or closing.
+        } catch (error) {
+          resumeLayout();
+          throw error;
+        }
       }
       const blob =
         extension === "docx"
-          ? await exportDocx(doc)
+          ? await withoutEditorReflow(() => exportDocx(doc, { interactive: true }))
           : extension === "wordstudio"
             ? new Blob([JSON.stringify(doc, null, 2)], {
                 type: "application/json",
@@ -713,7 +842,16 @@ export default function App() {
           }))
         )
           return false;
+      } else if (session.current) {
+        const { saveAndroidFile } = await import('./android/platform');
+        const result = await saveAndroidFile(new File([blob], name, { type: blob.type }));
+        if (result !== 'completed') { notify(result === 'cancelled' ? '저장을 취소했습니다' : '다운로드를 요청했습니다. 완료 여부를 확인하세요.'); return false; }
+        session.current.onSaved();
       } else download(blob, name);
+      if (unusedStartupDocument(doc)) {
+        startupTouched.current = true;
+        setRevision(value => value + 1);
+      }
       notify(
         (extension === 'wordstudio' ? '편집본 (.wordstudio)을 저장했습니다' : `${extension.toUpperCase()} 파일을 저장했습니다`) +
           (extension === "docx" && comments.length
@@ -725,29 +863,68 @@ export default function App() {
       notify(`저장 실패: ${e instanceof Error ? e.message : String(e)}`);
       return false;
     } finally {
-      fileSavePending.current = false;
+      fileActionPending.current = false;
+      session.current?.onBusy?.(false);
       if (extension === 'hwp' || extension === 'hwpx') setHwpOperation(undefined);
       setBusy(false);
     }
   };
   const preview = async () => {
-    outputLayout.current?.dispose();
-    const layout = await createPrintLayout(editor!.getHTML(), currentRef.current.page);
-    outputLayout.current = layout;
-    layout.element.classList.replace('measuring', 'preview');
-    document.body.classList.add('studio-printing');
-    setPrintPreview(layout);
+    if (session.current) { setFileMenu(false); session.current.onViewer(); return; }
+    if (pendingPreview.current) return pendingPreview.current.task;
+    if (!editor) return;
+    if (outputLayout.current) return outputLayout.current;
+    const controller = new AbortController();
+    const model = editor.state.doc;
+    const doc = currentRef.current;
+    setPreviewPreparing(true);
     setFileMenu(false);
-    return layout;
+    const stillCurrent = () => editor.state.doc === model && currentRef.current.page === doc.page;
+    const resume = suspendEditorReflow();
+    let presented = false;
+    const task = (async () => {
+      const layout = await createPrintLayout(editor.getHTML(), doc.page, undefined, controller.signal, {
+        ...wordLayoutOptions(doc), nativeDesktop: !!window.wordDesktop, interactive: true,
+      });
+      if (controller.signal.aborted || !stillCurrent()) {
+        layout.dispose();
+        if (!controller.signal.aborted) notify('문서가 변경되어 인쇄 미리보기를 취소했습니다.');
+        return;
+      }
+      const output = { ...layout, dispose: () => { layout.dispose(); resume(); } };
+      outputLayout.current = output;
+      presented = true;
+      layout.element.classList.replace('measuring', 'preview');
+      document.body.classList.add('studio-printing');
+      setPrintPreview(output);
+      return output;
+    })().catch(error => {
+      if (!controller.signal.aborted) throw error;
+      return undefined;
+    }).finally(() => {
+      if (!presented) resume();
+      if (pendingPreview.current?.controller === controller) {
+        pendingPreview.current = null;
+        setPreviewPreparing(false);
+      }
+    });
+    pendingPreview.current = { controller, task };
+    return task;
   };
   const closePreview = () => {
+    pendingPreview.current?.controller.abort();
+    pendingPreview.current = null;
+    setPreviewPreparing(false);
     outputLayout.current?.dispose(); outputLayout.current = null;
     document.body.classList.remove('studio-printing'); setPrintPreview(null);
   };
   const print = async (pdf = false) => {
+    if (session.current) { setFileMenu(false); setModal(null); session.current.onPrint(pdf); return; }
+    if (fileActionPending.current || nativeFileOperation.current) return;
+    fileActionPending.current = true;
     setFileMenu(false);
     try {
-      if (!outputLayout.current) await preview();
+      if (!(outputLayout.current ?? await preview())) return;
       if (window.wordDesktop) {
         if (pdf) {
           if (
@@ -765,7 +942,7 @@ export default function App() {
       } else window.print();
     } catch (e) {
       notify(`출력 실패: ${String(e)}`);
-    }
+    } finally { fileActionPending.current = false; }
   };
   const addComment = () => {
     const s = editor?.state.selection;
@@ -804,7 +981,9 @@ export default function App() {
   actionRef.current = actions;
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
+      if (session.current && !session.current.active) return;
       if (e.isComposing || e.keyCode === 229) return;
+      if (document.querySelector('.update-dialog[open]')) return;
       if (document.querySelector('.hwp-reader[open]')) return;
       if (document.querySelector('.hwp-conversion-dialog[open]')) return;
       if (document.querySelector('.save-failure-dialog[open]')) return;
@@ -840,6 +1019,8 @@ export default function App() {
     };
     window.addEventListener("keydown", key);
     const off = window.wordDesktop?.onMenu((a) => {
+      if (a === 'updates' || a === 'updates-check') { showUpdates.current(a === 'updates-check'); return; }
+      if (document.querySelector('.update-dialog[open]')) return;
       if (document.querySelector('.hwp-reader[open]')) return;
       if (document.querySelector('.hwp-conversion-dialog[open]')) return;
       if (document.querySelector('.save-failure-dialog[open]')) return;
@@ -861,36 +1042,37 @@ export default function App() {
       off?.();
     };
   }, []);
-  if (!editor) return <div className="loading">Word Studio를 여는 중…</div>;
-  const text = editor.getText(),
-    words = text.trim() ? text.trim().split(/\s+/).length : 0;
-  const headings: { title: string; level: number; pos: number }[] = [];
-  editor.state.doc.descendants((node, pos) => {
-    if (node.type.name === "heading")
-      headings.push({ title: node.textContent, level: node.attrs.level, pos });
-  });
-  const matches: { from: number; to: number; preview: string }[] = [];
-  if (query) {
-    editor.state.doc.descendants((node, pos) => {
-      if (node.isTextblock) {
-        const value = node.textBetween(0, node.content.size, "\n", "\ufffc");
-        let index = 0;
-        while (
-          (index = value
-            .toLocaleLowerCase()
-            .indexOf(query.toLocaleLowerCase(), index)) >= 0
-        ) {
-          matches.push({
-            from: pos + 1 + index,
-            to: pos + 1 + index + query.length,
-            preview: value,
-          });
-          index += Math.max(1, query.length);
-        }
-        return false;
-      }
+  // Save progress and selection changes can render repeatedly while the
+  // immutable editing document stays the same.
+  const editorDocument = editor?.state.doc;
+  const { text, words, headings } = useMemo(() => {
+    const text = editor?.getText() ?? '';
+    const words = text.trim() ? text.trim().split(/\s+/).length : 0;
+    const headings: { title: string; level: number; pos: number }[] = [];
+    editorDocument?.descendants((node, pos) => {
+      if (node.type.name === "heading")
+        headings.push({ title: node.textContent, level: node.attrs.level, pos });
     });
-  }
+    return { text, words, headings };
+  }, [editor, editorDocument]);
+  const matches = useMemo(() => {
+    const matches: { from: number; to: number; preview: string }[] = [];
+    if (!query) return matches;
+    const needle = query.toLocaleLowerCase();
+    editorDocument?.descendants((node, pos) => {
+      if (!node.isTextblock) return;
+      const value = node.textBetween(0, node.content.size, "\n", "\ufffc");
+      const folded = value.toLocaleLowerCase();
+      let index = folded.indexOf(needle);
+      while (index >= 0) {
+        matches.push({ from: pos + 1 + index, to: pos + 1 + index + query.length, preview: value });
+        index = folded.indexOf(needle, index + query.length);
+      }
+      return false;
+    });
+    return matches;
+  }, [editorDocument, query]);
+  if (!editor) return <div className="loading">Word Studio를 여는 중…</div>;
   const selectMatch = (i: number) => {
     if (!matches.length) return;
     const index = (i + matches.length) % matches.length;
@@ -951,14 +1133,28 @@ export default function App() {
   };
   const setPageValue = (change: Partial<PageSettings>) => {
     const p = documentMetadata.getState(editor.state)?.page ?? currentRef.current.page;
-    changeMetadata({ page: { ...p, ...change, ...(change.margin !== undefined ? { margins: undefined } : {}),
-      ...Object.fromEntries(['header','footer','firstHeader','firstFooter','evenHeader','evenFooter'].filter(key => key in change).map(key => [`${key}Html`, undefined])) } });
+    const next = { ...p, ...change, ...(change.margin !== undefined ? { margins: undefined } : {}),
+      ...Object.fromEntries(['header','footer','firstHeader','firstFooter','evenHeader','evenFooter'].filter(key => key in change).map(key => [`${key}Html`, undefined])) };
+    // Document page controls describe the first section. Its independent
+    // editor frame must follow the same metadata transaction, while later
+    // imported section settings and a single-step undo stay unchanged.
+    const tr = editor.state.tr, first = tr.doc.firstChild;
+    if (first?.type.name === 'sectionContent') {
+      tr.setNodeMarkup(0, null, { ...first.attrs, page: JSON.stringify(next) });
+      // Identical continuous sections share this frame's page controls while
+      // retaining each original boundary and its single-step undo history.
+      first.forEach((node, offset) => {
+        if (node.type.name === 'sectionBreak') tr.setNodeMarkup(1 + offset, null,
+          { ...node.attrs, page: JSON.stringify({ ...next, pageNumberStart: JSON.parse(node.attrs.page).pageNumberStart, breakType: 'continuous' }) });
+      });
+    }
+    changeMetadata({ page: next }, tr);
   };
   const format = editor.getAttributes("textStyle");
   void selectionVersion;
   const fit = () => {
     if (workspaceRef.current)
-      setZoom(
+      changeZoom(
         Math.max(
           40,
           Math.min(
@@ -970,11 +1166,17 @@ export default function App() {
         ),
       );
   };
+  const chooseReadMode = (read: boolean) => {
+    if (read && session.current) session.current.onViewer(); else setReadOnly(read);
+  };
   const history = readHistory();
   const margins = pageMargins(page);
   return (
     <div
       className={`office-shell ${window.wordDesktop ? "desktop-windows" : ""} ${readOnly ? "read-mode" : ""}`}
+      data-android-desktop={androidSession ? "true" : undefined}
+      onCompositionStart={androidSession ? () => session.current?.onComposing(true) : undefined}
+      onCompositionEnd={androidSession ? () => session.current?.onComposing(false) : undefined}
     >
       <style>{`@page {size:${page.size} ${page.orientation};margin:${margins.top}mm ${margins.right}mm ${margins.bottom}mm ${margins.left}mm;}`}</style>
       <header className="topbar">
@@ -987,7 +1189,7 @@ export default function App() {
           </span>
         </div>
         <div className="quick-actions">
-          <IconButton label="편집본 저장 (.wordstudio, Ctrl+S)" onClick={() => save()}>
+          <IconButton label={androidSession ? "Word 문서 사본 저장 (.docx)" : "편집본 저장 (.wordstudio, Ctrl+S)"} onClick={() => save()}>
             <Save size={16} />
           </IconButton>
           <IconButton
@@ -1025,7 +1227,7 @@ export default function App() {
           <span>어떤 작업을 원하시나요?</span>
           <kbd>Ctrl Shift K</kbd>
         </button>
-        <div className="suite-badge">STUDIO OFFICE</div>
+        {androidSession ? (typeof androidSession.modes === "function" ? androidSession.modes(busy) : androidSession.modes) : <div className="suite-badge">STUDIO OFFICE</div>}
         <IconButton
           label="화면 테마 전환"
           onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
@@ -1069,7 +1271,7 @@ export default function App() {
           <MenuItem onClick={() => setReadOnly(false)}>
             편집 · 문서 수정
           </MenuItem>
-          <MenuItem onClick={() => setReadOnly(true)}>
+          <MenuItem onClick={() => chooseReadMode(true)}>
             읽기 · 문서 살펴보기
           </MenuItem>
         </Dropdown>
@@ -1792,7 +1994,7 @@ export default function App() {
                   label={readOnly ? "편집 모드" : "읽기 모드"}
                   icon={<BookOpen size={26} />}
                   active={readOnly}
-                  onClick={() => setReadOnly(!readOnly)}
+                  onClick={() => chooseReadMode(!readOnly)}
                 />
               </Group>
               <div className="ribbon-note">
@@ -1829,7 +2031,7 @@ export default function App() {
                 <Tool
                   label="100%"
                   icon={<ZoomIn size={26} />}
-                  onClick={() => setZoom(100)}
+                  onClick={() => changeZoom(100)}
                 />
                 <Tool
                   label="페이지 너비"
@@ -1840,7 +2042,7 @@ export default function App() {
                   label="한 페이지"
                   icon={<FileText size={26} />}
                   onClick={() =>
-                    setZoom(
+                    changeZoom(
                       Math.max(
                         40,
                         Math.floor(
@@ -1858,7 +2060,7 @@ export default function App() {
                   label="읽기 모드"
                   icon={<BookOpen size={26} />}
                   active={readOnly}
-                  onClick={() => setReadOnly(!readOnly)}
+                  onClick={() => chooseReadMode(!readOnly)}
                 />
                 <Tool
                   label="페이지 색 전환"
@@ -1868,6 +2070,7 @@ export default function App() {
                 />
               </Group>
               <Group label="Studio">
+                <Tool label="업데이트 확인" icon={<RefreshCw size={26} />} onClick={() => updates.show(true)} />
                 <Tool
                   label="앱 정보"
                   icon={<FileText size={26} />}
@@ -2105,6 +2308,7 @@ export default function App() {
           >
             <div
               className="scaled-document"
+              ref={scaledRef}
               style={{ width: pageWidth, transform: `scale(${zoom / 100})` }}
             >
               {ruler && (
@@ -2124,10 +2328,15 @@ export default function App() {
               )}
               <div
                 className={`document-stack ${marks ? "show-marks" : ""}`}
+                lang={wordContentLanguage(wordDefaultLanguage)}
                 data-page-height={pageHeight}
                 data-margin={margin}
                 data-bottom-margin={margins.bottom * 96 / 25.4}
+                data-left-margin={margins.left * 96 / 25.4}
+                data-right-margin={margins.right * 96 / 25.4}
                 data-hide-empty-lines={page.hideEmptyLines === true}
+                data-suppress-bottom-spacing={page.suppressBottomSpacing !== false}
+                data-uniform-table-page-body={hasUniformTablePageBody(page)}
                 ref={stackRef}
                 style={
                   {
@@ -2165,7 +2374,7 @@ export default function App() {
                         }}
                       >
                         <div className="document-furniture" dangerouslySetInnerHTML={{ __html: sanitizeImportedHtml(furnitureForPaper(i).footerHtml || `<p>${escapeHtml(furnitureForPaper(i).footer)}</p>`).html }} />
-                        {furnitureForPaper(i).pageNumbers && !/data-page-number/.test((furnitureForPaper(i).headerHtml || '') + (furnitureForPaper(i).footerHtml || '')) && <span>{i + 1}</span>}
+                        {furnitureForPaper(i).pageNumbers && !/data-page-number/.test((furnitureForPaper(i).headerHtml || '') + (furnitureForPaper(i).footerHtml || '')) && <span>{numberForPaper(i)}</span>}
                       </div>
                     </div>
                   ))}
@@ -2267,6 +2476,7 @@ export default function App() {
       </main>
       {printPreview && <div className="print-preview-controls" role="toolbar" aria-label="인쇄 미리보기">
         <strong>인쇄 미리보기 · {printPreview.pages}쪽</strong>
+        <button aria-label="인쇄 미리보기 배율 초기화" onClick={previewZoom.reset}>{Math.round(previewZoom.scale * 100)}%</button>
         <span className="preview-warning">{printPreview.warnings.join(' ') || '이 페이지 배치로 PDF와 인쇄를 출력합니다.'}</span>
         <button onClick={() => print(true)}>PDF 저장</button>
         <button onClick={() => print()}>인쇄</button>
@@ -2274,12 +2484,13 @@ export default function App() {
       </div>}
       <footer className="statusbar">
         <button
+          disabled={!!printPreview}
           onClick={() => {
             setNavigation(!navigation);
             setNavTab("제목");
           }}
         >
-          {currentPage}/{pages} 페이지
+          {printPreview ? `${printPreview.pages} 페이지 (인쇄)` : `${currentPage}/${pages} 페이지`}
         </button>
         <span className="status-divider" />
         <button onClick={() => setModal("stats")}>
@@ -2291,11 +2502,12 @@ export default function App() {
           <span />
           오프라인 · 로컬 문서
         </span>
+        <UpdateStatus updates={updates} />
         <div className="status-spacer" />
         <IconButton
           label="읽기 모드 전환"
           active={readOnly}
-          onClick={() => setReadOnly(!readOnly)}
+          onClick={() => chooseReadMode(!readOnly)}
         >
           <BookOpen size={15} />
         </IconButton>
@@ -2309,27 +2521,27 @@ export default function App() {
         <span className="status-divider" />
         <IconButton
           label="축소"
-          onClick={() => setZoom((z) => Math.max(40, z - 10))}
+          onClick={() => changeZoom((z) => Math.max(10, z - 10))}
         >
           <Minus size={14} />
         </IconButton>
         <input
           aria-label="확대 축소"
           type="range"
-          min="40"
-          max="200"
+          min="10"
+          max="400"
           step="5"
           value={zoom}
-          onChange={(e) => setZoom(Number(e.target.value))}
+          onChange={(e) => changeZoom(Number(e.target.value))}
         />
         <IconButton
           label="확대"
-          onClick={() => setZoom((z) => Math.min(200, z + 10))}
+          onClick={() => changeZoom((z) => Math.min(400, z + 10))}
         >
           <Plus size={14} />
         </IconButton>
-        <button className="zoom-value" onClick={() => setZoom(100)}>
-          {zoom}%
+        <button className="zoom-value" onClick={() => changeZoom(100)}>
+          {Math.round(zoom)}%
         </button>
       </footer>
       <input
@@ -2382,6 +2594,8 @@ export default function App() {
               {hwpOriginal && <button onClick={() => { setFileMenu(false); setHwpFile(hwpOriginal); }}>한글 원본 보기</button>}
               <button onClick={() => save("html")}>HTML로 내보내기</button>
               <button onClick={() => save("txt")}>텍스트로 내보내기</button>
+              <button onClick={() => { setFileMenu(false); updates.show(true); }}>업데이트 확인</button>
+              <button onClick={() => { setFileMenu(false); updates.show(); }}>수동 업데이트·설정</button>
               <button
                 onClick={() => {
                   setFileMenu(false);
@@ -2758,7 +2972,7 @@ export default function App() {
                   <FileText size={40} />
                 </span>
                 <h3>
-                  Word Studio <small>1.0</small>
+                  Word Studio <small>{APP_VERSION}</small>
                 </h3>
                 <p>생각을 담는 로컬 문서 편집기.</p>
                 <p className="muted">
@@ -2778,6 +2992,7 @@ export default function App() {
           </section>
         </div>
       )}
+      <UpdateCenter updates={updates} currentVersion={APP_VERSION} />
       {failedTransition && <SaveFailureDialog title={title}
         onCancel={() => { setFailedTransition(null); transitioning.current = false; }}
         onDiscard={() => activateDocument(failedTransition)}
@@ -2793,6 +3008,9 @@ export default function App() {
         if (window.wordDesktop) {
           const saved = await window.wordDesktop.saveFile({ name: file.name, extension: file.extension, data: new Uint8Array(await file.blob.arrayBuffer()) });
           if (!saved) return false;
+        } else if (session.current) {
+          const { saveAndroidFile } = await import('./android/platform');
+          if (await saveAndroidFile(new File([file.blob], file.name, { type: file.blob.type })) !== 'completed') return false;
         } else download(file.blob, file.name);
         notify(`${file.extension.toUpperCase()} 파일을 저장했습니다.`);
         return true;
@@ -2806,8 +3024,15 @@ export default function App() {
           </button>
         </div>
       )}
-      {(busy || hwpOperation) && <div className={`busy-indicator ${hwpOperation ? 'hwp-progress-floating' : ''}`}>
-        {hwpOperation ? <HwpProgressPanel operation={hwpOperation} /> : '문서를 처리하고 있습니다…'}
+      {previewPreparing && <div className="busy-indicator" role="status">
+        인쇄 미리보기를 준비하는 중… <button onClick={closePreview}>미리보기 준비 취소</button>
+      </div>}
+      {(busy || hwpOperation || fileOperation) && <div role="status" className={`busy-indicator ${hwpOperation && !fileOperation ? 'hwp-progress-floating' : ''}`}>
+        {fileOperation ? <span className="file-operation-wait"><span className="file-operation-spinner" aria-hidden="true" />
+          {fileOperation === 'open' ? '파일 선택창을 기다리는 중… 파일을 선택하거나 취소해 주세요.'
+            : fileOperation === 'print' ? '인쇄창을 기다리는 중… 인쇄하거나 취소해 주세요.'
+            : '저장 위치 선택창을 기다리는 중… 저장하거나 취소해 주세요.'}</span>
+          : hwpOperation ? <HwpProgressPanel operation={hwpOperation} /> : '문서를 처리하고 있습니다…'}
       </div>}
     </div>
   );

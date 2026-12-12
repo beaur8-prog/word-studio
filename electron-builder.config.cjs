@@ -16,7 +16,7 @@ module.exports = {
   nsis: {
     // Register supported handlers without replacing the user's default app.
     // electron-builder's APP_ASSOCIATE also overwrites the extension default.
-    include: 'electron/windows-file-associations.nsh',
+    include: 'electron/windows-installer.nsh',
     artifactName: 'Word-Studio-${version}-windows-${arch}-setup.${ext}',
     oneClick: false,
     perMachine: false,
@@ -28,7 +28,9 @@ module.exports = {
     installerIcon: 'electron/WordStudio.ico',
     uninstallerIcon: 'electron/WordStudio.ico',
     installerLanguages: ['ko_KR', 'en_US'],
-    displayLanguageSelector: true,
+    // NSIS chooses the Windows UI language automatically. A forced picker runs
+    // again when Setup restarts for elevation, including during updates.
+    displayLanguageSelector: false,
     runAfterFinish: true,
     deleteAppDataOnUninstall: false,
   },

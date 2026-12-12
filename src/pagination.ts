@@ -1,19 +1,32 @@
+import { dispatchLayoutDecorations } from './editor-layout-decorations';
+import { alignHwpMeasuredGrid } from './hwp-measured-grid';
+import { layoutWordAutoFitTables } from './word-table-autofit';
+import { canMeasureMergedFragments } from './editor-merged-fragments';
+import { canSplitProtectedMergedRows, protectedTablePlacement } from './table-fragments';
+import { editorLayoutResume, editorLayoutSuspended } from './editor-layout-task';
+import { wordFlowHasWrappingAnchors, wordKeepParagraph, wordKeepPrefixHeight } from './word-keep-policy';
+import { prefersIntactCenteredRow, rowCanContinue, rowSplitPolicy } from './row-split-policy';
+import { matchesHwpIntactTopRow } from './hwp-intact-row';
 import { documentScale } from './document-scale';
 import { Extension } from '@tiptap/core';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 import type { Node as PMNode } from '@tiptap/pm/model';
-import { imageFloating } from './image-floating';
+import { imageOutsidePaper, imageFloating } from './image-floating';
 import { paginateCellRow, paginateMergedRows } from './editor-cell-pagination';
 import { layoutColumns } from './column-layout';
-import { layoutTableAnchors } from './table-anchor';
+import { layoutTableAnchors, tableFollowingParagraph } from './table-anchor';
+import { hwpTableTopGap } from './table-anchor-data';
+import { layoutEditorHwpCenteredBorders } from './hwp-centered-table-borders';
 import { paginateParagraph } from './editor-paragraph-pagination';
 import { paragraphFitBottom } from './paragraph-fit';
+import { editorSourceBodyEnd } from './hwp-body-end-editor';
+import { wholeListItem } from './list-fragments';
 import { canHideEmptyPageLine, hiddenEmptyLineClass } from './page-empty-lines';
 
 const key = new PluginKey('studioPagination');
-type RepeatingHeader = { table: HTMLTableElement; rows: HTMLTableRowElement[]; height: number };
-type Piece = { pos: number; end: number; top: number; height: number; columns?: number; columnFlow?: boolean; cellRow?: HTMLTableRowElement; mergedRows?: HTMLTableRowElement[]; explicit?: 'pageBreak' | 'sectionBreak'; breakType?: string; empty?: boolean; references?: { id: string; offset: number }[]; header?: RepeatingHeader; tableTop?: number };
+type RepeatingHeader = { table: HTMLTableElement; rows: HTMLTableRowElement[]; height: number; topGap: number };
+type Piece = { pos: number; end: number; top: number; height: number; columns?: number; columnFlow?: boolean; cellRow?: HTMLTableRowElement; listItem?: PMNode; mergedRows?: HTMLTableRowElement[]; explicit?: 'pageBreak' | 'sectionBreak'; breakType?: string; empty?: boolean; references?: { id: string; offset: number }[]; header?: RepeatingHeader; protectedHeader?: RepeatingHeader; protectedRows?: boolean; tableTop?: number };
 
 /** Printed continuations have a new table edge. Measuring only the original
  * header rows omits its collapsed half border and can admit an extra line. */
@@ -41,7 +54,7 @@ function continuationHeaderHeight(table: HTMLTableElement, headers: HTMLTableRow
 /** Use real block/row geometry. A form is often one large table cell containing
  * paragraphs and nested tables, so treating only top-level nodes as indivisible
  * blocks lets text run straight through page margins. */
-function pieces(view: EditorView, usableHeight: number, scale: number, removed: { top: number; height: number }[], root: PMNode, start: number, domRoot: HTMLElement) {
+function pieces(view: EditorView, usableHeight: number, scale: number, removed: { top: number; height: number }[], root: PMNode, start: number, domRoot: HTMLElement, canPlaceProtectedTable: (table: HTMLTableElement) => boolean) {
   const origin = domRoot.getBoundingClientRect().top;
   const result: Piece[] = [];
   const rect = (element: HTMLElement) => {
@@ -55,6 +68,15 @@ function pieces(view: EditorView, usableHeight: number, scale: number, removed: 
     if (!dom?.getBoundingClientRect) return;
     if (node.type.name === 'table' && (dom.classList.contains('table-overlay-active') || dom.querySelector(':scope > .table-overlay-active'))) return;
     const box = rect(dom);
+    // Print continues a list at item boundaries. Measuring the outer list
+    // as one block pushes fitting items off the current sheet. Keep each
+    // item atomic here so its marker and paragraph move together.
+    if (node.type.name === 'orderedList' || node.type.name === 'bulletList') {
+      node.forEach((child, offset) => walk(child, pos + 1 + offset)); return;
+    }
+    if (node.type.name === 'listItem' && !wholeListItem(box.height, usableHeight)) {
+      node.forEach((child, offset) => walk(child, pos + 1 + offset)); return;
+    }
     if (node.type.name === 'columnGroup' && node.attrs.count === 1) { node.forEach((child, offset) => walk(child, pos + 1 + offset)); return; }
     if (node.type.name === 'columnGroup') {
       const prefix = parseFloat(dom.style.getPropertyValue('--column-prefix')) || 0;
@@ -63,7 +85,7 @@ function pieces(view: EditorView, usableHeight: number, scale: number, removed: 
     // Absolute floating pictures still occupy paper. Include their extent so
     // a short anchor near the bottom moves with its picture to the next page.
     for (const img of dom.querySelectorAll<HTMLElement>('img[data-image-floating]')) {
-      if (imageFloating(img.dataset.imageFloating)?.wrap?.type === 0) continue;
+      if (imageOutsidePaper(img) || imageFloating(img.dataset.imageFloating)?.wrap?.type === 0) continue;
       const picture = rect(img); box.height = Math.max(box.height, picture.top + picture.height - box.top);
     }
     if (node.type.name === 'documentNote' && node.attrs.kind === 'footnote') return;
@@ -74,18 +96,36 @@ function pieces(view: EditorView, usableHeight: number, scale: number, removed: 
       if (node.type.name === 'sectionBreak') { try { breakType = JSON.parse(node.attrs.page).breakType || ''; } catch { /* Validated on file input. */ } }
       result.push({ pos, end: pos + node.nodeSize, ...box, height: 0, explicit: node.type.name === 'columnBreak' ? 'pageBreak' : node.type.name, breakType }); return;
     }
-    if (node.type.name !== 'table') { result.push({ pos, end: pos + node.nodeSize, ...box, columnFlow: node.type.name === 'columnGroup',
+    if (node.type.name === 'table' && dom.classList.contains('table-wrap-frame')) {
+      const following = tableFollowingParagraph(dom);
+      if (following) {
+        const walker = document.createTreeWalker(following, NodeFilter.SHOW_TEXT);
+        while (walker.nextNode()) {
+          const text = walker.currentNode as Text, offset = text.data.search(/\S/); if (offset < 0) continue;
+          const range = document.createRange(); range.setStart(text, offset); range.setEnd(text, offset + 1);
+          const first = range.getBoundingClientRect(), leading = parseFloat(getComputedStyle(text.parentElement!).lineHeight) || 0;
+          const firstBottom = (first.bottom - origin) / scale;
+          const naturalBottom = firstBottom - removed.filter(g => g.top < firstBottom - .5).reduce((sum, g) => sum + g.height, 0);
+          box.height = Math.max(box.height, naturalBottom - box.top, leading); break;
+        }
+      }
+      result.push({ pos, end: pos + node.nodeSize, ...box }); return;
+    }
+    if (node.type.name !== 'table') { result.push({ pos, end: pos + node.nodeSize, ...box, listItem: node.type.name === 'listItem' ? node : undefined, columnFlow: node.type.name === 'columnGroup',
       empty: !node.textContent.trim() && !dom.matches('img,hr') && !dom.querySelector('img,table,hr,[data-note-reference]') }); return; }
     const rows: { node: PMNode; pos: number; dom: HTMLElement }[] = [];
     node.forEach((row, offset) => {
       const rowPos = pos + 1 + offset, rowDom = view.nodeDOM(rowPos) as HTMLElement;
       if (rowDom) rows.push({ node: row, pos: rowPos, dom: rowDom });
     });
+    const table = rows[0]?.dom.closest('table');
+    const protectedTableFlow = !!table && canPlaceProtectedTable(table);
     let headerEnd = 0;
     while (headerEnd < rows.length && rows[headerEnd].node.childCount > 0 && rows[headerEnd].node.content.content.every(cell => cell.type.name === 'tableHeader')) headerEnd++;
     const header: RepeatingHeader | undefined = headerEnd && headerEnd < rows.length ? {
       table: rows[0].dom.closest('table')!, rows: rows.slice(0, headerEnd).map(r => r.dom as HTMLTableRowElement),
       height: rect(rows[headerEnd - 1].dom).top + rect(rows[headerEnd - 1].dom).height - rect(rows[0].dom).top,
+      topGap: hwpTableTopGap(table?.dataset.hwpTableTopGap) ?? 0,
     } : undefined;
     const headerHeights = new Map<string, number>();
     const headerFor = (row: HTMLTableRowElement) => {
@@ -100,24 +140,47 @@ function pieces(view: EditorView, usableHeight: number, scale: number, removed: 
       const first = rect(rows[i].dom), last = rect(rows[end - 1].dom);
       const height = last.top + last.height - first.top;
       const row = rows[i];
-      if (i === 0 && headerEnd && height > usableHeight && rows[headerEnd]?.node.attrs.rowSplit === 'allow') {
+      if (i === 0 && headerEnd && end > headerEnd + 1 &&
+        rows.slice(0, headerEnd).every((r, index) => r.node.content.content.every(c => index + Number(c.attrs.rowspan || 1) <= headerEnd)) &&
+        rows.slice(headerEnd, end).every(r => rowSplitPolicy(r.node.attrs) !== 'avoid' && r.node.attrs.wordRowRule !== 'exact' &&
+          rect(r.dom).height <= usableHeight + .5) &&
+        canMeasureMergedFragments(rows.slice(headerEnd, end).map(r => r.dom as HTMLTableRowElement))) {
+        let columns = 0; row.node.forEach(cell => { columns += Number(cell.attrs.colspan || 1); });
+        const body = rect(rows[headerEnd].dom);
+        // Keep the header with the first legal body row; let the permitted
+        // merge then use its own measured row-boundary continuation.
+        result.push({ pos: row.pos, end: rows[headerEnd - 1].pos + rows[headerEnd - 1].node.nodeSize,
+          top: first.top, height: body.top + body.height - first.top, columns });
+        i = headerEnd; continue;
+      }
+      if (i === 0 && headerEnd && height > usableHeight && rows[headerEnd] && rowCanContinue(rows[headerEnd].node.attrs, rect(rows[headerEnd].dom).height, usableHeight)) {
         const headers = rect(rows[headerEnd - 1].dom);
         const paragraph = rows[headerEnd].dom.querySelector('p');
         const line = paragraph ? parseFloat(getComputedStyle(paragraph).lineHeight) || 24 : 24;
         let columns = 0; row.node.forEach(cell => { columns += Number(cell.attrs.colspan || 1); });
-        result.push({ pos: row.pos, end: rows[headerEnd - 1].pos + rows[headerEnd - 1].node.nodeSize, top: first.top, height: headers.top + headers.height - first.top + line, columns });
+        const headerHeight = headers.top + headers.height - first.top;
+        // Keep the repeated headers with the start of an oversized protected
+        // row. This is a fit budget; it never changes the header's real height.
+        const budget = rowSplitPolicy(rows[headerEnd].node.attrs) === 'avoid' ? usableHeight : headerHeight + line;
+        result.push({ pos: row.pos, end: rows[headerEnd - 1].pos + rows[headerEnd - 1].node.nodeSize, top: first.top, height: budget, columns });
         i = headerEnd; continue;
       }
       let containsTable = false;
       if (row.node.childCount === 1) row.node.firstChild!.forEach(block => { if (block.type.name === 'table') containsTable = true; });
-      if ((height > usableHeight || containsTable) && end === i + 1 && row.node.childCount === 1 && row.node.attrs.rowSplit !== 'allow') {
+      const continues = rowCanContinue(row.node.attrs, height, usableHeight);
+      if ((height > usableHeight || containsTable) && end === i + 1 && row.node.childCount === 1 && !continues) {
         const cell = row.node.firstChild!;
         cell.forEach((block, offset) => walk(block, row.pos + 2 + offset));
       } else {
         let columns = 0; row.node.forEach(cell => { columns += Number(cell.attrs.colspan || 1); });
-        const cellRow = end === i + 1 && row.node.attrs.rowSplit === 'allow' && row.node.attrs.wordRowRule !== 'exact' && row.node.content.content.every(c => Number(c.attrs.rowspan || 1) === 1)
+        const cellRow = end === i + 1 && continues && row.node.content.content.every(c => Number(c.attrs.rowspan || 1) === 1)
           ? row.dom as HTMLTableRowElement : undefined;
-        result.push({ pos: row.pos, end: rows[end - 1].pos + rows[end - 1].node.nodeSize, top: first.top, height, columns, cellRow, header: i >= headerEnd ? headerFor(row.dom as HTMLTableRowElement) : undefined, tableTop: rect(rows[0].dom).top, mergedRows: end > i + 1 ? rows.slice(i, end).map(r => r.dom as HTMLTableRowElement) : undefined });
+        const mergedRows = end > i + 1 ? rows.slice(i, end).map(r => r.dom as HTMLTableRowElement) : undefined;
+        const protectedRows = protectedTableFlow && mergedRows && canSplitProtectedMergedRows(i >= headerEnd && header ? [...header.rows, ...mergedRows] : mergedRows);
+        const protectedHeader = i === 0 && header && protectedRows ? headerFor(rows[headerEnd].dom as HTMLTableRowElement) : undefined;
+        result.push({ pos: row.pos, end: rows[end - 1].pos + rows[end - 1].node.nodeSize, top: first.top, height, columns, cellRow,
+          header: i >= headerEnd ? headerFor(row.dom as HTMLTableRowElement) : undefined,
+          protectedHeader, protectedRows, tableTop: rect(rows[0].dom).top, mergedRows });
       }
       i = end;
     }
@@ -142,7 +205,10 @@ export const Pagination = Extension.create({
         // Reveal a formerly blank line in the same input transaction. Layout
         // waits during IME composition, but the composition must remain visible.
         return mapped.remove(mapped.find().filter(decoration => {
-          if (!decoration.spec.hiddenEmptyLine) return false;
+          const spec = decoration.spec;
+          if (spec.hwpBodyEndNode) return tr.doc.nodeAt(decoration.from) !== spec.hwpBodyEndNode ||
+            tr.doc.resolve(decoration.from).nodeBefore !== spec.hwpBodyEndPredecessor;
+          if (!spec.hiddenEmptyLine) return false;
           const node = tr.doc.nodeAt(decoration.from);
           return !node || !!node.textContent.trim() || node.content.content.some(child => child.type.name !== 'text');
         }));
@@ -151,14 +217,22 @@ export const Pagination = Extension.create({
       view(view) {
         let scheduled = 0, signature = '', lastDocument: PMNode | undefined;
         const overlays = document.createElement('div'); overlays.className = 'pagination-headers'; overlays.setAttribute('aria-hidden', 'true');
+        const centeredBorderStyle = document.createElement('style'); document.head.append(centeredBorderStyle);
         const calculate = () => {
-          cancelAnimationFrame(scheduled);
+          // View transactions and resize callbacks can both request layout
+          // in the same frame. Measure the current view once instead of
+          // cancelling a pending calculation until those requests stop.
+          if (scheduled) return;
           scheduled = requestAnimationFrame(() => {
-            if (!view.dom.isConnected || view.composing || view.dom.classList.contains('table-row-resizing')) return;
+            scheduled = 0;
+            if (editorLayoutSuspended() || !view.dom.isConnected || view.composing || view.dom.classList.contains('table-row-resizing')) return;
             const sheet = view.dom.closest<HTMLElement>('.document-stack'); if (!sheet) return;
             // Column prefixes depend on the previous page gaps. Resolve them
             // before measuring; min-height can keep the root's ResizeObserver
             // silent even when column fragments have moved inside the sheet.
+            layoutWordAutoFitTables(view.dom);
+            layoutEditorHwpCenteredBorders(view.dom, centeredBorderStyle);
+            view.dom.querySelectorAll<HTMLTableElement>('table[data-hwp-measured-grid],table[data-hwp-grid-origin-active]').forEach(alignHwpMeasuredGrid);
             layoutTableAnchors(view.dom); layoutColumns(view.dom); layoutTableAnchors(view.dom);
             view.dom.classList.add('pagination-measuring-cells');
             try {
@@ -177,11 +251,14 @@ export const Pagination = Extension.create({
             else contexts.push({ node: view.state.doc, start: 0, dom: view.dom, sheet });
             let totalCount = 0;
             const placedNotes = new Set<string>();
+            const wrappingAnchors = wordFlowHasWrappingAnchors(view.dom);
+            const canPlaceProtectedTable = protectedTablePlacement(view.dom);
             for (const context of contexts) {
               const h = Number(context.sheet.dataset.pageHeight) || Number(sheet.dataset.pageHeight) || 1122.52;
               const top = Number(context.sheet.dataset.margin ?? sheet.dataset.margin ?? 96);
               const bottom = Number(context.sheet.dataset.bottomMargin ?? sheet.dataset.bottomMargin ?? top), stride = h + 24, usable = h - top - bottom;
               const hideEmptyLines = (context.sheet.dataset.hideEmptyLines ?? sheet.dataset.hideEmptyLines) === 'true';
+              const suppressBottomSpacing = (context.sheet.dataset.suppressBottomSpacing ?? sheet.dataset.suppressBottomSpacing) !== 'false';
               const hiddenEmptyLines = new Map<number, number>();
               const origin = context.dom.getBoundingClientRect().top, scale = documentScale(context.dom);
               const removed = [...context.dom.querySelectorAll<HTMLElement>('.pagination-gap,.page-break,.column-break,.section-break')].map(el => {
@@ -219,31 +296,91 @@ export const Pagination = Extension.create({
                 if (!shown.has(page)) {
                   shown.add(page); headerPages.set(header.table, shown);
                   const box = header.table.getBoundingClientRect(), sheetBox = sheet.getBoundingClientRect();
-                  repeated.push({ header, top: (origin - sheetBox.top) / scale + page * stride + top,
+                  repeated.push({ header, top: (origin - sheetBox.top) / scale + page * stride + top + header.topGap,
                     left: (box.left - sheetBox.left) / scale, width: box.width / scale });
-                  signatures.push(`header:${view.posAtDOM(header.table, 0)}:${page}:${header.height}`);
+                  signatures.push(`header:${view.posAtDOM(header.table, 0)}:${page}:${header.height + header.topGap}`);
                 }
-                return header.height;
+                return header.height + header.topGap;
               };
-              const flow = pieces(view, usable, scale, removed, context.node, context.start, context.dom);
+              const uniformTableBody = context.sheet.dataset.uniformTablePageBody === 'true';
+              const paper = { width: context.sheet.clientWidth, height: h, top, bottom };
+              const canPlaceTable = (table: HTMLTableElement) => uniformTableBody && canPlaceProtectedTable(table, paper);
+              const flow = pieces(view, usable, scale, removed, context.node, context.start, context.dom, canPlaceTable);
               // Print removes automatically-created trailing blank sheets.
               // Retain the empty paragraphs in the model, but do not insert
               // page gaps for them until they contain text or an object.
               // Explicit breaks still keep intentionally blank final sheets.
               let lastContent = flow.length - 1;
               while (lastContent >= 0 && flow[lastContent].empty && !flow[lastContent].explicit) lastContent--;
-              for (const piece of flow.slice(0, lastContent + 1)) {
+              const queue = flow.slice(0, lastContent + 1);
+              const protectedKeeps = new Set<number>();
+              for (let index = 0; index < queue.length; index++) {
+                const piece = queue[index];
                 if (piece.explicit === 'sectionBreak' && piece.breakType === 'continuous') {
                   dec.push(Decoration.node(piece.pos, piece.end, { style: 'height:0;margin:0' })); signatures.push(`continuous:${piece.pos}`); continue;
                 }
                 if (piece.explicit === 'pageBreak' && sectionJustStarted) {
                   dec.push(Decoration.node(piece.pos, piece.end, { style: 'height:0;margin:0' })); signatures.push(`coalesced:${piece.pos}`); sectionJustStarted = false; continue;
                 }
+                // Measure a whole keep chain before any member moves. The
+                // last paragraph contributes only its first legal prefix.
+                const paragraph = view.nodeDOM(piece.pos);
+                if (!piece.explicit && !piece.columns && paragraph instanceof HTMLElement && wordKeepParagraph(paragraph)) {
+                  let budget = 0;
+                  if (paragraph.dataset.wordKeepNext === 'true' && !protectedKeeps.has(piece.pos)) {
+                    const group = [{ piece, paragraph }]; let cursor = index;
+                    while (group[group.length - 1].paragraph.dataset.wordKeepNext === 'true' && cursor + 1 < queue.length) {
+                      const next = queue[cursor + 1], dom = view.nodeDOM(next.pos);
+                      if (next.explicit || next.columns || !(dom instanceof HTMLElement) || !wordKeepParagraph(dom) || dom.parentElement !== paragraph.parentElement) break;
+                      group.push({ piece: next, paragraph: dom }); cursor++;
+                    }
+                    if (group.length > 1) {
+                      for (const item of group.slice(0, -1)) protectedKeeps.add(item.piece.pos);
+                      const last = group[group.length - 1];
+                      budget = last.piece.top - piece.top + wordKeepPrefixHeight(last.paragraph, usable, scale);
+                    }
+                  }
+                  // Oversized keep-lines paragraphs start on fresh paper and
+                  // then continue at real lines instead of shrinking or looping.
+                  if (!budget && paragraph.dataset.wordKeepLines === 'true' && piece.height > usable + .5) budget = piece.height;
+                  if (budget) {
+                    const y = piece.top + extra, page = Math.max(0, Math.floor((y - top + .5) / stride));
+                    // Space-before at the start of a fresh page is not
+                    // preceding content. Do not create an empty extra sheet
+                    // for an oversized first paragraph/chain.
+                    const before = Math.max(0, parseFloat(getComputedStyle(paragraph).marginTop) || 0);
+                    if (y - before > page * stride + top + .5 && y + budget > page * stride + h - bottom - reserve(page, []) + .5) {
+                      const gap = Math.max(0, Math.ceil(((page + 1) * stride + top - y) * 64) / 64);
+                      dec.push(Decoration.widget(piece.pos, () => {
+                        const spacer = document.createElement('div'); spacer.className = 'pagination-gap'; spacer.style.height = `${gap}px`;
+                        spacer.contentEditable = 'false'; spacer.setAttribute('aria-hidden', 'true'); return spacer;
+                      }, { side: -1, key: `keep-${piece.pos}-${gap}` }));
+                      extra += gap; signatures.push(`keep:${piece.pos}:${gap}`);
+                    }
+                  }
+                }
+                // A backward wrap that cannot share paper with its short
+                // anchor starts that paragraph on fresh paper. Use the normal
+                // page-gap budget so the drawing never adds a second spacer.
+                const ownerParagraph = view.nodeDOM(piece.pos);
+                if (ownerParagraph instanceof HTMLElement && ownerParagraph.dataset.floatingStartPage === 'true') {
+                  const ownY = piece.top + extra, ownPage = Math.max(0, Math.floor((ownY - top + .5) / stride));
+                  if (ownY > ownPage * stride + top + .5) {
+                    const gap = Math.max(0, Math.ceil(((ownPage + 1) * stride + top - ownY) * 64) / 64);
+                    dec.push(Decoration.widget(piece.pos, () => {
+                      const spacer = document.createElement('div'); spacer.className = 'pagination-gap';
+                      spacer.dataset.floatingAnchorGap = 'true'; spacer.style.height = `${gap}px`;
+                      spacer.contentEditable = 'false'; spacer.setAttribute('aria-hidden', 'true'); return spacer;
+                    }, { side: -1, key: `float-start-page:${piece.pos}:${gap}` }));
+                    extra += gap; signatures.push(`float-start-page:${piece.pos}:${gap}`);
+                  }
+                }
                 const y = piece.top + extra, page = Math.max(0, Math.floor((y - top + .5) / stride));
                 if (piece.header && !tablePages.has(piece.header.table)) tablePages.set(piece.header.table,
                   Math.max(0, Math.floor(((piece.tableTop ?? piece.top) + extra - top + .5) / stride)));
                 const trialPages = new Set<number>();
-                const measureRepeatAt = (page: number) => !piece.header || page <= (tablePages.get(piece.header.table) ?? page) ? 0 : piece.header.height;
+                const measureRepeatAt = (page: number) => !piece.header || page <= (tablePages.get(piece.header.table) ?? page) ? 0
+                  : piece.header.height + piece.header.topGap;
                 const repeatAt = (page: number) => {
                   const height = measureRepeatAt(page);
                   if (height) trialPages.add(page); return height;
@@ -253,6 +390,14 @@ export const Pagination = Extension.create({
                   .map(ref => ({ id: ref.id, page: Math.max(0, Math.floor((piece.top + extra + ref.offset - top + .5) / stride)) }));
                 let refs = candidate();
                 const end = page * stride + h - bottom - reserve(page, refs);
+                // An item shorter than the full paper can still be too tall
+                // once its notes (including references near its end) follow
+                // it. Expand only that item into the existing paragraph flow.
+                if (piece.listItem && !wholeListItem(piece.height, usable - reserve(page, refs.map(ref => ({ ...ref, page }))))) {
+                  const children = pieces(view, usable, scale, removed, piece.listItem, piece.pos + 1, context.dom, canPlaceTable);
+                  queue.splice(index, 1, ...children); index--; continue;
+                }
+
                 if (hideEmptyLines && piece.empty && !piece.explicit && !piece.columnFlow && piece.height > 0 && piece.height <= usable &&
                   y > page * stride + top + .5 && y + piece.height > end + .5 && (hiddenEmptyLines.get(page) || 0) < 2) {
                   const paragraph = view.nodeDOM(piece.pos);
@@ -265,10 +410,32 @@ export const Pagination = Extension.create({
                 // A permitted merge may be shorter than a whole sheet but
                 // still need a row-boundary break after preceding content.
                 if (piece.mergedRows && y + piece.height > end + .5) {
-                  const flow = paginateMergedRows(view, piece.mergedRows, { origin, scale, top, bottom, height: h, extra, removed, repeatAt, measureRepeatAt, reserveAt: page => reserve(page, refs) });
-                  if (flow) { commitHeaders(); dec.push(...flow.decorations); signatures.push(...flow.signatures); extra += flow.extra; sectionJustStarted = false; continue; }
+                  const protectedRows = piece.protectedRows === true;
+                  const header = protectedRows ? piece.protectedHeader : undefined;
+                  const measureHeader = (target: number) => target > page && header ? header.height + header.topGap : 0;
+                  const flow = paginateMergedRows(view, piece.mergedRows, { origin, scale, top, bottom, height: h, extra, removed,
+                    repeatAt: header ? target => {
+                      const height = measureHeader(target);
+                      if (height) trialPages.add(target);
+                      return height;
+                    } : repeatAt,
+                    measureRepeatAt: header ? measureHeader : measureRepeatAt,
+                    continuationHeaders: (header ?? piece.header)?.rows,
+                    longProtectedGroup: Boolean(header),
+                    reserveAt: page => reserve(page, refs) }, protectedRows);
+                  if (flow) {
+                    if (header) {
+                      tablePages.set(header.table, page);
+                      trialPages.forEach(target => repeat(header, target));
+                    } else commitHeaders();
+                    dec.push(...flow.decorations); signatures.push(...flow.signatures); extra += flow.extra; sectionJustStarted = false; continue;
+                  }
                 }
-                if (piece.cellRow && y + piece.height > end + .5) {
+                if (piece.cellRow && y + piece.height > end + .5 &&
+                  !(piece.height <= usable && (prefersIntactCenteredRow(piece.cellRow) ||
+                    piece.header && matchesHwpIntactTopRow(piece.cellRow, piece.height, scale) &&
+                    view.state.doc.resolve(piece.pos).parent.attrs.hwpTableContinuation) &&
+                    piece.height + measureRepeatAt(page + 1) + reserve(page + 1, []) <= usable + .5)) {
                   const flow = paginateCellRow(view, piece.cellRow, piece.pos, { origin, scale, top, bottom, height: h, extra, removed, repeatAt,
                     references: (piece.references ?? []).filter(ref => refs.some(r => r.id === ref.id)).map(ref => ({ id: ref.id, top: piece.top + ref.offset })),
                     reserveAt: (page, own) => reserve(page, own ?? []) });
@@ -277,12 +444,31 @@ export const Pagination = Extension.create({
                 let fitHeight = piece.height;
                 if (!piece.columns && !piece.explicit && y + fitHeight > end + .5) {
                   const paragraph = view.nodeDOM(piece.pos);
-                  if (paragraph instanceof HTMLElement) fitHeight -= Math.max(0, paragraph.getBoundingClientRect().bottom - paragraphFitBottom(paragraph)) / scale;
+                  if (paragraph instanceof HTMLElement) {
+                    const nativeEmptyLine = hideEmptyLines && hiddenEmptyLines.get(page) === 2;
+                    fitHeight -= Math.max(0, paragraph.getBoundingClientRect().bottom -
+                      paragraphFitBottom(paragraph, suppressBottomSpacing, nativeEmptyLine)) / scale;
+                    if (suppressBottomSpacing && paragraph instanceof HTMLParagraphElement &&
+                        (y + fitHeight > end + .5 || paragraph.dataset.hwpEditorBodyEnd === 'true') && paragraph.dataset.hwpBodyLayout === 'mixed-top' && !piece.references?.length && !reserve(page, [])) {
+                      const prior = queue[index - 1], previous = prior && view.nodeDOM(prior.pos);
+                      if (prior && previous instanceof HTMLParagraphElement &&
+                          Math.abs(prior.top + prior.height - piece.top) <= .08 &&
+                          y - prior.height >= page * stride + top - .05) {
+                        const placement = editorSourceBodyEnd(paragraph, previous, scale, end - y);
+                        if (placement) {
+                          dec.push(Decoration.node(piece.pos, piece.end, { 'data-hwp-editor-body-end': 'true', style: placement.style },
+                            { hwpBodyEndNode: view.state.doc.nodeAt(piece.pos), hwpBodyEndPredecessor: view.state.doc.nodeAt(prior.pos) }));
+                          signatures.push(`hwp-body-end:${piece.pos}:${placement.style}`);
+                          fitHeight = placement.bottom;
+                        }
+                      }
+                    }
+                  }
                 }
                 if (!piece.columns && !piece.explicit && y + fitHeight > end + .5) {
                   const paragraph = view.nodeDOM(piece.pos);
-                  if (paragraph instanceof HTMLElement && paragraph.tagName === 'P') {
-                    const flow = paginateParagraph(view, paragraph, { origin, scale, top, bottom, height: h, extra, removed,
+                  if (paragraph instanceof HTMLElement && /^(P|H[1-6])$/.test(paragraph.tagName)) {
+                    const flow = paginateParagraph(view, paragraph, { origin, scale, top, bottom, height: h, extra, removed, wrappingAnchors,
                       references: (piece.references ?? []).filter(ref => refs.some(r => r.id === ref.id)).map(ref => ({ id: ref.id, top: piece.top + ref.offset })),
                       reserveAt: (page, own) => reserve(page, own) });
                     if (flow) { assignNotes(flow.references); dec.push(...flow.decorations); signatures.push(...flow.signatures); extra += flow.extra; sectionJustStarted = false; continue; }
@@ -297,15 +483,26 @@ export const Pagination = Extension.create({
                     const parity = piece.breakType === 'oddPage' ? 1 : 0;
                     if ((totalCount + destination + 1) % 2 !== parity) destination++;
                   }
-                  const gap = Math.max(0, Math.ceil((destination * stride + top + repeat(piece.header, destination) - y) * 64) / 64);
+                  // A first source row starts inside the collapsed table edge.
+                  // Keep that inset on new paper; the spacer TR also replaces
+                  // the old outer half border, so its physical height is larger
+                  // than the logical displacement of the document content.
+                  let tableEdge = 0;
+                  const row = piece.columns ? view.nodeDOM(piece.pos) as HTMLTableRowElement : null;
+                  const table = row?.closest('table');
+                  const firstRow = table && [...table.rows].find(r => !r.classList.contains('ProseMirror-widget')) === row;
+                  if (row && table && firstRow && getComputedStyle(table).borderCollapse === 'collapse')
+                    tableEdge = Math.max(0, (row.getBoundingClientRect().top - table.getBoundingClientRect().top) / scale);
+                  const tableTopGap = firstRow && table ? hwpTableTopGap(table.dataset.hwpTableTopGap) ?? 0 : 0;
+                  const gap = Math.max(0, Math.ceil((destination * stride + top + repeat(piece.header, destination) - y + tableEdge + tableTopGap) * 64) / 64);
                   if (piece.explicit) dec.push(Decoration.node(piece.pos, piece.end, { style: `height:${gap}px` }));
                   else dec.push(Decoration.widget(piece.pos, () => {
                     const el = document.createElement(piece.columns ? 'tr' : 'div');
                     el.className = `pagination-gap${piece.columns ? ' pagination-row-gap' : ''}`;
-                    el.style.height = `${gap}px`; el.contentEditable = 'false'; el.setAttribute('aria-hidden', 'true');
-                    if (piece.columns) { const cell = document.createElement('td'); cell.colSpan = piece.columns; cell.style.height = `${gap}px`; el.append(cell); }
+                    el.style.height = `${gap + tableEdge}px`; el.contentEditable = 'false'; el.setAttribute('aria-hidden', 'true');
+                    if (piece.columns) { const cell = document.createElement('td'); cell.colSpan = piece.columns; cell.style.height = `${gap + tableEdge}px`; el.append(cell); }
                     return el;
-                  }, { side: -1, key: `gap-${piece.pos}-${gap}` }));
+                  }, { side: -1, key: `gap-${piece.pos}-${gap}-${tableEdge}` }));
                   extra += gap; signatures.push(`${piece.pos}:${gap.toFixed(3)}`); refs = candidate();
                 }
                 assignNotes(refs);
@@ -347,14 +544,16 @@ export const Pagination = Extension.create({
             const next = signatures.join('|');
             if (signature !== next || lastDocument !== view.state.doc) {
               signature = next; lastDocument = view.state.doc;
-              view.dispatch(view.state.tr.setMeta(key, DecorationSet.create(view.state.doc, dec)).setMeta('addToHistory', false));
+              dispatchLayoutDecorations(view, key, DecorationSet.create(view.state.doc, dec));
             }
             } finally { view.dom.classList.remove('pagination-measuring-cells'); }
           });
         };
-        calculate(); const observer = new ResizeObserver(calculate); observer.observe(view.dom);
+        calculate(); document.addEventListener(editorLayoutResume, calculate);
+        const observer = new ResizeObserver(calculate); observer.observe(view.dom);
         document.fonts.addEventListener('loadingdone', calculate); view.dom.addEventListener('compositionend', calculate);
-        return { update: calculate, destroy() { overlays.remove(); cancelAnimationFrame(scheduled); observer.disconnect(); document.fonts.removeEventListener('loadingdone', calculate); view.dom.removeEventListener('compositionend', calculate); } };
+        return { update: calculate, destroy() { overlays.remove(); centeredBorderStyle.remove(); cancelAnimationFrame(scheduled); observer.disconnect();
+          document.removeEventListener(editorLayoutResume, calculate); document.fonts.removeEventListener('loadingdone', calculate); view.dom.removeEventListener('compositionend', calculate); } };
       },
     })];
   },

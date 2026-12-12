@@ -1,0 +1,227 @@
+{
+  "status": "time-window-ended-with-unmeasured",
+  "utc": "2026-11-14T19:35:27.781827+00:00",
+  "branch": "codex/word-docx-layout-priority-20261114",
+  "productCommit": "5c3bd568a2f553891026df03f5f1e1d3deeda856",
+  "sourceTree": "b54238561da612f1887b25a4bd264195b1d3bd00",
+  "version": "1.4.13",
+  "deployed": false,
+  "fixed398": {
+    "before": {
+      "requested": 398,
+      "matchedBoth": 398,
+      "lostOrAmbiguous": 0,
+      "startPageMismatches": 12,
+      "absolutePageError": 12,
+      "exactLineParagraphs": 341
+    },
+    "after": {
+      "requested": 398,
+      "matchedBoth": 398,
+      "lostOrAmbiguous": 0,
+      "startPageMismatches": 8,
+      "absolutePageError": 8,
+      "exactLineParagraphs": 344
+    }
+  },
+  "separate140": {
+    "before": {
+      "requested": 140,
+      "matchedBoth": 140,
+      "lostOrAmbiguous": 0,
+      "startPageMismatches": 2,
+      "absolutePageError": 2,
+      "exactLineParagraphs": 115
+    },
+    "after": {
+      "requested": 140,
+      "matchedBoth": 140,
+      "lostOrAmbiguous": 0,
+      "startPageMismatches": 1,
+      "absolutePageError": 1,
+      "exactLineParagraphs": 118
+    }
+  },
+  "nativeOriginalAndSavedRuns": 30,
+  "nativeMenuTwoSaves": 2,
+  "nativeOriginalZoomDocuments": 10,
+  "sdkWordAndNativeMenuExports": 22,
+  "sdkFreshHwpExports": 20,
+  "sdkPcFirstExports": 430,
+  "sdkErrors": 0,
+  "pcFirst": {
+    "passed": 900,
+    "failed": 1,
+    "total": 901,
+    "unresolved": "middle merged-cell focus/input after zoom; standalone12/12pass; full isolated recheck running"
+  },
+  "dpr2Passed": 90,
+  "androidBrowserSimulationPassed": 38,
+  "nodePassed": 173,
+  "ci": {
+    "firstRun": 43610557726,
+    "firstFailure": "Expected187 exports but actual189; bothOSfunctional194+repeat3passed",
+    "finalRun": 43612133840,
+    "commit": "1faccf3",
+    "Windows": "success",
+    "Linux": "success",
+    "eachFunctionalPassed": 194,
+    "eachRepeatPassed": 3,
+    "eachSDKExports": 189
+  },
+  "freshMicrosoftOriginalDocuments": [
+    "06-long-body",
+    "08-small-table"
+  ],
+  "freshMicrosoftSameLockedReference": true,
+  "webWordRemaining": [
+    "07/02 fresh original references",
+    "representative Studio-saved copies reopen in Word",
+    "one actual Word-edit and DOCX download/Studio return"
+  ],
+  "pendingProcesses": [],
+  "nextAction": "This timed run has ended. On a future user-requested resume, complete representative Studio-saved DOCX reopen in Word and actual Word-edited DOCX download/return before new product work. Preserve same398/140 scopes and unresolved06/02 page mismatches.",
+  "nativeZoomAll30StatesStable": true,
+  "nativeTwoSaveCoordinateStability": {
+    "documents": 10,
+    "pageChanges": 0,
+    "glyphTextOrderChanged": 0,
+    "exactCoordinateDocuments": 9,
+    "existing03YDriftAfterSave2CSSpx": 0.25,
+    "sameDriftInBaseline6bc49fa": true
+  },
+  "cleanupReclaimedMiB": 133.76,
+  "pcRecheck": {
+    "passed": 901,
+    "failed": 0,
+    "minutes": 25.8,
+    "initialFocusFailureStatus": "Not reproduced in standalone12 and full901; initial failure retained, root cause unresolved, no speculative product fix."
+  },
+  "pcRecheckSDK": {
+    "files": 430,
+    "errors": 0,
+    "hardcodedPathExportsCopiedFromSameRun": 3
+  },
+  "schemaPathFix": {
+    "focusedTestsPassed": 3,
+    "newOutputFiles": 3,
+    "sdkErrors": 0,
+    "productSourceChanged": false
+  },
+  "finalCI": {
+    "run": 43616806748,
+    "commit": "b783ce98119f2c517713143294d964cfcf9338eb",
+    "productSource": "5c3bd56",
+    "jobs": [
+      {
+        "os": "Windows",
+        "sourceCommitSeen": true,
+        "functionalTests": 194,
+        "lateFontRepeats": 3,
+        "sdkExports": 189,
+        "sdkErrors": 0
+      },
+      {
+        "os": "Linux",
+        "sourceCommitSeen": true,
+        "functionalTests": 194,
+        "lateFontRepeats": 3,
+        "sdkExports": 189,
+        "sdkErrors": 0
+      }
+    ]
+  },
+  "implementationFrozenSinceUTC": "2026-11-14T19:29:21+00:00",
+  "closedUTC": "2026-11-14T22:03:50.885576+00:00",
+  "workWindowEndedUTC": "2026-11-14T21:59:21+00:00",
+  "automation": {
+    "id": "word-8",
+    "status": "PAUSED",
+    "settingsPreserved": true,
+    "deleteRequestRejectedByAutomaticReview": true,
+    "safeApprovedFallback": "PAUSED"
+  },
+  "ownedResourcesClosed": {
+    "utc": "2026-11-14T22:00:34.788508+00:00",
+    "scope": "Only task-owned temporary resources; user apps/documents and previous baseline untouched.",
+    "server": {
+      "pid": 22139,
+      "command": "node /Users/swryu/Developer/word-studio/node_modules/.bin/vite --host 127.0.0.1 --port 5191 --strictPort",
+      "action": "SIGTERM",
+      "exited": true
+    },
+    "idleAssertion": {
+      "pid": 33958,
+      "action": "expired"
+    },
+    "removedBuilds": [
+      {
+        "record": "native-build-default-size.json",
+        "dist": "/private/tmp/ws-layout-native-candidate-FgB0np",
+        "bytes": 46334012
+      },
+      {
+        "record": "native-build-century-native-lines-diagnostic.json",
+        "dist": "/private/tmp/ws-layout-native-candidate-l8IKZb",
+        "bytes": 46334052
+      }
+    ],
+    "preservedBuilds": [],
+    "reclaimedBytes": 92668064,
+    "totalBuildReclaimedBytes": 232930411,
+    "sourcePreservation": [
+      {
+        "id": "01-body",
+        "inputUnchanged": true,
+        "wordReferenceUnchanged": true
+      },
+      {
+        "id": "02-tables",
+        "inputUnchanged": true,
+        "wordReferenceUnchanged": true
+      },
+      {
+        "id": "03-floating",
+        "inputUnchanged": true,
+        "wordReferenceUnchanged": true
+      },
+      {
+        "id": "04-nested",
+        "inputUnchanged": true,
+        "wordReferenceUnchanged": true
+      },
+      {
+        "id": "05-styles",
+        "inputUnchanged": true,
+        "wordReferenceUnchanged": true
+      },
+      {
+        "id": "06-long-body",
+        "inputUnchanged": true,
+        "wordReferenceUnchanged": true
+      },
+      {
+        "id": "07-characters",
+        "inputUnchanged": true,
+        "wordReferenceUnchanged": true
+      },
+      {
+        "id": "08-small-table",
+        "inputUnchanged": true,
+        "wordReferenceUnchanged": true
+      },
+      {
+        "id": "09-theme",
+        "inputUnchanged": true,
+        "wordReferenceUnchanged": true
+      },
+      {
+        "id": "10-references",
+        "inputUnchanged": true,
+        "wordReferenceUnchanged": true
+      }
+    ],
+    "productSourceUnchangedAfterFreeze": true,
+    "evidencePlusOwnedBuildMiB": 133.53
+  }
+}

@@ -1,8 +1,30 @@
 import { documentScale } from './document-scale';
-import { Extension, Node } from '@tiptap/core';
-import { Plugin } from '@tiptap/pm/state';
+import { Extension, Node, type Editor } from '@tiptap/core';
+import { Plugin, TextSelection } from '@tiptap/pm/state';
 
 export type DocumentTabStop = { position: number; type: 'left' | 'right' | 'center' | 'decimal'; leader?: 'dot' | 'hyphen' | 'underscore' };
+
+export function isWordNumberingTabPosition(position: unknown): position is number {
+  // Use the same physical bound as ordinary tab stops, preserving source twips.
+  return typeof position === 'number' && Number.isInteger(position) && Math.abs(position) <= 150000;
+}
+
+export function normalizeWordNumberingTabs(positions: readonly unknown[]): number[] {
+  return [...new Set(positions.filter(isWordNumberingTabPosition))].sort((a, b) => a - b).slice(0, 100);
+}
+
+export function parseWordNumberingTabs(value: unknown): number[] {
+  if (typeof value !== 'string' || value.length > 10000) return [];
+  try {
+    const positions = JSON.parse(value);
+    return Array.isArray(positions) ? normalizeWordNumberingTabs(positions) : [];
+  } catch { return []; }
+}
+
+function serializeWordNumberingTabs(value: unknown): string | null {
+  const positions = parseWordNumberingTabs(value);
+  return positions.length ? JSON.stringify(positions) : null;
+}
 export function parseTabStops(value: unknown): DocumentTabStop[] {
   if (typeof value !== 'string' || value.length > 10000) return [];
   try {
@@ -22,7 +44,10 @@ export function layoutTabs(root: HTMLElement) {
     const paragraphStyle = getComputedStyle(paragraph);
     const scale = documentScale(paragraph);
     const origin = paragraph.getBoundingClientRect().left - (parseFloat(paragraphStyle.marginLeft) || 0) * scale;
-    for (const tab of tabs) tab.style.width = '0px';
+    // Header/footer HTML is sanitized directly rather than passed through the
+    // editor's node view. Give those imported spans the same measurable inline
+    // box; an ordinary inline span ignores the computed tab width.
+    for (const tab of tabs) { tab.classList.add('document-tab'); tab.style.width = '0px'; }
     for (const tab of tabs) {
       const current = (tab.getBoundingClientRect().left - origin) / scale;
       const nextDefault = (Math.floor((current + .5) / 48) + 1) * 48;
@@ -71,7 +96,31 @@ export function layoutTabs(root: HTMLElement) {
   }
 }
 
+/** Native mouse/arrow selectionchange can arrive after the next keydown.
+ * Custom insertion commands must use the visible caret instead of a stale
+ * text selection. Leave node/cell/gap selections and IME composition alone. */
+function synchronizeTabSelection(editor: Editor) {
+  const { view, state } = editor;
+  if (view.composing || !(state.selection instanceof TextSelection) ||
+      view.dom.ownerDocument.activeElement !== view.dom) return;
+  const selection = view.dom.ownerDocument.getSelection();
+  if (!selection?.anchorNode || !selection.focusNode ||
+      !view.dom.contains(selection.anchorNode) || !view.dom.contains(selection.focusNode)) return;
+  try {
+    const anchor = view.posAtDOM(selection.anchorNode, selection.anchorOffset);
+    const head = view.posAtDOM(selection.focusNode, selection.focusOffset);
+    if (!state.doc.resolve(anchor).parent.inlineContent || !state.doc.resolve(head).parent.inlineContent) return;
+    const next = TextSelection.create(state.doc, anchor, head);
+    if (!next.eq(state.selection)) view.dispatch(state.tr.setSelection(next));
+  } catch {
+    // A native selection outside the editable document has no model position.
+  }
+}
+
 export const DocumentTab = Node.create({
+  // Synchronize before lower-priority table/list/code keymaps decide whether
+  // to consume Tab; their specialized navigation still handles those contexts.
+  priority: 1100,
   name: 'documentTab', group: 'inline', inline: true, atom: true, selectable: false,
   parseHTML: () => [{ tag: 'span[data-docx-tab]' }],
   renderHTML: () => ['span', { 'data-docx-tab': 'true', class: 'document-tab' }, '\t'],
@@ -82,8 +131,11 @@ export const DocumentTab = Node.create({
     return { dom, ignoreMutation: () => true };
   },
   addKeyboardShortcuts() {
-    return { Tab: () => this.editor.isActive('table') || this.editor.isActive('listItem') || this.editor.isActive('codeBlock') ? false
-      : this.editor.commands.insertContent({ type: this.name }) };
+    return { Tab: () => {
+      synchronizeTabSelection(this.editor);
+      return this.editor.isActive('table') || this.editor.isActive('listItem') || this.editor.isActive('codeBlock') ? false
+        : this.editor.commands.insertContent({ type: this.name });
+    } };
   },
 });
 export const DocumentTabs = Extension.create({
@@ -91,6 +143,12 @@ export const DocumentTabs = Extension.create({
   addGlobalAttributes: () => [{ types: ['paragraph', 'heading'], attributes: {
     tabStops: { default: null, parseHTML: el => el.getAttribute('data-tab-stops'),
       renderHTML: a => a.tabStops ? { 'data-tab-stops': JSON.stringify(parseTabStops(a.tabStops)) } : {} },
+    wordNumberingTabs: { default: null, parseHTML: el => serializeWordNumberingTabs(el.dataset.wordNumberingTabs),
+      renderHTML: attrs => {
+        const positions = serializeWordNumberingTabs(attrs.wordNumberingTabs);
+        return positions ? { 'data-word-numbering-tabs': positions } : {};
+      },
+    },
   } }],
   addProseMirrorPlugins: () => [new Plugin({ view(view) {
     let frame = 0;

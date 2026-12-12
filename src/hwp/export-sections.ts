@@ -4,17 +4,21 @@ import type { PageSettings } from '../types';
 import documentLimits from '../../electron/document-limits.json';
 import { elementRanges } from './markup-ranges';
 import { entities } from './cell-content';
+import { hwpColumnControl } from './export-columns';
 
 /** Keep one shared style/image dictionary while partitioning the native paste
  * into real sections. Separate HTML pastes would duplicate or remap those IDs. */
 export function stageHwpSections(html: string, page: PageSettings) {
   const prefix = `WORDSTUDIO-SECTION-${crypto.randomUUID()}-`, settings = [page];
+  const columnDefaults = new Map<string, PageSettings['columns']>();
   const staged = html.replace(/<div\b[^>]*\bdata-section-page=(["'])([\s\S]*?)\1[^>]*>\s*<\/div>/gi, (_, _quote, value: string) => {
     const next = JSON.parse(entities(value)) as PageSettings;
     if (!next || !['A4', 'Letter', 'Custom'].includes(next.size) || !['portrait', 'landscape'].includes(next.orientation)) throw Error('한글 구역의 용지 설정이 올바르지 않습니다.');
-    return `<p>${prefix}${settings.push(next) - 1}-END</p>`;
+    const token = `${prefix}${settings.push(next) - 1}-END`;
+    columnDefaults.set(token, next.columns);
+    return `<p>${token}</p>`;
   });
-  return { html: staged, settings, restore(Core: typeof HwpDocument, doc: HwpDocument, applyPage: (doc: HwpDocument, page: PageSettings, section: number) => void) {
+  return { html: staged, settings, columnDefaults, restore(Core: typeof HwpDocument, doc: HwpDocument, applyPage: (doc: HwpDocument, page: PageSettings, section: number) => void) {
     if (settings.length === 1) return doc;
     let size = 0;
     const files = unzipSync(doc.exportHwpx(), { filter: file => {
@@ -43,7 +47,22 @@ export function stageHwpSections(html: string, page: PageSettings) {
       let body = group.join('').replace(/<hp:secPr\b[^>]*>[\s\S]*?<\/hp:secPr>/g, '')
         .replace(/<hp:linesegarray\b[^>]*>[\s\S]*?<\/hp:linesegarray>/g, '')
         .replace(/<hp:(header|footer)\b[^>]*>[\s\S]*?<\/hp:\1>/g, '');
-      body = body.replace(/(<hp:run\b[^>]*>)/, '$1' + sectionDef);
+      // An intentionally empty leading paragraph might have no run. A
+      // section definition placed in a later paragraph lets the writer
+      // synthesize a duplicate with the wrong paper settings.
+      const [first] = elementRanges(body, 'hp:p');
+      if (!first) throw Error('한글 구역의 첫 문단을 찾지 못했습니다.');
+      const firstRun = /^\s*<hp:run\b[^>]*>/.exec(first.inner)?.[0];
+      const openRun = firstRun && !firstRun.endsWith('/>') ? firstRun : '';
+      const at = first.start + first.open.length + openRun.length;
+      // The native setter replaces the first column control anywhere in
+      // the section. Seed its initial columns at the first paragraph while
+      // keeping any authored column change after a full-width introduction.
+      const columns = settings[index].columns;
+      const initialColumns = columns && !/<hp:colPr\b/.test(first.inner) ? hwpColumnControl(columns) : '';
+      const startOfSection = sectionDef + initialColumns;
+      const definition = openRun ? startOfSection : `<hp:run charPrIDRef="0">${startOfSection}</hp:run>`;
+      body = body.slice(0, at) + definition + body.slice(at);
       files[`Contents/section${index}.xml`] = strToU8(start + body + end);
     });
     let content = strFromU8(files['Contents/content.hpf']);
@@ -58,7 +77,7 @@ export function stageHwpSections(html: string, page: PageSettings) {
       if (restored.getSectionCount() !== settings.length) throw Error('한글 구역을 다시 읽지 못했습니다.');
       settings.forEach((page, section) => {
         if (section) restored.applyParaFormat(section, 0, JSON.stringify({ pageBreakBefore: false }));
-        applyPage(restored, page, section);
+        applyPage(restored, { ...page, columns: undefined }, section);
       });
       return restored;
     } catch (error) { restored.free(); throw error; }

@@ -1,11 +1,35 @@
+import { paperInset } from './paper-inset';
 import { Extension } from '@tiptap/core';
 import { Plugin } from '@tiptap/pm/state';
 import { layoutTabs } from './document-tabs';
 import { layoutWordLines } from './word-line-metrics';
 import { layoutHwpBodyLines } from './hwp-body-line-metrics';
 import { documentScale } from './document-scale';
+import { parseHwpBodyLine } from './hwp-body-line';
+import { measureHwpColumnEnd } from './hwp-column-end';
+import { applySourceColumnEnd, measureSourceColumnEnd, restoreSourceColumnEnd } from './hwp-column-source-layout';
 
 const keptTables = new WeakMap<HTMLElement, { breakBefore: string; paddingTop: string }>();
+/** Static print fragments can carry layout styles directly. Live paragraphs
+ * use a ProseMirror decoration to keep their HTML and selection intact. */
+function layoutHwpColumnEnds(group: HTMLElement, scale: number, bottom: number) {
+  for (const p of group.querySelectorAll<HTMLElement>(':scope > p[data-hwp-column-end-source]')) {
+    restoreSourceColumnEnd(p);
+    delete p.dataset.hwpColumnEnd;
+    p.style.removeProperty('--hwp-column-em');
+    p.style.removeProperty('--hwp-column-height');
+    const line = parseHwpBodyLine(p.dataset.hwpBodyLine);
+    if (line?.align !== 'column-end') continue;
+    const ordinary = measureHwpColumnEnd(p, line, scale);
+    const source = measureSourceColumnEnd(p, line, scale, bottom, ordinary);
+    const height = source?.height ?? ordinary;
+    if (height === null) continue;
+    p.dataset.hwpColumnEnd = 'true';
+    p.style.setProperty('--hwp-column-em', `${line.font}px`);
+    p.style.setProperty('--hwp-column-height', `${height}px`);
+    if (source) applySourceColumnEnd(p, source);
+  }
+}
 
 /** A rounded collapsed border is not overflowing column content. */
 export function columnGroupFits(group: HTMLElement): boolean {
@@ -55,7 +79,7 @@ function keepTablesOnColumnPage(group: HTMLElement, cap: number, scale: number) 
 /** A column row is a paper's text area. Its gap includes the bottom margin,
  * the paper gap and the following top margin. A view-only spanning prefix
  * reserves text already above a continuous section on the first sheet. */
-export function layoutColumns(root: HTMLElement, bottom?: number) {
+export function layoutColumns(root: HTMLElement, bottom?: number, referenceDensity = false) {
   for (const group of root.querySelectorAll<HTMLElement>('[data-column-count]')) {
     for (const child of [...group.children] as HTMLElement[]) if (keptTables.has(child)) {
       const previous = keptTables.get(child)!;
@@ -73,11 +97,14 @@ export function layoutColumns(root: HTMLElement, bottom?: number) {
     const sheet = group.closest<HTMLElement>('[data-page-height]');
     const scale = documentScale(group);
     const height = Number(sheet?.dataset.pageHeight) || 1122.52;
-    const top = Number(sheet?.dataset.margin) || 96, marginBottom = Number(sheet?.dataset.bottomMargin) || top;
+    const top = paperInset(sheet?.dataset.margin, 96), marginBottom = paperInset(sheet?.dataset.bottomMargin, top);
     const usable = Math.max(1, height - top - marginBottom), stride = height + 24;
-    const oldPrefix = parseFloat(group.style.getPropertyValue('--column-prefix')) || 0;
+    const oldOffset = -(parseFloat(group.style.marginTop) || 0);
+    const previous = group.previousElementSibling;
+    const newPage = previous?.matches('.page-break,.section-break') &&
+      previous.getBoundingClientRect().height / scale > .5;
     const origin = sheet?.getBoundingClientRect().top || 0;
-    const naturalTop = (group.getBoundingClientRect().top - origin) / scale + oldPrefix;
+    const naturalTop = (group.getBoundingClientRect().top - origin) / scale + oldOffset;
     let prefix = bottom === undefined ? Math.max(0, ((naturalTop - top) % stride + stride) % stride) : 0;
     // Browser subpixel rounding at the page start must not turn -0.01px
     // into an entire page's spanning prefix.
@@ -87,9 +114,13 @@ export function layoutColumns(root: HTMLElement, bottom?: number) {
       group.style.setProperty('column-height', `${cap}px`);
       group.style.setProperty('column-wrap', bottom === undefined ? 'wrap' : 'nowrap');
       group.style.rowGap = `${top + marginBottom + 24}px`;
-      group.style.setProperty('--column-prefix', `${prefix}px`);
+      // An explicit page break can leave a small physical offset from
+      // the preceding flow. Correct the origin without reserving it as
+      // text on the new sheet.
+      group.style.setProperty('--column-prefix', `${newPage ? 0 : prefix}px`);
       group.style.marginTop = prefix ? `${-prefix}px` : '0px';
       group.style.removeProperty('height');
+      if (bottom !== undefined) layoutHwpColumnEnds(group, scale, bottom);
       if (bottom === undefined) keepTablesOnColumnPage(group, cap, scale);
       // column-height preserves fragment geometry even when the outside box is
       // trimmed to the final row's actual content (balanced or unbalanced).
@@ -100,7 +131,7 @@ export function layoutColumns(root: HTMLElement, bottom?: number) {
       const count = Number(group.dataset.columnCount) || 1, gap = Number(group.dataset.columnSpace) || 0;
       const measure = document.createElement('div'); measure.className = 'tiptap column-measure';
       Object.assign(measure.style, { position: 'absolute', visibility: 'hidden', left: '-100000px', top: '0', width: `${(group.clientWidth - gap * (count - 1)) / count}px`, padding: '0', minHeight: '0' });
-      measure.innerHTML = group.innerHTML; document.body.append(measure); layoutWordLines(measure); layoutHwpBodyLines(measure); layoutTabs(measure);
+      measure.innerHTML = group.innerHTML; document.body.append(measure); layoutWordLines(measure, referenceDensity); layoutHwpBodyLines(measure); layoutTabs(measure);
       const natural = Math.ceil(measure.getBoundingClientRect().height); measure.remove();
       group.style.height = `${Math.min(natural || 1, cap)}px`;
     }
