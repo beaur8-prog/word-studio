@@ -127,7 +127,7 @@ test('list continuation keeps input visible during composition and preserves spl
   // Backspace lifts a first list paragraph; forward Delete joins items.
   // Establish the real app selection before testing either key on each OS.
   const find=async(text:string,end:boolean)=>{
-    await page.keyboard.press('ControlOrMeta+f');const search=page.getByRole('textbox',{name:'문서에서 찾기',exact:true});await search.fill(text);await search.press('Enter');await expect(editor).toBeFocused();
+    await page.keyboard.press('ControlOrMeta+f');const search=page.getByRole('textbox',{name:'문서에서 찾기',exact:true});await search.fill(text);await search.press('Enter');await expect(search).toBeFocused();await search.press('Escape');await expect(editor).toBeFocused();
     await expect.poll(()=>page.evaluate(()=>window.getSelection()?.toString())).toBe(text);await page.keyboard.press(end?'ArrowRight':'ArrowLeft');
     await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));await expect.poll(()=>page.evaluate(()=>window.getSelection()?.isCollapsed)).toBe(true);
   };

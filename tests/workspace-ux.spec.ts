@@ -1,0 +1,116 @@
+import { test, expect } from '@playwright/test';
+
+test('find owns typing before and after navigating results', async ({ page }) => {
+  await page.goto('/');
+  const editor = page.locator('.document-stack .tiptap');
+  const before = 'first plan and second plan';
+  await editor.fill(before);
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.press('ControlOrMeta+f');
+  const find = page.getByRole('textbox', { name: '문서에서 찾기' });
+  await expect(find).toBeFocused();
+  await page.keyboard.type('plan');
+  for (const [key, offset] of [['Enter', 7], ['Enter', 23], ['Shift+Enter', 7]] as const) {
+    await page.keyboard.press(key);
+    await expect(find).toBeFocused();
+    await expect.poll(() => editor.evaluate((el: any) => el.editor.state.selection.from)).toBe(offset);
+    expect(await page.evaluate(() => CSS.highlights.has('word-studio-find'))).toBeTruthy();
+  }
+  await page.keyboard.insertText('추가');
+  await expect(find).toHaveValue('plan추가');
+  await expect(editor).toHaveText(before);
+  await page.keyboard.press('ControlOrMeta+f');
+  await page.keyboard.type('and');
+  await expect(find).toHaveValue('and');
+  await page.keyboard.press('ControlOrMeta+Shift+s');
+  await expect(page.locator('#file-menu-panel')).toBeFocused();
+  await page.keyboard.press('ControlOrMeta+f');
+  await expect(find).toBeFocused();
+  await expect(editor).toHaveText(before);
+  await page.keyboard.press('Escape');
+  await expect(editor).toBeFocused();
+  await expect(find).toHaveCount(0);
+});
+
+test('file and preview protect the document from typing and desktop shortcuts', async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as any).wordDesktop = {
+      platform: 'win32', readRecovery: async () => [], saveRecovery: async () => true, setTheme: () => {},
+      onMenu: (fn: unknown) => { (window as any).sendMenu = fn; return () => {}; },
+    };
+  });
+  await page.goto('/');
+  const editor = page.locator('.document-stack .tiptap');
+  const file = page.locator('#file-menu-panel');
+  await editor.fill('protected');
+  for (const native of [false, true]) {
+    await page.keyboard.press('ControlOrMeta+a');
+    if (native) await page.evaluate(() => (window as any).sendMenu('save-as'));
+    else await page.keyboard.press('ControlOrMeta+Shift+s');
+    await expect(file).toBeFocused();
+    await page.keyboard.type('2027');
+    await page.keyboard.press('Escape');
+    await expect(editor).toBeFocused();
+    await expect(editor).toHaveText('protected');
+  }
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await button('보기').click();
+  await button('인쇄 미리보기').click();
+  const preview = page.locator('.print-preview-controls');
+  await expect(preview).toBeFocused();
+  for (const k of ['Shift+s', 'f', 'n', 'Shift+k']) await page.keyboard.press('ControlOrMeta+' + k);
+  for (const k of ['save-as', 'new']) await page.evaluate(k => (window as any).sendMenu(k), k);
+  await page.keyboard.type('2027');
+  await expect(preview).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(preview).toHaveCount(0);
+  await expect(page.locator('#file-menu-panel,.navigation-pane,.modal')).toHaveCount(0);
+  await expect(editor).toHaveText('protected');
+});
+
+test('all ribbon popup choices and margins remain reachable at the overflow breakpoint', async ({ page }) => {
+  await page.goto('/');
+  const ribbon = page.locator('.ribbon');
+  for (const width of [1080, 1100, 1536]) {
+    await page.setViewportSize({ width, height: 720 });
+    for (const [section, label] of [['홈','줄 간격'], ['삽입','표'], ['삽입','기호'], ['레이아웃','여백'], ['레이아웃','용지 방향'], ['레이아웃','크기']]) {
+      await page.locator('nav.tabs').getByRole('button', {name: section, exact: true}).click();
+      await ribbon.locator('.dropdown').filter({hasText: label}).locator('button').first().click();
+      const menu = ribbon.locator('.popover');
+      await expect(menu).toBeVisible();
+      expect(await menu.evaluate(el => {
+        const buttons = [...el.querySelectorAll('button')];
+        return buttons.length > 0 && buttons.every(b => {
+          const r = b.getBoundingClientRect();
+          return b.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+        });
+      }), width + ' ' + label).toBeTruthy();
+      await page.keyboard.press('Escape');
+      await expect(menu).toHaveCount(0);
+    }
+    for (const side of ['위', '오른쪽', '아래', '왼쪽']) {
+      const input = ribbon.getByRole('spinbutton', { name: side + ' 여백' });
+      await input.click();
+      await input.fill('15.5');
+      await expect(input).toHaveValue('15.5');
+      expect(await input.evaluate(el => {
+        const r = el.getBoundingClientRect(), bar = el.closest('.ribbon')!.getBoundingClientRect();
+        return r.top >= bar.top && r.bottom <= bar.bottom;
+      })).toBeTruthy();
+    }
+  }
+});
+
+test('leaving the table restores the last regular ribbon', async ({ page }) => {
+  await page.goto('/');
+  const editor = page.locator('.document-stack .tiptap');
+  await editor.fill('Title');
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  for (const name of ['삽입', '표', '3행 3열 표', '표 레이아웃']) {
+    await page.getByRole('button', { name, exact: true }).click();
+  }
+  await editor.locator('p').filter({ hasText: 'Title' }).click();
+  await expect(page.getByRole('toolbar', { name: '삽입 도구' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '표 레이아웃', exact: true })).toHaveCount(0);
+});

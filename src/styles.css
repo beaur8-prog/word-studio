@@ -529,9 +529,10 @@ button:hover:not(:disabled) {
   bottom: 7px;
 }
 .popover {
-  position: absolute;
-  top: calc(100% + 5px);
-  left: 0;
+  position: fixed;
+  width: max-content;
+  max-width: calc(100vw - 16px);
+  overflow: auto;
   min-width: 150px;
   background: var(--chrome-surface);
   color: var(--chrome-text);
@@ -596,6 +597,28 @@ button:hover:not(:disabled) {
   font-size: 11px;
   margin-left: 9px;
   color: var(--chrome-secondary);
+}
+.margin-fields {
+  display: grid;
+  grid-template-columns: repeat(2, auto);
+  gap: 4px 10px;
+  margin-left: 0;
+}
+.margin-fields label {
+  display: grid;
+  grid-template-columns: 34px 58px;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.margin-fields input {
+  width: 100%;
+  min-width: 0;
+  height: 23px;
+}
+::highlight(word-studio-find) {
+  background-color: #ffdc74;
+  color: #161616;
 }
 .layout-fields select {
   padding: 2px;
@@ -1997,7 +2020,8 @@ table[data-hwp-grid-origin-active] { translate: var(--hwp-grid-origin-shift) 0; 
 @media (max-width: 1100px) {
   .ribbon {
     overflow-x: auto;
-    overflow-y: visible;
+    overflow-y: hidden;
+    scrollbar-width: thin;
   }
   .style-choice {
     width: 58px;

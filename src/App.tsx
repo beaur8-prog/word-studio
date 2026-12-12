@@ -2,7 +2,7 @@ import { version as APP_VERSION } from "../package.json";
 import { documentScale } from './document-scale';
 import { visibleEditorPages } from './editor-visible-pages';
 import { layoutFurnitureImages, updateUniformTablePageBody } from './furniture-layout';
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useDocumentZoom } from "./document-zoom-gesture";
 import { usePrintPreviewZoom } from "./print-preview-zoom";
 import type { CSSProperties, ReactNode } from "react";
@@ -261,13 +261,42 @@ function Dropdown({
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
+  const panel = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!open) return;
+    // A horizontally scrolling ribbon clips absolutely positioned children
+    // vertically too. Anchor the fixed panel to its trigger in the viewport.
+    const position = () => {
+      const menu = panel.current, trigger = ref.current;
+      if (!menu || !trigger) return;
+      const box = trigger.getBoundingClientRect();
+      menu.style.left = Math.max(8, Math.min(box.left, innerWidth - menu.offsetWidth - 8)) + 'px';
+      menu.style.top = box.bottom + 5 + 'px';
+      menu.style.maxHeight = Math.max(0, innerHeight - box.bottom - 13) + 'px';
+    };
+    const dismiss = (e: KeyboardEvent) => {
+      if (e.isComposing) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpen(false);
+      } else if (e.ctrlKey || e.metaKey) setOpen(false);
+    };
     const close = (e: PointerEvent) => {
       if (!ref.current?.contains(e.target as Node)) setOpen(false);
     };
+    position();
+    window.addEventListener('resize', position);
+    document.addEventListener('scroll', position, true);
+    document.addEventListener('keydown', dismiss, true);
     document.addEventListener("pointerdown", close);
-    return () => document.removeEventListener("pointerdown", close);
-  }, []);
+    return () => {
+      window.removeEventListener('resize', position);
+      document.removeEventListener('scroll', position, true);
+      document.removeEventListener('keydown', dismiss, true);
+      document.removeEventListener("pointerdown", close);
+    };
+  }, [open]);
   return (
     <div className={`dropdown ${wide ? "wide" : ""}`} ref={ref}>
       <button
@@ -282,6 +311,7 @@ function Dropdown({
       </button>
       {open && (
         <div
+          ref={panel}
           className="popover"
           onClick={(e) => {
             if ((e.target as HTMLElement).closest("button")) setOpen(false);
@@ -352,7 +382,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     [commentsOpen, setCommentsOpen] = useState(false),
     [query, setQuery] = useState(""),
     [replace, setReplace] = useState(""),
-    [findIndex, setFindIndex] = useState(0),
+    [findIndex, setFindIndex] = useState(-1),
     [readOnly, setReadOnly] = useState(false),
     [marks, setMarks] = useState(false),
     [saved, setSaved] = useState("새 문서"),
@@ -394,6 +424,11 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
   const transitioning = useRef(false);
   const outputLayout = useRef<PrintLayout | null>(null);
   const pendingPreview = useRef<{ controller: AbortController; task: Promise<PrintLayout | undefined> } | null>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const [searchRequest, setSearchRequest] = useState(0);
+  const filePanel = useRef<HTMLDivElement>(null);
+  const previewBar = useRef<HTMLDivElement>(null);
+  const previousTab = useRef("홈");
   const fileInput = useRef<HTMLInputElement>(null),
     imageInput = useRef<HTMLInputElement>(null),
     stackRef = useRef<HTMLDivElement>(null),
@@ -453,6 +488,15 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     gestureZoom(next / 100);
   };
   const previewZoom = usePrintPreviewZoom(printPreview);
+  const inTable = !!editor?.isActive('table');
+  useLayoutEffect(() => {
+    if (tab !== '표 레이아웃') previousTab.current = tab;
+    else if (!inTable) setTab(previousTab.current);
+  }, [inTable, tab]);
+  useLayoutEffect(() => {
+    if (printPreview) previewBar.current?.focus({ preventScroll: true });
+    else if (fileMenu) filePanel.current?.focus({ preventScroll: true });
+  }, [fileMenu, printPreview]);
   const notify = (message: string) => {
     setToast(message);
     clearTimeout(toastTimer.current);
@@ -674,6 +718,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     setModal(null);
     setFileMenu(false);
     setQuery("");
+    setFindIndex(-1);
     setReadOnly(false);
     setPages(1);
     setCurrentPage(1);
@@ -979,6 +1024,18 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     setModalValue("");
     setModal("comment");
   };
+  const openSearch = (mode: "검색" | "바꾸기") => {
+    setFileMenu(false);
+    setNavigation(true);
+    setNavTab(mode);
+    setSearchRequest(n => n + 1);
+  };
+  // Wait until the workspace is interactive, even if File covered an open search.
+  useLayoutEffect(() => {
+    if (!searchRequest) return;
+    searchInput.current?.focus();
+    searchInput.current?.select();
+  }, [searchRequest]);
   const actions = [
     { name: "새 문서", hint: "Ctrl+N", action: () => setModal("new") },
     { name: "파일 열기", hint: "Ctrl+O", action: open },
@@ -990,10 +1047,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     {
       name: "찾기 및 바꾸기",
       hint: "Ctrl+F",
-      action: () => {
-        setNavigation(true);
-        setNavTab("검색");
-      },
+      action: () => openSearch("검색"),
     },
     { name: "새 메모", hint: "검토", action: addComment },
     { name: "단어 개수", hint: "통계", action: () => setModal("stats") },
@@ -1016,9 +1070,12 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       if (document.querySelector('.hwp-conversion-dialog[open]')) return;
       if (document.querySelector('.save-failure-dialog[open]')) return;
       if (e.key === "Escape") {
-        if (outputLayout.current && !fileActionPending.current && !overlays.current.modal && !overlays.current.command) {
+        if ((outputLayout.current || pendingPreview.current) && !fileActionPending.current && !overlays.current.modal && !overlays.current.command) {
           closePreview();
           return;
+        }
+        if (!overlays.current.modal && !overlays.current.command && overlays.current.fileMenu) {
+          editor?.commands.focus(undefined, { scrollIntoView: false });
         }
         setModal(null);
         setCommand(false);
@@ -1026,6 +1083,10 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
         return;
       }
       if (!(e.ctrlKey || e.metaKey)) return;
+      if ((outputLayout.current || pendingPreview.current) && e.key.toLowerCase() !== 'p') {
+        if (['s', 'n', 'o', 'f', 'k'].includes(e.key.toLowerCase())) e.preventDefault();
+        return;
+      }
       if (e.key.toLowerCase() === 's' && e.shiftKey) {
         e.preventDefault();
         setFileMenu(true);
@@ -1056,6 +1117,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       if (document.querySelector('.hwp-reader[open]')) return;
       if (document.querySelector('.hwp-conversion-dialog[open]')) return;
       if (document.querySelector('.save-failure-dialog[open]')) return;
+      if ((outputLayout.current || pendingPreview.current) && a !== 'print' && a !== 'export-pdf') return;
       if (a === 'save-as') { setFileMenu(true); return; }
       const map: Record<string, string> = {
         new: "새 문서",
@@ -1073,7 +1135,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       window.removeEventListener("keydown", key);
       off?.();
     };
-  }, []);
+  }, [editor]);
   // Save progress and selection changes can render repeatedly while the
   // immutable editing document stays the same.
   const editorDocument = editor?.state.doc;
@@ -1104,14 +1166,25 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     });
     return matches;
   }, [editorDocument, query]);
+  useLayoutEffect(() => {
+    const match = matches[findIndex];
+    if (!editor || !navigation || navTab === '제목' || !match || !CSS.highlights || typeof Highlight === 'undefined') return;
+    // The editor's native selection is invisible while the search input owns focus.
+    const start = editor.view.domAtPos(match.from), end = editor.view.domAtPos(match.to);
+    const range = new Range();
+    range.setStart(start.node, start.offset);
+    range.setEnd(end.node, end.offset);
+    CSS.highlights.set('word-studio-find', new Highlight(range));
+    return () => { CSS.highlights.delete('word-studio-find'); };
+  }, [editor, navigation, navTab, matches, findIndex]);
   if (!editor) return <div className="loading">Word Studio를 여는 중…</div>;
   const selectMatch = (i: number) => {
     if (!matches.length) return;
     const index = (i + matches.length) % matches.length;
     setFindIndex(index);
+    searchInput.current?.focus({ preventScroll: true });
     editor
       .chain()
-      .focus()
       .setTextSelection(matches[index])
       .scrollIntoView()
       .run();
@@ -1121,7 +1194,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     const tr = editor.state.tr;
     const targets = all
       ? [...matches].reverse()
-      : [matches[Math.min(findIndex, matches.length - 1)]];
+      : [matches[Math.max(0, Math.min(findIndex, matches.length - 1))]];
     for (const m of targets) tr.insertText(replace, m.from, m.to);
     dispatchHistoryEvent(editor, tr);
     notify(`${targets.length}개 항목을 바꿨습니다`);
@@ -1211,7 +1284,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       onCompositionEnd={androidSession ? () => session.current?.onComposing(false) : undefined}
     >
       <style>{`@page {size:${page.size} ${page.orientation};margin:${margins.top}mm ${margins.right}mm ${margins.bottom}mm ${margins.left}mm;}`}</style>
-      <header className="topbar">
+      <header className="topbar" inert={!!printPreview}>
         <div className="app-brand">
           <span className="brand-mark">
             <FileText size={17} />
@@ -1267,7 +1340,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
           {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
         </IconButton>
       </header>
-      <nav className="tabs" aria-label="리본 메뉴" onClick={(event) => {
+      <nav className="tabs" inert={!!printPreview} aria-label="리본 메뉴" onClick={(event) => {
         // File and Export toggle the same panel. All other ribbon actions
         // should take effect on the first click, including the mode dropdown.
         if (!(event.target as Element).closest('[aria-controls="file-menu-panel"]')) setFileMenu(false);
@@ -1287,7 +1360,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
           "레이아웃",
           "검토",
           "보기",
-          ...(editor.isActive("table") ? ["표 레이아웃"] : []),
+          ...(inTable ? ["표 레이아웃"] : []),
         ].map((t) => (
           <button
             key={t}
@@ -1329,7 +1402,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
           className="ribbon"
           role="toolbar"
           aria-label={`${tab} 도구`}
-          inert={readOnly && !["보기", "검토"].includes(tab)}
+          inert={fileMenu || !!printPreview || (readOnly && !["보기", "검토"].includes(tab))}
         >
           {tab === "홈" && (
             <>
@@ -1652,19 +1725,13 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
               <Group label="편집">
                 <div className="tools-stack">
                   <button
-                    onClick={() => {
-                      setNavigation(true);
-                      setNavTab("검색");
-                    }}
+                    onClick={() => openSearch("검색")}
                   >
                     <Search />
                     찾기
                   </button>
                   <button
-                    onClick={() => {
-                      setNavigation(true);
-                      setNavTab("바꾸기");
-                    }}
+                    onClick={() => openSearch("바꾸기")}
                   >
                     <TextCursorInput />
                     바꾸기
@@ -1898,7 +1965,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
           )}
           {tab === "레이아웃" && (
             <>
-              <Group label="방향별 여백 · mm"><div className="layout-fields">
+              <Group label="방향별 여백 · mm"><div className="layout-fields margin-fields">
                 {(['top', 'right', 'bottom', 'left'] as const).map((side, i) => <label key={side}>
                   {['위', '오른쪽', '아래', '왼쪽'][i]}
                   <input aria-label={`${['위', '오른쪽', '아래', '왼쪽'][i]} 여백`} type="number" min="0" max="75" step="0.1" value={Number(margins[side].toFixed(1))}
@@ -2192,7 +2259,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
           리본 메뉴 펼치기
         </button>
       )}
-      <main className="workspace-shell">
+      <main className="workspace-shell" inert={fileMenu || !!printPreview}>
         {navigation && (
           <aside className="navigation-pane">
             <div className="pane-heading">
@@ -2245,19 +2312,29 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                 )}
               </div>
             ) : (
-              <div className="search-pane">
+              <div className="search-pane" onKeyDown={e => {
+                if (e.key !== 'Escape' || e.nativeEvent.isComposing || e.keyCode === 229) return;
+                e.preventDefault();
+                e.stopPropagation();
+                setNavigation(false);
+                editor.commands.focus(undefined, { scrollIntoView: false });
+              }}>
                 <div className="search-box">
                   <Search size={15} />
                   <input
+                    ref={searchInput}
+                    autoFocus
                     aria-label="문서에서 찾기"
                     placeholder="문서에서 찾기"
                     value={query}
                     onChange={(e) => {
                       setQuery(e.target.value);
-                      setFindIndex(0);
+                      setFindIndex(-1);
                     }}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter") selectMatch(findIndex + 1);
+                      if (e.key !== 'Enter' || e.nativeEvent.isComposing || e.keyCode === 229) return;
+                      e.preventDefault();
+                      selectMatch(e.shiftKey ? Math.max(0, findIndex) - 1 : findIndex + 1);
                     }}
                   />
                 </div>
@@ -2284,7 +2361,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                   </span>
                   <IconButton
                     label="이전 검색 결과"
-                    onClick={() => selectMatch(findIndex - 1)}
+                    onClick={() => selectMatch(Math.max(0, findIndex) - 1)}
                   >
                     <ChevronUp size={15} />
                   </IconButton>
@@ -2512,7 +2589,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
           </aside>
         )}
       </main>
-      {printPreview && <div className="print-preview-controls" data-desktop-platform={window.wordDesktop?.platform} role="toolbar" aria-label="인쇄 미리보기">
+      {printPreview && <div ref={previewBar} tabIndex={-1} className="print-preview-controls" data-desktop-platform={window.wordDesktop?.platform} role="toolbar" aria-label="인쇄 미리보기">
         <strong>인쇄 미리보기 · {printPreview.pages}쪽</strong>
         <button aria-label="인쇄 미리보기 배율 초기화" onClick={previewZoom.reset}>{Math.round(previewZoom.scale * 100)}%</button>
         <span className="preview-warning">{printPreview.warnings.join(' ') || '이 페이지 배치로 PDF와 인쇄를 출력합니다.'}</span>
@@ -2520,7 +2597,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
         <button onClick={() => print()}>인쇄</button>
         <button onClick={closePreview} title="인쇄 미리보기 닫기 (Esc)">편집으로 돌아가기</button>
       </div>}
-      <footer className="statusbar">
+      <footer className="statusbar" inert={fileMenu || !!printPreview}>
         <button
           disabled={!!printPreview}
           onClick={() => {
@@ -2605,7 +2682,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
         }}
       />
       {fileMenu && (
-        <div id="file-menu-panel" className="file-backdrop" onClick={() => setFileMenu(false)}>
+        <div ref={filePanel} tabIndex={-1} id="file-menu-panel" className="file-backdrop" onClick={() => setFileMenu(false)}>
           <div className="backstage" onClick={(e) => e.stopPropagation()}>
             <div className="backstage-nav">
               <button
