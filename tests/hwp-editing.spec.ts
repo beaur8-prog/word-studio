@@ -50,13 +50,6 @@ async function editFile(page: Page, file: string, timeout = 15000) {
   const reader = page.getByRole('dialog', { name: 'HWP 읽기', exact: true });
   await expect(reader.getByTestId('hwp-page')).toBeVisible({ timeout });
   await reader.getByRole('button', { name: 'Word 화면에서 편집', exact: true }).click();
-  const notice = reader.getByRole('region', { name: '한글 편집 변환 안내' });
-  await expect(notice).toBeVisible({ timeout });
-  await expect(notice).toContainText(/쪽 수 비교: 원본 보기 \d+쪽 → Word 인쇄 \d+쪽/);
-  await expect(notice).toContainText('편집 화면의 쪽 표시와 다를 수 있습니다.');
-  await notice.getByRole('button', { name: '편집본 만들기', exact: true }).click();
-  // Opening the editable document now yields to paint its progress. Large inputs
-  // need the same explicit budget here as conversion and the editor title below.
   await expect(reader).not.toBeVisible({ timeout });
   await expect(page.getByRole('textbox', { name: '문서 제목', exact: true })).toHaveValue(path.basename(file).replace(/\.(hwp|hwpx)$/i, ''), { timeout });
 }
@@ -202,7 +195,7 @@ test('a source above 40 MiB expands past 100 MiB, edits and saves without droppi
   expect(errors).toEqual([]);
 });
 
-test('canceling conversion keeps the current document, and recovery failure does not discard it', async ({ page }) => {
+test('one-click conversion still protects the current document when recovery fails', async ({ page }) => {
   await page.addInitScript(() => {
     (window as any).diskFail = false;
     (window as any).wordDesktop = { platform: 'test', readRecovery: async () => [], setTheme: () => {}, onMenu: () => () => {},
@@ -216,10 +209,6 @@ test('canceling conversion keeps the current document, and recovery failure does
   await page.locator('input[type=file]').first().setInputFiles(path.resolve('tests/fixtures/hwp/manifest-relative.hwpx'));
   const reader = page.getByRole('dialog', { name: 'HWP 읽기', exact: true });
   await reader.getByRole('button', { name: 'Word 화면에서 편집', exact: true }).click();
-  await reader.getByRole('button', { name: '원본 보기로 돌아가기', exact: true }).click();
-  await expect(reader.getByRole('region', { name: '한글 편집 변환 안내' })).not.toBeVisible();
-  await reader.getByRole('button', { name: 'Word 화면에서 편집', exact: true }).click();
-  await reader.getByRole('button', { name: '편집본 만들기', exact: true }).click();
   const failure = page.getByRole('dialog', { name: '현재 문서를 저장하지 못했습니다' });
   await expect(failure).toBeVisible();
   await failure.getByRole('button', { name: '취소', exact: true }).click();
@@ -308,11 +297,14 @@ if (process.env.HWP_EDITING_PUBLIC_SAMPLES === '1') {
       const reader = page.getByRole('dialog', { name: 'HWP 읽기', exact: true });
       await expect(reader.getByTestId('hwp-page')).toBeVisible();
       await reader.getByRole('button', { name: 'Word 화면에서 편집', exact: true }).click();
-      const panel = reader.getByRole('region', { name: '한글 편집 변환 안내' });
-      await expect(panel).toBeVisible({ timeout: 60000 });
+      await expect(reader).not.toBeVisible({ timeout: 60000 });
+      await page.getByRole('button', { name: '파일', exact: true }).click();
+      const panel = page.getByRole('region', { name: '한글 편집 변환 안내' });
+      await panel.locator('summary').click();
+      await expect(panel).toContainText(/원본 보기 \d+쪽 → Word 인쇄 \d+쪽/);
       const notice = await panel.innerText();
       await page.screenshot({ path: testInfo.outputPath(name + '.conversion.png') });
-      await panel.getByRole('button', { name: '편집본 만들기', exact: true }).click();
+      await page.getByRole('button', { name: '← 문서로 돌아가기' }).click();
       const editor = page.locator('.tiptap');
       const count = { tables: await editor.locator('table').count(), images: await editor.locator('img:not(.ProseMirror-separator)').count(), text: (await editor.innerText()).length };
       await page.screenshot({ path: testInfo.outputPath(name + '.png') });

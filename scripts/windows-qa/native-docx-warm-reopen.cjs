@@ -31,8 +31,6 @@ async function open(executable, source, label, outgoing) {
     const reader = page.getByRole('dialog', { name: 'HWP 읽기', exact: true });
     await reader.getByTestId('hwp-page').waitFor({ state: 'visible', timeout: 75000 });
     await reader.getByRole('button', { name: 'Word 화면에서 편집', exact: true }).click();
-    await reader.getByRole('region', { name: '한글 편집 변환 안내' })
-      .getByRole('button', { name: '편집본 만들기', exact: true }).click({ timeout: 90000 });
     await reader.waitFor({ state: 'hidden', timeout: 90000 });
     await expect(title).toHaveValue(basename(outgoing, '.hwp'), { timeout: 60000 });
     await page.locator('.busy-indicator').waitFor({ state: 'hidden', timeout: 90000 });

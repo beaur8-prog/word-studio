@@ -248,8 +248,6 @@ test('HWP editing remains an explicit converted copy and can return to original 
   await start(page); await page.locator('input[type=file]').setInputFiles(path.resolve('tests/fixtures/hwp/reader.hwpx'));
   const reader = page.getByRole('dialog', { name: 'HWP 읽기', exact: true }); await expect(reader.getByTestId('hwp-page')).toBeVisible();
   await reader.getByRole('button', { name: '편집본', exact: true }).click();
-  const notice = reader.getByRole('region', { name: '한글 편집 변환 안내' }); await expect(notice).toBeVisible();
-  await notice.getByRole('button', { name: '편집본 만들기', exact: true }).click();
   await expect(page.getByLabel('Android 문서 편집 영역')).toHaveAttribute('contenteditable', 'true');
   await expect(reader).toHaveCount(0);
   await page.getByRole('button', { name: '편집 완료', exact: true }).click(); await expect(page.locator('.android-paper-layer')).toBeVisible();

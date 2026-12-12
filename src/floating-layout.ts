@@ -1,6 +1,6 @@
 import { dispatchLayoutDecorations } from './editor-layout-decorations';
 import { paperInset } from './paper-inset';
-import { cellRelativePicture, reserveCellPicture, reservePictureMinimum, restoreCellPictureReservations, cellPictureReservation } from './floating-cell-relative';
+import { cellRelativePicture, hwpPictureFitsCell, reserveCellPicture, reservePictureMinimum, restoreCellPictureReservations, cellPictureReservation } from './floating-cell-relative';
 import { documentScale } from './document-scale';
 import { editorLayoutResume, editorLayoutSuspended } from './editor-layout-task';
 import {inlineDrawingAnchor,prepareDrawingGroupAnchors} from './drawing-group';
@@ -467,7 +467,11 @@ function imagePosition(
     horizontal.offset === 0 && vertical.offset === 0 && !Object.values(g.margins || {}).some(n => n) &&
     Math.abs(paper.width - sheet.clientWidth) <= 1 && Math.abs(paper.height - ph) <= 1 &&
     Math.abs(paper.width - width) <= 1 && Math.abs(paper.height - height) <= 1);
-  const unconstrainedWidth = Boolean(hwpFullBodyWidth || paperEdgeColumnPicture || paperCover);
+  const cellScan = cell && !offPage && !g.drawingGroup && !g.behindDocument && g.wrap?.type === 1 &&
+    width > p.clientWidth + .5 && (Math.abs(left - column) <= 1.5 ||
+      (horizontal.relative === 'column' && !horizontal.align && left < column)) &&
+    left + width <= cell.getBoundingClientRect().right + .5 && hwpPictureFitsCell(img, cell, width, left - column);
+  const unconstrainedWidth = Boolean(hwpFullBodyWidth || paperEdgeColumnPicture || paperCover || cellScan);
   if (unconstrainedWidth) {
     img.dataset.hwpFullWidthPicture = 'true';
     img.style.maxWidth = 'none';

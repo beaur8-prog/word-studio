@@ -18,7 +18,7 @@ for (const fixture of cases) test('Measure last glyphs in a ' + fixture.sourceEn
     await page.goto('/');
     await page.locator('input[type=file]').first().setInputFiles(files.hwp);
     await page.getByRole('button', { name: 'Word 화면에서 편집', exact: true }).click();
-    await page.getByRole('button', { name: '편집본 만들기', exact: true }).click();
+    await expect(page.getByRole('dialog', { name: 'HWP 읽기', exact: true })).not.toBeVisible({ timeout: 60000 });
     const editor = page.getByRole('textbox', { name: '문서 편집 영역', exact: true });
     await expect(page.locator('.document-stack')).toHaveAttribute('data-pages', String(fixture.sourceEnds.length));
     await page.evaluate(() => document.fonts.ready);

@@ -80,7 +80,7 @@ import { planHwpGridRows } from './export-grid-rows';
 import { repairBinaryExtraPage } from './export-binary-pages';
 import { restoreNativeTableLead, type NativePrintPlan } from './export-table-lead';
 
-export interface EditableHwp { html: string; page: PageSettings; warnings: string[]; editorPages?: number }
+export interface EditableHwp { html: string; page: PageSettings; warnings: string[]; editorPages?: number; originalPages?: number }
 export const HWP_CONVERSION_NOTICE = '본문, 기본 글자·문단 서식, 표와 그림을 변환합니다. 한글과 Word의 조판 방식이 달라 줄바꿈과 쪽 수가 달라질 수 있습니다. 원본 파일은 유지하고 변환한 문서는 새 파일로 저장하세요.';
 // Expanded HTML includes base64 pictures, so a 21 MB image document already
 // needs about 28 MB before markup. This is separate from the source-file cap.

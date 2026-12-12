@@ -67,7 +67,7 @@ for (const fixture of fixtures) for (const format of ['hwp', 'hwpx']) test(`${fo
   const stack = page.locator('.document-stack');
   await input.setInputFiles(files.get(count)![format]);
   await page.getByRole('button', { name: 'Word 화면에서 편집', exact: true }).click();
-  await page.getByRole('button', { name: '편집본 만들기', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'HWP 읽기', exact: true })).not.toBeVisible({ timeout: 60000 });
   const markedRow = editor.locator('tr[data-hwp-row-reserve]');
   const edited = editor.locator('td > p').filter({ hasText: /^TARGET RIGHT 34!?$/ });
   for (let stage = 0; stage < 3; stage++) {
@@ -126,7 +126,7 @@ test('a manually resized terminal row retires the source minimum proof', async (
   const input = page.locator('input[type=file]').first();
   await input.setInputFiles(files.get(46)!.hwp);
   await page.getByRole('button', { name: 'Word 화면에서 편집', exact: true }).click();
-  await page.getByRole('button', { name: '편집본 만들기', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'HWP 읽기', exact: true })).not.toBeVisible({ timeout: 60000 });
   const editor = page.getByRole('textbox', { name: '문서 편집 영역', exact: true });
   const row = editor.locator('tr:not(.ProseMirror-widget)').nth(2);
   const cell = row.locator('td').first();

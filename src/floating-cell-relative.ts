@@ -4,6 +4,15 @@ import { imageFloating, imageOutsidePaper, recoverableCellImage } from './image-
 const paragraph = 'p,h1,h2,h3,h4,h5,h6';
 const originalMinimum = 'data-floating-cell-original-min-height';
 
+// In HWP a floating scan may occupy the padding of its own cell.
+// Only relax the paragraph width for an otherwise empty, single-picture row.
+export function hwpPictureFitsCell(img: HTMLImageElement, cell: HTMLElement, width: number, offset = 0) {
+  if (cell.closest('tr')?.dataset.hwpGridRow !== 'true' || !width || cell.textContent?.trim() ||
+      cell.querySelector('table') || cell.querySelectorAll('img[data-image-floating]').length !== 1) return false;
+  const inset = (parseFloat(getComputedStyle(cell).paddingLeft) || 0) + offset;
+  return img.closest('td,th') === cell && inset >= -.5 && width + inset <= cell.clientWidth + 1;
+}
+
 /** View-only reservations must shrink again when text or a drawing changes. */
 export function restoreCellPictureReservations(root: HTMLElement) {
   for (const block of root.querySelectorAll<HTMLElement>(`[${originalMinimum}]`)) {
@@ -37,8 +46,9 @@ export function cellRelativePicture(img: HTMLImageElement, root: HTMLElement) {
   const style = getComputedStyle(sheet);
   const bodyHeight = (Number(sheet.dataset.pageHeight) || parseFloat(style.height) || 1122.52) -
     paperInset(sheet.dataset.margin, 96) - paperInset(sheet.dataset.bottomMargin, 96);
-  if (!(width > 0 && height > 0 && offset >= 0 && offset + height <= bodyHeight + .5 &&
-      width <= owner.clientWidth + .5)) return;
+  if (!(width > 0 && height > 0 && offset >= 0 && offset + height <= bodyHeight + .5)) return;
+  if (width > owner.clientWidth + .5 && !(blocks.length === 1 && geometry.horizontalPosition.relative === 'column' &&
+      !geometry.horizontalPosition.align && !geometry.horizontalPosition.offset && hwpPictureFitsCell(img, cell, width))) return;
   return { cell, first: blocks[0], last: blocks.at(-1)!, offset, height };
 }
 

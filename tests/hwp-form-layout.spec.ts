@@ -1,5 +1,58 @@
 import { test, expect } from '@playwright/test';
 
+test('redrawing an anchored picture table keeps its resolved margins until the anchor changes', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { StudioTableView } = await import('/src/imported-format.ts');
+    const { layoutTableAnchors } = await import('/src/table-anchor.ts');
+    const root = document.createElement('div');
+    root.className = 'document-stack';
+    root.style.cssText = 'position:absolute;left:0;top:0;width:700px;padding-left:32px;zoom:1.25';
+    root.innerHTML = '<div class="tableWrapper"><table><tbody><tr><td><p><img width="60" height="30"/></p></td></tr></tbody></table></div>';
+    document.body.append(root);
+    try {
+      const dom = root.firstElementChild as HTMLElement, table = root.querySelector('table')!;
+      const attrs = { tableAnchor: { x: 3.81, y: 2, bottom: 3.77, horizontal: 'margin', reference: 'paragraph' } };
+      const apply = () => StudioTableView.prototype.applyFormat.call({ dom, table, node: { attrs } } as any);
+      apply(); layoutTableAnchors(root);
+      const initial = dom.style.cssText;
+      const positions = new Set<number>();
+      for (let i = 0; i < 5; i++) {
+        apply(); positions.add(table.getBoundingClientRect().x);
+        layoutTableAnchors(root); positions.add(table.getBoundingClientRect().x);
+      }
+      const stable = initial === dom.style.cssText && positions.size === 1;
+      attrs.tableAnchor.x = 14;
+      apply(); layoutTableAnchors(root);
+      return [stable, parseFloat(dom.style.marginLeft), parseFloat(dom.style.marginTop)];
+    } finally { root.remove(); }
+  });
+  expect(result).toEqual([true, 14, 2]);
+});
+
+test('a single HWP scan may extend into its own cell padding without consuming a neighbouring cell', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { cellRelativePicture, hwpPictureFitsCell } = await import('/src/floating-cell-relative.ts');
+    const table = document.createElement('table');
+    table.dataset.pageHeight = '1122';
+    table.style.cssText = 'position:absolute;table-layout:fixed;width:638px;border-spacing:0';
+    table.innerHTML = '<tr data-hwp-grid-row="true"><td style="padding:2px 7px"><p><img width="626" height="448"></p></td></tr>';
+    document.body.append(table);
+    try {
+      const img = table.querySelector('img')!;
+      img.dataset.imageFloating = JSON.stringify({ layoutInCell: true, wrap: { type: 1 },
+        horizontalPosition: { relative: 'column', offset: 0 }, verticalPosition: { relative: 'page', offset: 0 } });
+      const testWidth = (w: number) => { img.width = w; return !!cellRelativePicture(img, table); };
+      const widths = [626, 631, 642].map(testWidth);
+      const offsets = [-7, -12, 0].map(offset => hwpPictureFitsCell(img, table.rows[0].cells[0], 636, offset));
+      img.after('caption');
+      return [...widths, ...offsets, testWidth(626)];
+    } finally { table.remove(); }
+  });
+  expect(result).toEqual([true, true, false, true, false, false, false]);
+});
+
 test('measured HWP lines only tighten a small overflow and remain editable', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {

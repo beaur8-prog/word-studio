@@ -51,17 +51,14 @@ async function main() {
         stage = 'convert-analysis';
         const conversionStarted = Date.now();
         await reader.getByRole('button', { name: 'Word 화면에서 편집', exact: true }).click();
-        const panel = reader.getByRole('region', { name: '한글 편집 변환 안내' });
-        await panel.waitFor({ state: 'visible', timeout: 240000 });
-        const comparison = await panel.locator('strong').first().textContent();
-        const previewEstimate = comparison?.match(/Word 인쇄 (\d+)쪽/);
-        console.log('WINDOWS_NATIVE_ESTIMATE ' + item.id + ' ' + (previewEstimate?.[1] ?? 'unavailable'));
         stage = 'convert-editor-command';
         readyStarted = Date.now();
         rendererStarted = await page.evaluate(() => performance.now());
-        await panel.getByRole('button', { name: '편집본 만들기', exact: true }).click({ timeout: 90000 });
         stage = 'convert-editor-view';
         await reader.waitFor({ state: 'hidden', timeout: 360000 });
+        const comparison = await page.locator('.toast').filter({ hasText: 'Word 인쇄' }).textContent({ timeout: 10000 });
+        const previewEstimate = comparison?.match(/Word 인쇄 (\d+)쪽/);
+        console.log('WINDOWS_NATIVE_ESTIMATE ' + item.id + ' ' + (previewEstimate?.[1] ?? 'unavailable'));
         console.log('WINDOWS_NATIVE_CONVERT ' + item.id + ' ' + (Date.now() - conversionStarted));
       }
       stage = 'editor-title';

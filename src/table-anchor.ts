@@ -110,7 +110,10 @@ export function layoutTableAnchors(root: HTMLElement) {
     } else if (anchor.horizontal === 'margin') {
       horizontal += (parent.getBoundingClientRect().left - paper.left) / scale + (parseFloat(parentStyle.paddingLeft) || 0) + (parseFloat(parentStyle.borderLeftWidth) || 0);
     }
-    target.style.marginLeft = `${horizontal - (rect.left - paper.left) / scale + oldLeft}px`;
+    const delta = horizontal - (rect.left - paper.left) / scale;
+    // Chromium rounds layout units at fractional display scales. Do not
+    // feed a sub-layout-unit error back into the same margin indefinitely.
+    if (Math.abs(delta) > .02) target.style.marginLeft = `${oldLeft + delta}px`;
     const bodyTop = sheet.classList.contains('print-page') ? (root.getBoundingClientRect().top - paper.top) / scale : Number(sheet.dataset.margin) || 0;
     target.style.marginBottom = `${anchor.reference === 'paragraph' ? anchor.bottom : Math.max(anchor.bottom, bodyTop - anchor.y - table.getBoundingClientRect().height / scale)}px`;
   }

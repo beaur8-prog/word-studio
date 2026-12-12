@@ -375,7 +375,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
   const [printPreview, setPrintPreview] = useState<PrintLayout | null>(null);
   const [previewPreparing, setPreviewPreparing] = useState(false);
   const [hwpFile, setHwpFile] = useState<File | null>(null);
-  const [hwpOriginal, setHwpOriginal] = useState<File | null>(null);
+  const [hwpOriginal, setHwpOriginal] = useState<{ file: File; comparison: string; warnings: string[] } | null>(null);
   const [hwpExport, setHwpExport] = useState<(HwpExportFile & { resumeLayout(): void }) | null>(null);
   useEffect(() => () => hwpExport?.resumeLayout(), [hwpExport]);
   const [hwpOperation, setHwpOperation] = useState<HwpOperation>();
@@ -740,7 +740,11 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       report({ label: '편집 화면에 문서를 배치하는 중…' }); await paintHwpProgress(); signal?.throwIfAborted();
       // Recovery errors must remain visible after the original-view dialog closes.
       setHwpFile(null);
-      if (await loadDoc(doc)) { setHwpOriginal(original); notify('한글 편집본을 열었습니다. 파일 메뉴에서 DOCX·HWP·HWPX로 내보낼 수 있습니다.'); }
+      if (await loadDoc(doc)) {
+        const comparison = `원본 보기 ${source.originalPages}쪽 → Word 인쇄 ${source.editorPages}쪽`;
+        setHwpOriginal({ file: original, comparison, warnings: source.warnings });
+        notify(`한글 편집본을 열었습니다. ${comparison} · 파일 메뉴에서 변환 결과를 확인하세요.`);
+      }
     } catch (error) { if (!signal?.aborted) notify(`편집 변환 실패: ${error instanceof Error ? error.message : String(error)}`); }
     finally { setBusy(false); setHwpOperation(undefined); }
   };
@@ -2591,7 +2595,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
               ))}
               <button onClick={() => save('hwp')}>한글 문서로 내보내기 <small>HWP</small></button>
               <button onClick={() => save('hwpx')}>한글 표준 문서로 내보내기 <small>HWPX</small></button>
-              {hwpOriginal && <button onClick={() => { setFileMenu(false); setHwpFile(hwpOriginal); }}>한글 원본 보기</button>}
+              {hwpOriginal && <button onClick={() => { setFileMenu(false); setHwpFile(hwpOriginal.file); }}>한글 원본 보기</button>}
               <button onClick={() => save("html")}>HTML로 내보내기</button>
               <button onClick={() => save("txt")}>텍스트로 내보내기</button>
               <button onClick={() => { setFileMenu(false); updates.show(true); }}>업데이트 확인</button>
@@ -2609,6 +2613,13 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
               <span className="eyebrow">YOUR LOCAL WORKSPACE</span>
               <h1>문서에 담는 새로운 생각.</h1>
               <p>작성 중인 문서는 현재 PC에 자동으로 저장됩니다.</p>
+              {hwpOriginal && <section aria-label="한글 편집 변환 안내">
+                <details>
+                  <summary>한글 변환 결과 · {hwpOriginal.comparison}</summary>
+                  <p>변환 당시의 인쇄 미리보기 기준입니다. 편집 화면의 쪽 표시와 다를 수 있습니다. 한글 원본은 유지됩니다.</p>
+                  <ul>{hwpOriginal.warnings.map((warning, i) => <li key={i}>{warning}</li>)}</ul>
+                </details>
+              </section>}
               <section className="save-formats" aria-label="다른 형식으로 저장">
                 <h3>다른 형식으로 저장</h3>
                 <div className="format-cards">

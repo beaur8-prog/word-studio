@@ -25,9 +25,6 @@ async function main() {
       const reader = page.getByRole('dialog', { name: 'HWP 읽기', exact: true });
       await expect(reader.getByTestId('hwp-page')).toBeVisible({ timeout: 60000 });
       await reader.getByRole('button', { name: 'Word 화면에서 편집', exact: true }).click();
-      const panel = reader.getByRole('region', { name: '한글 편집 변환 안내' });
-      await expect(panel).toContainText('쪽 수 비교', { timeout: 60000 });
-      await panel.getByRole('button', { name: '편집본 만들기', exact: true }).click();
       // HWP and HWPX copies may have the same basename as the current editor.
       // Wait for the actual transition, not an already-matching title.
       await expect(reader).not.toBeVisible({ timeout: 60000 });

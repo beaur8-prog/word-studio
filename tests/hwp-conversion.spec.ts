@@ -16,11 +16,12 @@ for (const format of ['hwp', 'hwpx']) test(`${format}: custom paper, two columns
   const reader = page.getByRole('dialog', { name: 'HWP 읽기', exact: true });
   await expect(reader.getByTestId('hwp-page')).toBeVisible();
   await reader.getByRole('button', { name: 'Word 화면에서 편집', exact: true }).click();
-  const notice = reader.getByRole('region', { name: '한글 편집 변환 안내' });
-  await expect(notice).toBeVisible();
-  await expect(notice).toContainText('수식은 원래 모양');
-  await notice.getByRole('button', { name: '편집본 만들기', exact: true }).click();
   await expect(reader).not.toBeVisible();
+  await page.getByRole('button', { name: '파일', exact: true }).click();
+  const report = page.getByRole('region', { name: '한글 편집 변환 안내' });
+  await report.locator('summary').click();
+  await expect(report).toContainText('수식은 원래 모양');
+  await page.getByRole('button', { name: '← 문서로 돌아가기' }).click();
   const editor = page.locator('.tiptap');
   await expect(editor).toContainText('FIRST 한글'); await expect(editor).toContainText('SECOND 둘째 단'); await expect(editor).toContainText('THIRD 다음 쪽');
   await expect(editor.locator('img[alt="수식: a over b"]')).toHaveCount(1);

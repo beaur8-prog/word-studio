@@ -41,8 +41,7 @@
 .hwp-reader[data-android="true"] .hwp-sheet-space { margin-top: 10px; }
 .hwp-reader[data-android="true"] .android-hwp-tools { order: 2; }
 .hwp-reader[data-android="true"] .hwp-status { order: 3; font-size: 12px; }
-.hwp-reader[data-android="true"] .hwp-conversion-panel, .hwp-reader[data-android="true"] .hwp-progress-panel { overflow-y: auto; max-height: 45%; padding: 12px; }
-.hwp-reader[data-android="true"] .hwp-conversion-panel button { min-height: 48px; margin: 8px 0 0; }
+.hwp-reader[data-android="true"] .hwp-progress-panel { overflow-y: auto; max-height: 45%; padding: 12px; }
 .hwp-reader[data-android="true"] .android-hwp-message { font-size: 14px; padding: 8px 12px; margin: 0; }
 @media (min-width: 840px) {
   .android-sheet { inset: 12px 12px 12px auto; width: 380px; max-height: calc(var(--android-height, 100dvh) - 24px); border-radius: 12px; }

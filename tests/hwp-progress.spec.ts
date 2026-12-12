@@ -87,11 +87,8 @@ test('real HWP conversion displays measured stage progress, an hourglass and ela
   expect(counts.total).toBeGreaterThan(0); expect(counts.completed).toBeLessThanOrEqual(counts.total);
   await expect(progress).toContainText('(현재 단계)');
   await page.screenshot({ path: testInfo.outputPath('measured-conversion-progress.png') });
-  const review = reader.getByRole('region', { name: '한글 편집 변환 안내' });
-  await expect(review).toBeVisible({ timeout: 15000 });
+  await expect(reader).not.toBeVisible({ timeout: 15000 });
   await expect(progress).not.toBeVisible();
-  await review.getByRole('button', { name: '편집본 만들기', exact: true }).click();
-  await expect(reader).not.toBeVisible();
   await expect(page.locator('.tiptap')).toContainText('테이블 속 한글');
   await expect(page.getByRole('region', { name: 'HWP 처리 진행', exact: true })).toHaveCount(0);
   expect(errors).toEqual([]);

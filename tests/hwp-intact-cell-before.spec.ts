@@ -118,7 +118,7 @@ for (const format of ['hwp', 'hwpx'] as const)
     await input.setInputFiles({ name: 'Cell spacing.hwp', mimeType: 'application/octet-stream', buffer: Buffer.from(bytes) });
     const reader = page.getByRole('dialog', { name: 'HWP 읽기', exact: true });
     await reader.getByRole('button', { name: 'Word 화면에서 편집', exact: true }).click();
-    await reader.getByRole('button', { name: '편집본 만들기', exact: true }).click();
+    await expect(page.getByRole('dialog', { name: 'HWP 읽기', exact: true })).not.toBeVisible({ timeout: 60000 });
     const paragraph = page.getByRole('textbox', { name: '문서 편집 영역', exact: true }).locator('td p').filter({ hasText: confirmed[0] });
     await expect(paragraph).toHaveCSS('margin-top', '4px');
     await paragraph.click();

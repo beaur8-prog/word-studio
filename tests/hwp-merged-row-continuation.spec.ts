@@ -46,7 +46,7 @@ for (const format of ['hwp', 'hwpx']) test(`${format}: a row crossed by a vertic
   const file = page.locator('input[type=file]').first();
   await file.setInputFiles(fixtures[format]);
   await page.getByRole('button', { name: 'Word 화면에서 편집', exact: true }).click();
-  await page.getByRole('button', { name: '편집본 만들기', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'HWP 읽기', exact: true })).not.toBeVisible({ timeout: 60000 });
   const editor = page.getByRole('textbox', { name: '문서 편집 영역', exact: true });
   const paragraph = editor.locator('td > p').filter({ hasText: /^TARGET RIGHT 5[!]?$/ });
 

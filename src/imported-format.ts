@@ -308,10 +308,19 @@ export class StudioTableView extends TableView {
     if (inlineGrid || repeatedGrid && (centered === true || centered === 'inline' || centered === 'continuation'))
       this.table.dataset.hwpCenteredBorders = String(centered);
     else { delete this.table.dataset.hwpCenteredBorders; delete this.table.dataset.hwpCenteredBordersActive; }
-    if (anchor) this.table.dataset.tableAnchor = JSON.stringify(anchor);
-    else { delete this.table.dataset.tableAnchor; this.dom.style.marginTop = gap ? `${gap}px` : ''; }
-    this.dom.style.marginBottom = css('margin-bottom', this.node.attrs.tableSpacing);
-    this.dom.style.marginLeft = css('margin-left', this.node.attrs.tableIndent);
+    // A decoration-only redraw must not reset the margins just measured by
+    // layoutTableAnchors. Floating pictures would measure the unanchored
+    // table on the next frame and move it back on every subsequent redraw.
+    const key = anchor && JSON.stringify(anchor);
+    const positioned = key && !anchor.wrap && !anchor.overlay && this.table.dataset.tableAnchor === key;
+    if (key) {
+      if (this.table.dataset.tableAnchor !== key) this.table.dataset.tableAnchor = key;
+    } else delete this.table.dataset.tableAnchor;
+    if (!positioned) {
+      this.dom.style.marginTop = gap ? `${gap}px` : '';
+      this.dom.style.marginBottom = css('margin-bottom', this.node.attrs.tableSpacing);
+      this.dom.style.marginLeft = css('margin-left', this.node.attrs.tableIndent);
+    }
     this.table.style.marginLeft = !anchor && ['center', 'right'].includes(this.node.attrs.tableAlignment) ? 'auto' : '0';
     this.table.style.marginRight = !anchor && this.node.attrs.tableAlignment === 'center' ? 'auto' : '0';
   }

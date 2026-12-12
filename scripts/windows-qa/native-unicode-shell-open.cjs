@@ -79,7 +79,6 @@ async function main() {
       const reader = page.getByRole('dialog', { name: 'HWP 읽기', exact: true });
       await reader.getByTestId('hwp-page').waitFor({ state: 'visible', timeout: 75000 });
       await reader.getByRole('button', { name: 'Word 화면에서 편집', exact: true }).click();
-      await reader.getByRole('button', { name: '편집본 만들기', exact: true }).click({ timeout: 90000 });
       await reader.waitFor({ state: 'hidden', timeout: 90000 });
       await verifyEditor(item);
     }
