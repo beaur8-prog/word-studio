@@ -25,10 +25,12 @@ def verified_download(entry):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("group", choices=["word"] + [f"{label}-{n}" for label in ("hwp", "public") for n in range(1, 4)])
+    parser.add_argument("group", choices=["word", "public"] + [f"{label}-{n}" for label in ("hwp", "public") for n in range(1, 4)])
     parser.add_argument("directory", type=Path)
     parser.add_argument("--ids", help="Comma-separated subset for a targeted retry")
     args = parser.parse_args()
+    if args.group == "public" and not args.ids:
+        parser.error("the public collection requires explicit --ids or a numbered shard")
     sources = json.loads(Path(__file__).with_name("public-sources.json").read_text())
     label, _, part = args.group.partition("-")
     entries = sources[label]
