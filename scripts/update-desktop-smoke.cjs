@@ -91,8 +91,15 @@ async function run() {
     const editor = editorIn(window);
     await expect(editor).toHaveText('PRESERVE PREVIOUS NATIVE WORK');
     await expect(startupEditor).toHaveText('');
-    await expect(window.getByText('이 PC에 저장됨', { exact: true })).toBeVisible();
-    assert.equal((await window.evaluate(() => window.wordDesktop.readRecovery())).length, 1, 'Unused startup must not add a recovery entry.');
+    await expect(window.getByText('수정됨 · Ctrl+S', { exact: true })).toBeVisible();
+    const recoveryDocuments = () => startup.evaluate(async () =>
+      (await window.wordDesktop.readRecovery()).map(record => JSON.parse(record.current)));
+    await expect.poll(async () => (await recoveryDocuments()).length).toBe(2);
+    const documents = await recoveryDocuments();
+    assert.deepEqual(documents.find(doc => doc.id === previousDocument.id), previousDocument);
+    const recovered = documents.find(doc => doc.id !== previousDocument.id);
+    assert.equal(recovered.title, previousDocument.title, 'The unused startup window must not add a recovery entry.');
+    assert.deepEqual(recovered.content, previousDocument.content);
     await editor.fill('업데이트 중에도 보존할 문서 · Preserve this document');
     const before = await editor.innerText();
     await window.getByRole('button', { name: '파일', exact: true }).click();
