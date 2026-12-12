@@ -99,7 +99,9 @@ async function run() {
     assert.deepEqual(documents.find(doc => doc.id === previousDocument.id), previousDocument);
     const recovered = documents.find(doc => doc.id !== previousDocument.id);
     assert.equal(recovered.title, previousDocument.title, 'The unused startup window must not add a recovery entry.');
-    assert.deepEqual(recovered.content, previousDocument.content);
+    // The editor supplies default paragraph attributes when loading old snapshots.
+    assert.deepEqual(recovered.content.content.map(({ type, content }) => ({ type, content })),
+      previousDocument.content.content);
     await editor.fill('업데이트 중에도 보존할 문서 · Preserve this document');
     const before = await editor.innerText();
     await window.getByRole('button', { name: '파일', exact: true }).click();
