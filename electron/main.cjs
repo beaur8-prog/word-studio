@@ -30,12 +30,16 @@ const CHROME_THEMES = {
   light: { color: '#f3f3f3', symbolColor: '#242424', height: 40 },
 };
 
+// Keep the focused editor for application menu and OS file requests only.
+// IPC, keyboard shortcuts and printing always belong to their originating window.
 let mainWindow = null;
+const editors = new Map();
+const pendingCopies = new Map();
 const fileOpenRequests = new FileOpenRequests();
 let desktopReady = false;
 let nativeOperationPending = false;
 let chromeTheme = 'dark';
-let printBackgroundActive = false;
+let printingWindow = null;
 
 app.setName(PRODUCT_NAME);
 const customUserData = app.commandLine.getSwitchValue('user-data-dir');
@@ -66,10 +70,12 @@ function isTrustedURL(value) {
 }
 
 function requireTrustedSender(event) {
-  if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents ||
-      event.senderFrame !== mainWindow.webContents.mainFrame || !isTrustedURL(event.senderFrame.url)) {
+  const window = editors.get(event.sender);
+  if (!window || window.isDestroyed() || event.sender !== window.webContents ||
+      event.senderFrame !== window.webContents.mainFrame || !isTrustedURL(event.senderFrame.url)) {
     throw new Error('This operation is available only to the editor window.');
   }
+  return window;
 }
 
 function safeFilename(input, extension) {
@@ -91,10 +97,10 @@ function decodeFilePayload(payload) {
 }
 
 async function withNativeDialog(event, task) {
-  requireTrustedSender(event);
+  const window = requireTrustedSender(event);
   if (nativeOperationPending) throw new Error('Finish the current file or print dialog first.');
   nativeOperationPending = true;
-  try { return await task(); }
+  try { return await task(window); }
   finally { nativeOperationPending = false; notifyFileOpenRequests(); }
 }
 
@@ -131,10 +137,9 @@ async function preparePrint(contents) {
   })()`);
 }
 
-async function withWhitePrintBackground(task) {
-  const window = mainWindow;
+async function withWhitePrintBackground(window, task) {
   let printStyle;
-  printBackgroundActive = true;
+  printingWindow = window;
   // Chromium paints the native window color into the @page margin area.
   // A dark editor theme must never turn the exported paper margin black.
   window.setBackgroundColor('#ffffff');
@@ -143,7 +148,7 @@ async function withWhitePrintBackground(task) {
     return await task();
   }
   finally {
-    printBackgroundActive = false;
+    printingWindow = null;
     if (!window.isDestroyed()) {
       if (printStyle) await window.webContents.removeInsertedCSS(printStyle).catch(() => {});
       window.setBackgroundColor(CHROME_THEMES[chromeTheme].color);
@@ -251,10 +256,31 @@ function installIPC() {
     }
     return updates.getState();
   });
-  ipcMain.handle('word-studio:take-requested-file', (event, ...args) => {
+  ipcMain.handle('word-studio:open-hwp-copy', (event, payload) => {
     requireTrustedSender(event);
+    const limits = require('./document-limits.json');
+    if (typeof payload?.name !== 'string' || payload.name.length > 1024 || !/\.hwpx?$/i.test(payload.name) ||
+        !(payload.data instanceof Uint8Array) || payload.data.byteLength > limits.documentFileBytes ||
+        typeof payload.conversion !== 'string' || Buffer.byteLength(payload.conversion) > limits.studioDocumentBytes)
+      throw new TypeError('새 창에서 열 수 없는 한글 문서입니다.');
+    return createWindow({ name: payload.name, data: payload.data, conversion: payload.conversion });
+  });
+  ipcMain.handle('word-studio:hwp-copy-ready', (event, success) => {
+    const window = requireTrustedSender(event);
+    const copy = pendingCopies.get(window);
+    if (!copy || copy.file) throw new Error('잘못된 편집 창입니다.');
+    copy.finish(success === true);
+  });
+  ipcMain.handle('word-studio:take-requested-file', (event, ...args) => {
+    const window = requireTrustedSender(event);
     if (args.length) throw new TypeError('파일 열기 요청에는 경로나 인수가 필요하지 않습니다.');
-    if (!fileOpenRequests.size || nativeOperationPending) return null;
+    const copy = pendingCopies.get(window);
+    if (copy) {
+      const file = copy.file;
+      copy.file = null;
+      return file;
+    }
+    if (window !== mainWindow || !fileOpenRequests.size || nativeOperationPending) return null;
     return withNativeDialog(event, () => readDocumentFile(fileOpenRequests.take()));
   });
   ipcMain.handle('word-studio:copy-text', (event, text) => {
@@ -273,18 +299,18 @@ function installIPC() {
   ipcMain.handle('word-studio:save-recovery', (event, serialized) => { requireTrustedSender(event); return recovery.save(serialized); });
   ipcMain.on('word-studio:set-theme', (event, theme) => {
     try {
-      requireTrustedSender(event);
+      const window = requireTrustedSender(event);
       if (theme !== 'dark' && theme !== 'light') return;
       chromeTheme = theme;
-      if (process.platform === 'win32') mainWindow.setTitleBarOverlay(CHROME_THEMES[theme]);
-      if (!printBackgroundActive) mainWindow.setBackgroundColor(CHROME_THEMES[theme].color);
+      if (process.platform === 'win32') window.setTitleBarOverlay(CHROME_THEMES[theme]);
+      if (window !== printingWindow) window.setBackgroundColor(CHROME_THEMES[theme].color);
     } catch { /* Invalid frames cannot change window chrome. */ }
   });
 
-  ipcMain.handle('word-studio:save-file', (event, payload) => withNativeDialog(event, async () => {
+  ipcMain.handle('word-studio:save-file', (event, payload) => withNativeDialog(event, async window => {
     const file = decodeFilePayload(payload);
     const directory = await fileDirectory.current();
-    const result = await fileDialogs.save(mainWindow, {
+    const result = await fileDialogs.save(window, {
       title: `${FORMAT_NAMES[file.extension]} 저장`,
       defaultPath: directory ? path.join(directory, file.name) : file.name,
       filters: [{ name: FORMAT_NAMES[file.extension], extensions: [file.extension] }],
@@ -296,8 +322,8 @@ function installIPC() {
     return true;
   }));
 
-  ipcMain.handle('word-studio:open-file', event => withNativeDialog(event, async () => {
-    const result = await fileDialogs.open(mainWindow, {
+  ipcMain.handle('word-studio:open-file', event => withNativeDialog(event, async window => {
+    const result = await fileDialogs.open(window, {
       title: '문서 열기',
       defaultPath: await fileDirectory.current(),
       filters: [{ name: '지원하는 문서', extensions: [...OPEN_EXTENSIONS] },
@@ -311,30 +337,30 @@ function installIPC() {
     return readDocumentFile(result.filePaths[0]);
   }));
 
-  ipcMain.handle('word-studio:export-pdf', (event, payload) => withNativeDialog(event, async () => {
+  ipcMain.handle('word-studio:export-pdf', (event, payload) => withNativeDialog(event, async window => {
     if (!payload || typeof payload.name !== 'string') throw new TypeError('The PDF is missing a name.');
     const options = pdfOptions(payload);
     const directory = await fileDirectory.current();
     const name = safeFilename(payload.name, 'pdf');
-    const result = await fileDialogs.save(mainWindow, {
+    const result = await fileDialogs.save(window, {
       title: 'PDF 문서 (.pdf) 저장', defaultPath: directory ? path.join(directory, name) : name,
       filters: [{ name: 'PDF 문서 (.pdf)', extensions: ['pdf'] }],
       properties: ['createDirectory', 'showOverwriteConfirmation'],
     });
     if (result.canceled || !result.filePath) return false;
-    const data = await withWhitePrintBackground(async () => {
-      await preparePrint(mainWindow.webContents);
-      return mainWindow.webContents.printToPDF(options);
+    const data = await withWhitePrintBackground(window, async () => {
+      await preparePrint(window.webContents);
+      return window.webContents.printToPDF(options);
     });
     await atomicWrite(result.filePath, data);
     await fileDirectory.rememberFile(result.filePath);
     return true;
   }));
 
-  ipcMain.handle('word-studio:print', event => withNativeDialog(event, () => withWhitePrintBackground(async () => {
-    await preparePrint(mainWindow.webContents);
+  ipcMain.handle('word-studio:print', event => withNativeDialog(event, window => withWhitePrintBackground(window, async () => {
+    await preparePrint(window.webContents);
     return new Promise((resolve, reject) => {
-      mainWindow.webContents.print({ silent: false, printBackground: true }, (success, reason) => {
+      window.webContents.print({ silent: false, printBackground: true }, (success, reason) => {
         if (success) resolve(true);
         else if (/cancel/i.test(reason || '')) resolve(false);
         else reject(new Error(reason || 'The document could not be printed.'));
@@ -370,8 +396,8 @@ function hardenSession() {
   });
 }
 
-async function createWindow() {
-  mainWindow = new BrowserWindow({
+async function createWindow(file) {
+  const win = new BrowserWindow({
     width: 1540, height: 1000, minWidth: 1080, minHeight: 720, title: PRODUCT_NAME,
     icon: path.join(__dirname, process.platform === 'linux' ? 'WordStudio.png' : 'WordStudio.ico'),
     backgroundColor: CHROME_THEMES[chromeTheme].color, show: false,
@@ -383,9 +409,30 @@ async function createWindow() {
       navigateOnDragDrop: false, webviewTag: false, spellcheck: true,
     },
   });
-  if (process.platform === 'win32') mainWindow.setMenuBarVisibility(false);
-  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  mainWindow.webContents.on('before-input-event', (event, input) => {
+  editors.set(win.webContents, win);
+  const contents = win.webContents;
+  if (!file) mainWindow = win;
+  win.on('focus', () => {
+    mainWindow = win;
+    notifyFileOpenRequests();
+  });
+  // The initiating document stays open until the new renderer has accepted
+  // its own copy. Never put the transfer in the shared shell-open queue.
+  const ready = file && new Promise(resolve => {
+    const finish = success => {
+      if (!pendingCopies.delete(win)) return;
+      clearTimeout(timer);
+      contents.removeListener('render-process-gone', failed);
+      resolve(success);
+    };
+    const failed = () => finish(false);
+    const timer = setTimeout(failed, 120000);
+    pendingCopies.set(win, { file, finish });
+    contents.once('render-process-gone', failed);
+  });
+  if (process.platform === 'win32') win.setMenuBarVisibility(false);
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('before-input-event', (event, input) => {
     const primaryModifier = process.platform === 'darwin' ? input.meta : input.control;
     if (input.type !== 'keyDown' || !primaryModifier || input.alt) return;
     const key = input.key.toLowerCase();
@@ -395,12 +442,12 @@ async function createWindow() {
     // Consume the key before both the DOM shortcut and the native accelerator
     // can handle it, then dispatch one shared renderer action.
     event.preventDefault();
-    if (!input.isAutoRepeat) sendMenuAction(action);
+    if (!input.isAutoRepeat) contents.send('word-studio:menu', action);
   });
-  mainWindow.webContents.on('will-navigate', (event, url) => { if (!isTrustedURL(url)) event.preventDefault(); });
-  mainWindow.webContents.on('will-attach-webview', event => event.preventDefault());
-  mainWindow.webContents.on('will-prevent-unload', event => {
-    const response = dialog.showMessageBoxSync(mainWindow, {
+  win.webContents.on('will-navigate', (event, url) => { if (!isTrustedURL(url)) event.preventDefault(); });
+  win.webContents.on('will-attach-webview', event => event.preventDefault());
+  win.webContents.on('will-prevent-unload', event => {
+    const response = dialog.showMessageBoxSync(win, {
       type: 'warning', title: 'Close Word Studio?', message: 'Some changes may not have been saved.',
       detail: 'Keep editing to save your document, or close without saving the pending changes.',
       buttons: ['Keep Editing', 'Close Without Saving'], defaultId: 0, cancelId: 0, noLink: true,
@@ -408,12 +455,28 @@ async function createWindow() {
     if (response === 1) event.preventDefault();
     else void updates.cancelInstall();
   });
-  mainWindow.on('closed', () => { mainWindow = null; });
-  mainWindow.once('ready-to-show', () => mainWindow?.show());
+  win.on('closed', () => {
+    editors.delete(contents);
+    pendingCopies.get(win)?.finish(false);
+    if (mainWindow === win) {
+      mainWindow = [...editors.values()].find(other => !pendingCopies.has(other)) ?? null;
+      notifyFileOpenRequests();
+    }
+  });
+  if (!file) win.once('ready-to-show', () => { if (!win.isDestroyed()) win.show(); });
   try {
-    if (IS_DEV) await mainWindow.loadURL(DEV_URL);
-    else await mainWindow.loadFile(INDEX_PATH);
+    if (IS_DEV) await win.loadURL(DEV_URL);
+    else await win.loadFile(INDEX_PATH);
+    if (file) {
+      if (!await ready || win.isDestroyed()) throw new Error('새 편집 창을 열지 못했습니다.');
+      win.show();
+      win.focus();
+    }
   } catch (error) {
+    if (file) {
+      if (!win.isDestroyed()) win.destroy();
+      throw error;
+    }
     dialog.showErrorBox('Word Studio could not start', IS_DEV
       ? 'Start the development server with npm run dev, then run npm start -- --dev.'
       : `The editor could not be loaded. Rebuild with npm run build.\n\n${error.message}`);

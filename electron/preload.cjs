@@ -45,6 +45,8 @@ contextBridge.exposeInMainWorld('wordDesktop', Object.freeze({
     return () => fileOperationListeners.delete(callback);
   },
   takeRequestedFile: () => ipcRenderer.invoke('word-studio:take-requested-file'),
+  openHwpCopy: payload => ipcRenderer.invoke('word-studio:open-hwp-copy', payload),
+  hwpCopyReady: success => ipcRenderer.invoke('word-studio:hwp-copy-ready', success),
   onOpenRequested: callback => {
     if (typeof callback !== 'function') throw new TypeError('A file-open callback is required.');
     const listener = () => callback();

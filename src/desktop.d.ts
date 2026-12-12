@@ -34,7 +34,9 @@ declare global {
       }): Promise<boolean>;
       openFile(): Promise<{ name: string; data: Uint8Array } | null>;
       onFileOperation?: (callback: (operation: NativeFileOperation | null) => void) => () => void;
-      takeRequestedFile?: () => Promise<{ name: string; data: Uint8Array } | null>;
+      takeRequestedFile?: () => Promise<{ name: string; data: Uint8Array; conversion?: string } | null>;
+      openHwpCopy?: (payload: { name: string; data: Uint8Array; conversion: string }) => Promise<void>;
+      hwpCopyReady?: (success: boolean) => Promise<void>;
       onOpenRequested?: (callback: () => void) => () => void;
       exportPdf(payload: {
         name: string;

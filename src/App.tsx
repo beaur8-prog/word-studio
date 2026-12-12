@@ -387,7 +387,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     nativeFileOperation.current = operation; setFileOperation(operation);
   }), []);
   const [openRequestVersion, setOpenRequestVersion] = useState(0);
-  const [requestedFile, setRequestedFile] = useState<{ name: string; data: Uint8Array } | null>(null);
+  const [requestedFile, setRequestedFile] = useState<{ name: string; data: Uint8Array; conversion?: string } | null>(null);
   const takingRequestedFile = useRef(false);
   const openingRequestedFile = useRef(false);
   const [failedTransition, setFailedTransition] = useState<StudioDocument | null>(null);
@@ -728,6 +728,10 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       setBusy(false);
     }
   };
+  const showHwpResult = (file: File, comparison: string, warnings: string[]) => {
+    setHwpOriginal({ file, comparison, warnings });
+    notify(`한글 편집본을 열었습니다. ${comparison} · 파일 메뉴에서 변환 결과를 확인하세요.`);
+  };
   const editHwp = async (source: EditableHwp, signal?: AbortSignal) => {
     if (!hwpFile) return;
     const startedAt = Date.now();
@@ -738,14 +742,23 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       report({ label: '편집 화면에 넣을 문서와 서식을 준비하는 중…' }); await paintHwpProgress(); signal?.throwIfAborted();
       const doc = validateDocument(importEditableHwp(source, original.name));
       report({ label: '편집 화면에 문서를 배치하는 중…' }); await paintHwpProgress(); signal?.throwIfAborted();
+      const comparison = `원본 보기 ${source.originalPages}쪽 → Word 인쇄 ${source.editorPages}쪽`;
+      if (window.wordDesktop?.openHwpCopy && !unusedStartupDocument(currentRef.current)) {
+        const data = new Uint8Array(await original.arrayBuffer());
+        signal?.throwIfAborted();
+        await window.wordDesktop.openHwpCopy({ name: original.name, data,
+          conversion: JSON.stringify({ doc, comparison, warnings: source.warnings }) });
+        setHwpFile(null);
+        return;
+      }
       // Recovery errors must remain visible after the original-view dialog closes.
       setHwpFile(null);
-      if (await loadDoc(doc)) {
-        const comparison = `원본 보기 ${source.originalPages}쪽 → Word 인쇄 ${source.editorPages}쪽`;
-        setHwpOriginal({ file: original, comparison, warnings: source.warnings });
-        notify(`한글 편집본을 열었습니다. ${comparison} · 파일 메뉴에서 변환 결과를 확인하세요.`);
-      }
-    } catch (error) { if (!signal?.aborted) notify(`편집 변환 실패: ${error instanceof Error ? error.message : String(error)}`); }
+      if (await loadDoc(doc)) showHwpResult(original, comparison, source.warnings);
+    } catch (error) {
+      if (signal?.aborted) return;
+      if (window.wordDesktop?.openHwpCopy && !unusedStartupDocument(currentRef.current)) throw error;
+      notify(`편집 변환 실패: ${error instanceof Error ? error.message : String(error)}`);
+    }
     finally { setBusy(false); setHwpOperation(undefined); }
   };
   const open = async () => {
@@ -781,7 +794,18 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     openingRequestedFile.current = true;
     // Reuse import, HWP original view and recovery-failure protection. Check
     // current state after disk I/O, including edits made while bytes were read.
-    void readFile(new File([new Uint8Array(requestedFile.data)], requestedFile.name)).finally(() => {
+    const accept = async () => {
+      const file = new File([new Uint8Array(requestedFile.data)], requestedFile.name);
+      if (requestedFile.conversion === undefined) return readFile(file);
+      let loaded = false;
+      try {
+        const { doc, comparison, warnings } = JSON.parse(requestedFile.conversion);
+        if (!unusedStartupDocument(currentRef.current) || !await loadDoc(doc)) return;
+        showHwpResult(file, comparison, warnings);
+        loaded = true;
+      } finally { await window.wordDesktop?.hwpCopyReady?.(loaded); }
+    };
+    void accept().catch(() => notify('새 창에서 문서를 열지 못했습니다.')).finally(() => {
       openingRequestedFile.current = false;
       setRequestedFile(null);
       setOpenRequestVersion(version => version + 1);

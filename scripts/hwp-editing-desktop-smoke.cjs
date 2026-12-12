@@ -13,23 +13,35 @@ async function main() {
   const app = await electron.launch({ executablePath: packaged || require('electron'), args: [...(packaged ? [] : [root]), '--user-data-dir=' + path.join(directory, 'profile')], env });
   const close = await require('./native-smoke-lifetime.cjs')(app, 'HWP editing');
   try {
-    const page = await app.firstWindow(), errors = [], reports = [];
+    const first = await app.firstWindow(), errors = [], reports = [];
+    let page = first;
     let largeDocument;
     page.on('pageerror', error => errors.push(error.message));
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.locator('.tiptap').fill('NATIVE HWP EDITING — disposable test document');
     await expect(page.getByText('이 PC에 저장됨', { exact: true })).toBeVisible();
+    await page.keyboard.press('End');
+    await page.keyboard.insertText(' undo-marker');
+    await expect(page.locator('.tiptap')).toContainText('undo-marker');
     const open = async file => {
+      const previous = page;
+      const contents = await previous.locator('.tiptap').first().textContent();
       await app.evaluate(({ dialog }, value) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [value] }); }, file);
       await page.keyboard.press('ControlOrMeta+o');
       const reader = page.getByRole('dialog', { name: 'HWP 읽기', exact: true });
       await expect(reader.getByTestId('hwp-page')).toBeVisible({ timeout: 60000 });
+      const next = app.waitForEvent('window', { timeout: 90000 });
       await reader.getByRole('button', { name: 'Word 화면에서 편집', exact: true }).click();
+      page = await next;
+      page.on('pageerror', error => errors.push(error.message));
       // HWP and HWPX copies may have the same basename as the current editor.
       // Wait for the actual transition, not an already-matching title.
       await expect(reader).not.toBeVisible({ timeout: 60000 });
+      assert.equal(await previous.locator('.tiptap').first().textContent(), contents);
+      if (!first.isClosed()) await expect(first.locator('.tiptap')).toContainText('NATIVE HWP EDITING');
+      await page.bringToFront();
       await expect(page.getByRole('region', { name: 'HWP 처리 진행', exact: true })).toHaveCount(0, { timeout: 60000 });
-      await expect(page.getByRole('textbox', { name: '문서 제목', exact: true })).toHaveValue(path.basename(file).replace(/\.(hwp|hwpx)$/i, ''));
+      await expect(page.getByRole('textbox', { name: '문서 제목', exact: true })).toHaveValue(path.basename(file).replace(/\.(hwp|hwpx)$/i, ''), { timeout: 60000 });
     };
     await open(path.join(root, 'tests/fixtures/hwp/reader.hwp'));
     await page.locator('.tiptap td').filter({ hasText: '테이블 속 한글' }).locator('p').first().fill('NATIVE 편집한 표 2026');
@@ -65,6 +77,19 @@ async function main() {
       await expect(page.locator('.tiptap table')).toHaveCount(1);
       reports.push({ format, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), file });
     }
+    await first.bringToFront();
+    await first.locator('.tiptap').focus();
+    await first.keyboard.press('ControlOrMeta+z');
+    await expect(first.locator('.tiptap')).not.toContainText('undo-marker');
+    await expect(first.locator('.tiptap')).toContainText('NATIVE HWP EDITING');
+    await expect(first.getByText('이 PC에 저장됨', { exact: true })).toBeVisible();
+    await first.close();
+    await page.bringToFront();
+    await expect(page.locator('.tiptap')).toContainText('NATIVE 편집한 표 2026');
+    const independent = path.join(directory, 'independent.wordstudio');
+    await app.evaluate(({ dialog }, filePath) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath }); }, independent);
+    await page.keyboard.press('ControlOrMeta+s');
+    await expect.poll(async () => fs.readFile(independent, 'utf8').catch(() => '')).toContain('NATIVE 편집한 표 2026');
     if (process.env.HWP_LARGE_FIXTURE_JSON) {
       const fixture = JSON.parse(await fs.readFile(process.env.HWP_LARGE_FIXTURE_JSON, 'utf8'));
       await open(path.resolve(fixture.files.hwp.file));

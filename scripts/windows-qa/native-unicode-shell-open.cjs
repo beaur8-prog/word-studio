@@ -61,26 +61,30 @@ async function main() {
   const app = await _electron.launch({ executablePath: executable, args: ['--user-data-dir=' + profile, docx.path], env });
   const close = await smokeLifetime(app, 'Unicode shell open');
   try {
-    const page = await app.firstWindow();
-    const title = page.locator('.topbar').getByRole('textbox', { name: '문서 제목', exact: true });
-    const editor = page.locator('.document-stack .tiptap').first();
-    const busy = page.locator('.busy-indicator');
-    const verifyEditor = async item => {
+    const first = await app.firstWindow();
+    let page = first;
+    const verifyEditor = async (item, count) => {
+      const title = page.locator('.topbar').getByRole('textbox', { name: '문서 제목', exact: true });
+      const editor = page.locator('.document-stack .tiptap').first();
+      const busy = page.locator('.busy-indicator');
       await expect(title).toHaveValue(item.name, { timeout: 90000 });
       await busy.waitFor({ state: 'hidden', timeout: 90000 });
       await expect(editor).toContainText(item.text);
       const windows = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length);
-      if (windows !== 1) throw Error('A second editor window was opened');
+      if (windows !== count) throw Error('Unexpected number of editor windows: ' + windows);
+      await expect(first.locator('.document-stack .tiptap').first()).toContainText(docx.text);
       console.log('WINDOWS_UNICODE_SHELL_OPEN ' + JSON.stringify({ extension: item.ext.toLowerCase(), windows, title: true, text: true }));
     };
-    await verifyEditor(docx);
+    await verifyEditor(docx, 1);
     for (const [index, item] of hangul.entries()) {
       await launchAssociation(executable, profile, index ? item.filename : item.path, folder, env);
       const reader = page.getByRole('dialog', { name: 'HWP 읽기', exact: true });
       await reader.getByTestId('hwp-page').waitFor({ state: 'visible', timeout: 75000 });
+      const next = app.waitForEvent('window', { timeout: 90000 });
       await reader.getByRole('button', { name: 'Word 화면에서 편집', exact: true }).click();
+      page = await next;
       await reader.waitFor({ state: 'hidden', timeout: 90000 });
-      await verifyEditor(item);
+      await verifyEditor(item, index + 2);
     }
   } finally { await close(); }
 }
