@@ -1,6 +1,6 @@
 # Word Studio
 
-[문서 모음](#문서-모음) · [사용 안내](doc/USER_GUIDE.md) · [API와 MCP 설계](doc/WORD_STUDIO_API_MCP_DESIGN.md)
+[문서 모음](#문서-모음) · [사용 안내](doc/USER_GUIDE.md) · [내부 API](doc/WORD_INTERNAL_API.md) · [MCP 설계](doc/WORD_STUDIO_API_MCP_DESIGN.md)
 
 Windows·macOS·Linux용 로컬 문서 편집기입니다. 한국어 리본, 서식 편집, 표·그림·메모, DOCX 변환과 PDF 출력을 제공합니다. Microsoft Word의 화면과 배포 파일 구조를 관찰해 독립적으로 구현했습니다.
 
@@ -123,6 +123,7 @@ DOCX의 머리글·바닥글 참조가 생략된 구역은 이전 구역의 같�
 | 문서 | 주요 내용 |
 |---|---|
 | [사용 안내](doc/USER_GUIDE.md) | 설치, 사용법, 버전별 변경 내역 |
+| [워드 내부 API 구조](doc/WORD_INTERNAL_API.md) | 찾기·바꾸기 호출 예시, 기능별 명령 대응표, 변경안 검증과 실행 취소, 이관 순서 |
 | [문서 편집 API와 MCP 연동 설계](doc/WORD_STUDIO_API_MCP_DESIGN.md) | 여러 창에서 대상 문서 선택, 현재 쪽과 선택 영역 조회, 대화형 수정과 실행 취소, 출력 검증을 위한 구현 전 제안 |
 | [Android UI 계획](doc/ANDROID_MOBILE_UI_PLAN.md) | 모바일 화면 구성과 입력 방식 |
 | [검증 기록](doc/VALIDATION.md) | 기능별 시험 방법과 검증 범위 |

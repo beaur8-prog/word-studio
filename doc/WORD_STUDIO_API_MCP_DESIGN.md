@@ -2,7 +2,7 @@
 
 **설계 초안 v0.1 · 2026-12-12 · 검토 기준 [main ae9b815](https://github.com/beaur8-prog/word-studio/tree/ae9b815514790bb53738d33272d7dc533337bb98)**
 
-이 문서는 향후 구현할 동작과 인터페이스를 제안한다. 현재 배포본에는 아래 API, MCP 서버, 연결 설정이 없다. 도구 이름과 호출 예시는 검토용 계약이다.
+이 문서는 향후 외부에 제공할 동작과 인터페이스를 제안한다. 현재 소스의 [워드 내부 API](WORD_INTERNAL_API.md)는 찾기와 바꾸기에 먼저 적용했다. 아래 MCP 서버, 연결 설정과 외부 호출 예시는 구현 전 제안이다.
 
 [문서와 현재 쪽 찾기](#context) · [문서 API](#document-api) · [대화형 수정](#edit) · [MCP 예시](#examples) · [출력 검증](#layout) · [구현 순서](#roadmap)
 

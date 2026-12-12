@@ -10,7 +10,8 @@ const escapeHtml = (text: string) => { const el = document.createElement('span')
 import { EditorContent, useEditor } from "@tiptap/react";
 import { generateJSON } from "@tiptap/core";
 import { EditorState } from '@tiptap/pm/state';
-import { DocumentHistory, documentMetadata, changeDocumentMetadata, dispatchHistoryEvent } from './document-history';
+import { DocumentHistory, documentMetadata, changeDocumentMetadata } from './document-history';
+import { createWordApi } from './api';
 import { wordLayoutOptions } from './word-trailing-spaces';
 import {
   Save,
@@ -1149,23 +1150,8 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     });
     return { text, words, headings };
   }, [editor, editorDocument]);
-  const matches = useMemo(() => {
-    const matches: { from: number; to: number; preview: string }[] = [];
-    if (!query) return matches;
-    const needle = query.toLocaleLowerCase();
-    editorDocument?.descendants((node, pos) => {
-      if (!node.isTextblock) return;
-      const value = node.textBetween(0, node.content.size, "\n", "\ufffc");
-      const folded = value.toLocaleLowerCase();
-      let index = folded.indexOf(needle);
-      while (index >= 0) {
-        matches.push({ from: pos + 1 + index, to: pos + 1 + index + query.length, preview: value });
-        index = folded.indexOf(needle, index + query.length);
-      }
-      return false;
-    });
-    return matches;
-  }, [editorDocument, query]);
+  const word = useMemo(() => editor && createWordApi(editor), [editor]);
+  const matches = useMemo(() => word?.read.find(query) ?? [], [word, editorDocument, query]);
   useLayoutEffect(() => {
     const match = matches[findIndex];
     if (!editor || !navigation || navTab === '제목' || !match || !CSS.highlights || typeof Highlight === 'undefined') return;
@@ -1190,14 +1176,19 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       .run();
   };
   const replaceMatch = (all = false) => {
-    if (!matches.length) return;
-    const tr = editor.state.tr;
-    const targets = all
-      ? [...matches].reverse()
-      : [matches[Math.max(0, Math.min(findIndex, matches.length - 1))]];
-    for (const m of targets) tr.insertText(replace, m.from, m.to);
-    dispatchHistoryEvent(editor, tr);
-    notify(`${targets.length}개 항목을 바꿨습니다`);
+    if (!word || !matches.length) return;
+    const index = Math.max(0, Math.min(findIndex, matches.length - 1));
+    const plan = word.edits.plan([all
+      ? { op: 'word.replaceMatches', results: matches, expectedCount: matches.length, text: replace }
+      : { op: 'word.replaceText', results: matches, index, expectedText: matches[index].text, text: replace }
+    ]);
+    const result = plan.ok ? word.edits.commit(plan.value) : plan;
+    if (!result.ok) {
+      if (result.code === 'EDITOR_BUSY') return notify('입력을 마친 뒤 다시 시도하세요.');
+      if (result.code === 'READ_ONLY') return notify('편집 모드에서 바꿀 수 있습니다.');
+      return notify('문서가 변경되었습니다. 검색 결과를 다시 확인하세요.');
+    }
+    notify(`${result.value.changedCount}개 항목을 바꿨습니다`);
   };
   const setIndent = (delta: number) => {
     const type = editor.isActive("heading") ? "heading" : "paragraph";
