@@ -203,8 +203,25 @@ export function fitMeasuredHwpLines(root: HTMLElement) {
         const actual = copy.getBoundingClientRect().width;
         const gap = (ink - actual) / length;
         const prefix = runs.length === 1 ? runs[0].textContent?.match(/^ {24,}/)?.[0].length ?? 0 : 0;
-        const tolerance = prefix > length * .7 && ink > actual ? .45 : .18;
-        if (Math.abs(gap) <= 2.5 && Math.abs(ink - actual) <= actual * tolerance && Math.abs(gap) > .02) {
+        // Electron and the browser may choose different fallback glyphs.
+        // For a padded label, make up the lost advance on the spaces alone.
+        if (prefix > length * .7 && ink > actual && ink - actual <= prefix * 4 &&
+            runs[0].childNodes.length === 1 && runs[0].firstChild instanceof Text) {
+          const text = runs[0].firstChild.data;
+          const spaces = text.length - text.replaceAll(' ', '').length;
+          const tracking = (parseFloat(runs[0].style.letterSpacing) || 0) + (ink - actual) / spaces;
+          const parts = text.match(/ +|[^ ]+/g)!;
+          runs[0].replaceWith(...parts.map(part => {
+            const span = runs[0].cloneNode(false) as HTMLElement;
+            span.textContent = part;
+            if (part.startsWith(' ')) span.style.letterSpacing = tracking.toFixed(3) + 'px';
+            return span;
+          }));
+          continue;
+        }
+        const heading = p.style.textAlign === 'center' && parseFloat(getComputedStyle(copy).fontSize) >= 20 && gap > 0;
+        if (Math.abs(gap) <= (heading ? 4 : 2.5) &&
+            Math.abs(ink - actual) <= actual * (heading ? .25 : .18) && Math.abs(gap) > .02) {
           for (const run of runs) run.style.letterSpacing = ((parseFloat(run.style.letterSpacing) || 0) + gap).toFixed(3) + 'px';
           continue;
         }

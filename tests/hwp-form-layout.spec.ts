@@ -137,6 +137,27 @@ test('a page-anchored scan touching its HWP cell does not split the preceding he
   expect(result).toEqual(['TD', 0]);
 });
 
+test('native advances recover a narrow fallback heading and adjust only the padding of a label', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { fitMeasuredHwpLines } = await import('/src/hwp/editing.ts');
+    const root = document.createElement('div');
+    document.body.append(root);
+    const text = ' '.repeat(40) + 'Name';
+    root.innerHTML = '<p style="text-align:center;font:26px monospace;width:max-content"><span style="font-size:26px">Heading</span></p>' +
+      '<p style="font:16px monospace;white-space:pre;width:max-content"><span style="font-size:16px">' + text + '</span></p>';
+    const [heading, label] = root.querySelectorAll('p');
+    const target = heading.getBoundingClientRect().width + 21;
+    heading.dataset.hwpFitLine = '600 1 ' + target;
+    label.dataset.hwpFitLine = '600 1 ' + (label.getBoundingClientRect().width + 120);
+    fitMeasuredHwpLines(root);
+    const ok = Math.abs(heading.getBoundingClientRect().width - target) < 1;
+    root.remove();
+    return [ok, label.textContent === text, label.children.length, label.lastElementChild?.textContent];
+  });
+  expect(result).toEqual([true, true, 2, 'Name']);
+});
+
 test('measured HWP lines only tighten a small overflow and remain editable', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {
