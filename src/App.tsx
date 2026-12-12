@@ -1016,6 +1016,10 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       if (document.querySelector('.hwp-conversion-dialog[open]')) return;
       if (document.querySelector('.save-failure-dialog[open]')) return;
       if (e.key === "Escape") {
+        if (outputLayout.current && !fileActionPending.current && !overlays.current.modal && !overlays.current.command) {
+          closePreview();
+          return;
+        }
         setModal(null);
         setCommand(false);
         setFileMenu(false);
@@ -1263,9 +1267,15 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
           {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
         </IconButton>
       </header>
-      <nav className="tabs" aria-label="리본 메뉴">
+      <nav className="tabs" aria-label="리본 메뉴" onClick={(event) => {
+        // File and Export toggle the same panel. All other ribbon actions
+        // should take effect on the first click, including the mode dropdown.
+        if (!(event.target as Element).closest('[aria-controls="file-menu-panel"]')) setFileMenu(false);
+      }}>
         <button
           className={fileMenu ? "selected-tab" : ""}
+          aria-expanded={fileMenu}
+          aria-controls="file-menu-panel"
           onClick={toggleFileMenu}
         >
           파일
@@ -1281,8 +1291,8 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
         ].map((t) => (
           <button
             key={t}
-            className={tab === t ? "selected-tab" : ""}
-            onClick={() => setTab(t)}
+            className={!fileMenu && tab === t ? "selected-tab" : ""}
+            onClick={() => { setTab(t); setCollapsed(false); }}
           >
             {t}
           </button>
@@ -2502,13 +2512,13 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
           </aside>
         )}
       </main>
-      {printPreview && <div className="print-preview-controls" role="toolbar" aria-label="인쇄 미리보기">
+      {printPreview && <div className="print-preview-controls" data-desktop-platform={window.wordDesktop?.platform} role="toolbar" aria-label="인쇄 미리보기">
         <strong>인쇄 미리보기 · {printPreview.pages}쪽</strong>
         <button aria-label="인쇄 미리보기 배율 초기화" onClick={previewZoom.reset}>{Math.round(previewZoom.scale * 100)}%</button>
         <span className="preview-warning">{printPreview.warnings.join(' ') || '이 페이지 배치로 PDF와 인쇄를 출력합니다.'}</span>
         <button onClick={() => print(true)}>PDF 저장</button>
         <button onClick={() => print()}>인쇄</button>
-        <button onClick={closePreview}>편집으로 돌아가기</button>
+        <button onClick={closePreview} title="인쇄 미리보기 닫기 (Esc)">편집으로 돌아가기</button>
       </div>}
       <footer className="statusbar">
         <button

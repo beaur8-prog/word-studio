@@ -1183,8 +1183,13 @@ table[data-hwp-grid-origin-active] { translate: var(--hwp-grid-origin-shift) 0; 
 .print-header, .print-footer { position: absolute; color: #737c86; font: 9pt 'Malgun Gothic', sans-serif; white-space: pre-wrap; overflow: hidden; }
 .print-footer { display: flex; justify-content: space-between; gap: 20px; }
 .print-preview-controls { position: fixed; inset: 0 0 auto; z-index: 151; display: flex; align-items: center; gap: 16px; padding: 14px 24px; background: #1f2937; color: white; }
-.print-preview-controls button { background: #fff; color: #1f2937; padding: 8px 15px; border: 0; border-radius: 5px; }
-.print-preview-controls .preview-warning { flex: 1; font-size: 12px; }
+.print-preview-controls[data-desktop-platform="win32"] {
+  /* Keep the actions clear of Electron's native caption buttons, including
+     when a window moves between monitors with different display scales. */
+  padding-right: max(150px, calc(100vw - env(titlebar-area-width, 100vw) + 12px));
+}
+.print-preview-controls button { flex: none; white-space: nowrap; background: #fff; color: #1f2937; padding: 8px 15px; border: 0; border-radius: 5px; }
+.print-preview-controls .preview-warning { flex: 1; min-width: 0; max-height: 3em; overflow: auto; overflow-wrap: anywhere; font-size: 12px; line-height: 1.5; }
 .page-break {
   height: 220px;
   position: relative;
