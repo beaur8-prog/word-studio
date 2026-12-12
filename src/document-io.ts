@@ -1136,6 +1136,22 @@ function alignment(value: unknown) {
     )[String(value) as "left"] ?? AlignmentType.LEFT
   );
 }
+// Match .tiptap h1–h3 in styles.css. Sizes are points, spacing is in CSS px.
+// Imported Word headings already carry their resolved paragraph and run styles.
+const studioHeadings = [
+  { pt: 28, color: '242932', tracking: -1.1, after: 22, padding: 0 },
+  { pt: 16, color: '315F8E', tracking: -0.4, after: 12, padding: 12 },
+  { pt: 13, color: '3F678E', tracking: 0, after: 13, padding: 12 },
+];
+function studioHeading(node: JSONContent) {
+  if (node.type !== 'heading' || node.attrs?.wordLineRule || node.attrs?.wordParagraphStyle ||
+      node.attrs?.wordHeadingMarks) return;
+  return studioHeadings[(node.attrs?.level ?? 1) - 1];
+}
+function studioHeadingRun(style: typeof studioHeadings[number]): IRunOptions {
+  return { size: style.pt * 2, color: style.color, bold: true, characterSpacing: Math.round(style.tracking * 15) };
+}
+
 function paragraphOptions(node: JSONContent, defaultAfter = 150, measuredCellLine?: number, bodyLine?: HwpBodyLine | null): IParagraphOptions {
   const cellLine = activeHwpCellLine(node.attrs);
   // Word's AUTO percentage scales its font line metrics, whereas native HWP
@@ -1163,6 +1179,7 @@ function paragraphOptions(node: JSONContent, defaultAfter = 150, measuredCellLin
   // A minimum physical line height preserves that CSS baseline while allowing
   // large glyphs and inline pictures to grow; imported Word rules stay intact.
   const authoredDefault = node.type === 'paragraph' && !lineHeight;
+  const heading = studioHeading(node);
   const headingDefaults = wordHeadingMarks(node.attrs?.wordHeadingMarks);
   const bottomBorder = parseWordParagraphBottomBorder(node.attrs?.wordParagraphBottomBorder);
   const borderBox = parseParagraphBorderBox(node.attrs?.paragraphBorderBox);
@@ -1181,12 +1198,14 @@ function paragraphOptions(node: JSONContent, defaultAfter = 150, measuredCellLin
       ...(Number.isFinite(right) ? { right: Math.round(right * 15) } : {}),
       ...(Number.isFinite(first) ? first < 0 ? { hanging: Math.round(-first * 15) } : { firstLine: Math.round(first * 15) } : {}),
     },
-    run: { ...runOptions({ type: 'text', marks: [{ type: 'textStyle', attrs: {
+    run: { ...(heading ? studioHeadingRun(heading) : {}), ...runOptions({ type: 'text', marks: [{ type: 'textStyle', attrs: {
       fontFamily: node.attrs?.paragraphFont, fontSize: node.attrs?.paragraphSize, color: node.attrs?.paragraphColor,
     } }] }), ...(headingDefaults ? { bold: headingDefaults.bold, italics: headingDefaults.italic, strike: headingDefaults.strike,
       underline: { type: headingDefaults.underline ? UnderlineType.SINGLE : UnderlineType.NONE } } : {}), text: undefined },
     spacing: {
-      after: Number.isFinite(after) ? Math.round(after * 15) : node.type === 'paragraph' ? defaultAfter : 120,
+      after: Number.isFinite(after) ? Math.round(after * 15) : heading ? heading.after * 15 : node.type === 'paragraph' ? defaultAfter : 120,
+      ...(heading && !lineHeight ? { line: Math.round((cssPoints(node.attrs?.paragraphSize) ?? heading.pt) * 1.4 * 20),
+        lineRule: LineRuleType.AT_LEAST } : {}),
       ...(Number.isFinite(before) ? { before: Math.round(before * 15) } : {}),
       ...(authoredDefault ? { line: defaultLine, lineRule: LineRuleType.AT_LEAST } : {}),
       ...(exact && Number.isFinite(line) && line > 0 ? { line: Math.round(line * (lineHeight.endsWith('pt') ? 20 : 15)), lineRule: node.attrs?.wordLineRule === 'atLeast' || inlinePicture ? LineRuleType.AT_LEAST : LineRuleType.EXACT } : {}),
@@ -1329,6 +1348,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
   // Materialize formatting as before, but retain the equivalence classes needed
   // by standard w:contextualSpacing. Never collide with built-in/spacer styles.
   const paragraphStyleNames = new Map<string, string>();
+  const authoredHeadingLevels = new Set<number>();
   const scannedFurniture = new Set<string>();
   const scanFurniture = (page: PageSettings) => {
     for (const key of ['headerHtml','footerHtml','firstHeaderHtml','firstFooterHtml','evenHeaderHtml','evenFooterHtml'] as const) {
@@ -1350,6 +1370,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
       }
     }
     const style = node.attrs?.wordParagraphStyle;
+    if (studioHeading(node)) authoredHeadingLevels.add(node.attrs?.level ?? 1);
     if (typeof style === 'string' && ['paragraph', 'heading'].includes(node.type || '')) {
       if (!paragraphStyleNames.has(style)) paragraphStyleNames.set(style, node.attrs?.wordParagraphStyleName || style.replace(/^Heading([1-6])$/, 'Heading $1'));
     }
@@ -1578,6 +1599,16 @@ export async function exportDocx(document: StudioDocument, { interactive = false
         const cellLine = activeHwpCellLine(node.attrs);
         const previous = output.at(-1);
         const gap = previous instanceof Table ? tableSpacing.get(previous) || 0 : 0;
+        const heading = studioHeading(node);
+        if (heading?.padding && preceding && !context.cellRun) {
+          // Word takes the larger of adjacent paragraph margins. Studio adds
+          // the heading's padding inside that gap, including after a table.
+          const priorAfter = Number.parseFloat(preceding.attrs?.spaceAfter);
+          const priorGap = preceding.type === 'table' ? gap : Number.isFinite(priorAfter)
+            ? priorAfter : studioHeading(preceding)?.after ?? (preceding.type === 'paragraph' ? 10 : 0);
+          const before = Math.max(Number(paragraph.spacing?.before) || 0, Math.round(priorGap * 15)) + heading.padding * 15;
+          paragraph = { ...paragraph, spacing: { ...paragraph.spacing, before } };
+        }
         // Inline OOXML tables have no bottom-margin property. Carry their CSS
         // gap as the next paragraph's spacing, which Word and other readers
         // render too. Do not silently drop it at a page boundary.
@@ -1987,7 +2018,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
   const emptyFurniture = () => new Paragraph({ run: { size: 2 }, spacing: { before: 0, after: 0, line: 1, lineRule: LineRuleType.EXACT } });
   const footer = async (text: string, numbers: boolean, html?: string, headerHtml?: string) => new Footer({ children: [
     ...(html ? await richBlocks(html) : text ? [new Paragraph({ ...plainFurniture, children: [documentTextRun({ text })], alignment: AlignmentType.CENTER })] : !numbers ? [emptyFurniture()] : []),
-    ...(numbers && !/data-page-number/.test((html || '') + (headerHtml || '')) ? [new Paragraph({ ...plainFurniture, alignment: AlignmentType.CENTER,
+    ...(numbers && !/data-page-number/.test((html || '') + (headerHtml || '')) ? [new Paragraph({ ...plainFurniture, alignment: AlignmentType.RIGHT,
       children: [new TextRun({ children: [PageNumber.CURRENT], size: 18, color: '697386' })] })] : []),
   ] });
   const header = async (text: string, html?: string) => new Header({ children: html ? await richBlocks(html) : [text ? new Paragraph({ ...plainFurniture, children: [documentTextRun({ text })] }) : emptyFurniture()] });
@@ -2054,7 +2085,14 @@ export async function exportDocx(document: StudioDocument, { interactive = false
     numbering: { config: numbering },
     footnotes, endnotes,
     comments: { children: comments },
-    styles: { default: { document: { run: { font: '맑은 고딕', size: 22, language: document.wordDefaultLanguage }, paragraph: { spacing: { after: 120, line: 276 } } } },
+    styles: { default: {
+      document: { run: { font: '맑은 고딕', size: 22, language: document.wordDefaultLanguage }, paragraph: { spacing: { after: 120, line: 276 } } },
+      // Keep the style gallery consistent with the authored runs without
+      // changing a shared style used by existing imported paragraphs.
+      ...Object.fromEntries([...authoredHeadingLevels]
+        .filter(level => !paragraphStyleNames.has(`Heading${level}`))
+        .map(level => [`heading${level}`, { run: studioHeadingRun(studioHeadings[level - 1]) }])),
+    },
       paragraphStyles: [
         ...[...paragraphStyles.values()].filter(style => !style.builtIn),
         ...[TABLE_GAP_STYLE, TABLE_ANCHOR_STYLE, TABLE_OFFSET_STYLE, SECTION_BOUNDARY_STYLE].map(id => ({ id, name: id === TABLE_GAP_STYLE ? 'Table spacing' : id === SECTION_BOUNDARY_STYLE ? 'Section boundary' : 'Table anchor', run: { size: 2 }, paragraph: { spacing: { before: 0, after: 0, line: 1, lineRule: LineRuleType.EXACT } } })),

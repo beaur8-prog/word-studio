@@ -1,5 +1,26 @@
-import { Extension } from '@tiptap/core';
+import { Extension, type Editor } from '@tiptap/core';
 import { TextSelection } from '@tiptap/pm/state';
+
+/** Native mouse/arrow selectionchange can arrive after the next keydown.
+ * Custom insertion commands must use the visible caret instead of a stale
+ * text selection. Leave node/cell/gap selections and IME composition alone. */
+export function synchronizeTextSelection(editor: Editor) {
+  const { view, state } = editor;
+  if (!view.editable || view.composing || !(state.selection instanceof TextSelection) ||
+      view.dom.ownerDocument.activeElement !== view.dom) return;
+  const selection = view.dom.ownerDocument.getSelection();
+  if (!selection?.anchorNode || !selection.focusNode ||
+      !view.dom.contains(selection.anchorNode) || !view.dom.contains(selection.focusNode)) return;
+  try {
+    const anchor = view.posAtDOM(selection.anchorNode, selection.anchorOffset);
+    const head = view.posAtDOM(selection.focusNode, selection.focusOffset);
+    if (!state.doc.resolve(anchor).parent.inlineContent || !state.doc.resolve(head).parent.inlineContent) return;
+    const next = TextSelection.create(state.doc, anchor, head);
+    if (!next.eq(state.selection)) view.dispatch(state.tr.setSelection(next));
+  } catch {
+    // A native selection outside the editable document has no model position.
+  }
+}
 
 // Native range collapse can stop at our noneditable flow widgets. The table
 // keymap can instead move a selected cell paragraph into its neighbouring cell.
@@ -27,6 +48,13 @@ export const SelectionNavigation = Extension.create({
       view.dispatch(state.tr.setSelection(TextSelection.create(state.doc, right ? selection.to : selection.from)).scrollIntoView());
       return true;
     };
-    return { ArrowLeft: () => collapse(false), ArrowRight: () => collapse(true) };
+    // Synchronize before the table/list/paragraph keymaps split a block.
+    // Let those keymaps decide how to handle Enter in the new context.
+    const beforeBreak = () => {
+      synchronizeTextSelection(this.editor);
+      return false;
+    };
+    return { Enter: beforeBreak, 'Shift-Enter': beforeBreak,
+      ArrowLeft: () => collapse(false), ArrowRight: () => collapse(true) };
   },
 });
