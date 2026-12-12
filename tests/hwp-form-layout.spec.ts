@@ -54,21 +54,53 @@ test('only a matching picture occupies a separate sheet between editable grids',
   await page.goto('/');
   const result = await page.evaluate(async () => {
     const { applyHwpFlow } = await import('/src/hwp/import-flow.ts');
-    return [50, 80].map(y => {
+    return [[50, ''], [50, ' 1 300 35'], [80, ' 1 300 35']].map(([y, title]) => {
       const t = document.createElement('template');
-      t.innerHTML = '<table data-hwp-guide="0 60 810 640 0 50 640" data-hwp-scan-sheet="2 620 250 50">' +
-        '<tr style="height:1800px"><td colspan="2"><p>Intro</p><p><img width="620" height="250"></p>' +
+      t.innerHTML = '<table data-hwp-guide="0 60 810 640 0 50 640" data-hwp-scan-sheet="2 620 250 50' + title + '">' +
+        '<tr style="height:1800px"><td colspan="2"><p>Intro</p>' +
+        '<table style="width:300px"><tr style="height:35px"><td>Title</td></tr></table>' +
+        '<p><img width="620" height="250"></p>' +
         '<table><tr><td>Caption</td></tr></table><table><tr><td>Next</td></tr></table></td></tr></table>';
       const img = t.content.querySelector('img')!;
       img.dataset.imageFloating = JSON.stringify({ horizontalPosition: { relative: 'page', offset: 0 },
-        verticalPosition: { relative: 'page', offset: y * 9525 }, wrap: { type: 3 }, layoutInCell: false,
+        verticalPosition: { relative: 'page', offset: Number(y) * 9525 }, wrap: { type: 3 }, layoutInCell: false,
         allowOverlap: false, behindDocument: false, margins: { left: 0, right: 0, top: 0, bottom: 0 } });
       const targets = applyHwpFlow(t.content);
       return [targets ?? [], [...t.content.children].filter(el => el.matches('table')).map(el => el.textContent),
         img.hasAttribute('data-image-floating'), t.content.querySelectorAll('img').length];
     });
   });
-  expect(result).toEqual([[[3, 4], ['IntroCaption', '', 'Next'], false, 1], [[], ['IntroCaptionNext'], true, 1]]);
+  expect(result).toEqual([
+    [[3, 4], ['IntroTitleCaption', '', 'Next'], false, 1],
+    [[2, 3, 4], ['Intro', 'TitleCaption', '', 'Next'], false, 1],
+    [[], ['IntroTitleCaptionNext'], true, 1],
+  ]);
+});
+
+test('a boxed heading is isolated from a following float only at a verified nested grid', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { applyHwpFlow } = await import('/src/hwp/import-flow.ts');
+    return [90, 150].map(height => {
+      const t = document.createElement('template');
+      t.innerHTML = '<table data-hwp-guide="0 60 810 640 0 50 640" data-hwp-scan-sheet="3 620 250 50 1 300 35 1 600 90 210">' +
+        '<tr style="height:2200px"><td colspan="2"><p>Intro</p>' +
+        '<table style="width:300px"><tr style="height:35px"><td>Title</td></tr></table><p></p><p>Body</p>' +
+        '<table style="width:600px"><tr style="height:' + height + 'px"><td>Grid</td></tr></table>' +
+        '<p><img width="620" height="250"></p><table><tr><td>Caption</td></tr></table>' +
+        '<table><tr><td>Next</td></tr></table></td></tr></table>';
+      t.content.querySelector('img')!.dataset.imageFloating = JSON.stringify({
+        horizontalPosition: { relative: 'page', offset: 0 }, verticalPosition: { relative: 'page', offset: 50 * 9525 },
+        wrap: { type: 3 }, layoutInCell: false, allowOverlap: false, behindDocument: false,
+        margins: { left: 0, right: 0, top: 0, bottom: 0 } });
+      const targets = applyHwpFlow(t.content);
+      return [targets, [...t.content.children].filter(el => el.matches('table')).map(el => el.textContent)];
+    });
+  });
+  expect(result).toEqual([
+    [[2, 3, 4, 5], ['Intro', 'TitleBody', 'GridCaption', '', 'Next']],
+    [[2, 4, 5], ['Intro', 'TitleBodyGridCaption', '', 'Next']],
+  ]);
 });
 
 test('native paragraph guides keep a title with the next page and never double an explicit break', async ({ page }) => {

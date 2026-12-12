@@ -2216,8 +2216,36 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
               t.cells?.length === 1 && t.rowCount > 1 && t.cells[0].row === t.rowCount - 1 &&
               t.cells[0].colSpan === t.colCount && pic.wrap === 'topAndBottom' &&
               pic.w >= t.w * .9 && pic.h >= 100 && Math.abs(t.h - pic.h) < 16 &&
-              !JSON.parse(doc.getPageTextLayout(page)).runs?.some((r: any) => !r.headerFooter && Number.isInteger(r.paraIdx) && r.paraIdx !== 0xffffffff && r.text?.trim()))
-            scanSheets.set(positionKey(t.secIdx, t.paraIdx, t.controlIdx), [page, pic.w, pic.h, pic.y]);
+              !JSON.parse(doc.getPageTextLayout(page)).runs?.some((r: any) => !r.headerFooter && Number.isInteger(r.paraIdx) && r.paraIdx !== 0xffffffff && r.text?.trim())) {
+            const key = positionKey(t.secIdx, t.paraIdx, t.controlIdx);
+            const sheet = [page, pic.w, pic.h, pic.y];
+            // A short boxed title can start an earlier continuation of this
+            // same merged cell. Record its actual sheet and dimensions.
+            const start = bodyTables.get(key)?.page ?? page;
+            for (let i = page - 1; i > start; --i) {
+              const parts = JSON.parse(doc.getPageControlLayout(i)).controls ?? [];
+              const [grid, ...others] = parts.filter((c: any) => c.type === 'table' && !c.headerFooter);
+              if (grid?.stableIndex?.length !== 3 || positionKey(grid.secIdx, grid.paraIdx, grid.controlIdx) !== key ||
+                  grid.cells?.length !== 1 || grid.cells[0].row !== t.rowCount - 1 || grid.cells[0].colSpan !== t.colCount) break;
+              const labels = others.filter((c: any) => c.rowCount === 1 && c.colCount === 1 &&
+                c.y >= grid.y && c.y < grid.y + 8 && c.w < grid.w * .8 && c.h < 60);
+              if (labels.length === 1) {
+                const label = labels[0];
+                sheet.push(i, label.w, label.h);
+                if (i === page - 2 && others[0] === label) {
+                  const following = JSON.parse(doc.getPageControlLayout(i + 1)).controls ?? [];
+                  const [outer, first] = following.filter((c: any) => c.type === 'table' && !c.headerFooter);
+                  const body = JSON.parse(doc.getPageTextLayout(i)).runs?.find((r: any) =>
+                    r.cellPath?.length === 1 && r.parentParaIdx === t.paraIdx && r.text?.trim());
+                  if (outer && first && body && positionKey(outer.secIdx, outer.paraIdx, outer.controlIdx) === key &&
+                      first.w > grid.w * .85 && Math.abs(label.x + label.w / 2 - grid.x - grid.w / 2) < 2)
+                    sheet.push(others.length, first.w, first.h, body.y - label.y - label.h);
+                }
+                break;
+              }
+            }
+            scanSheets.set(key, sheet);
+          }
         }
         for (const c of controls) {
           // Header/footer paragraph indexes are local to their own story. They

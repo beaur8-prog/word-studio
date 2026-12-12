@@ -85,7 +85,8 @@ function alignArtwork(p: HTMLElement, width: number) {
 // Split only an unambiguous full-width final cell, retaining the grid and
 // the nested tables on both sides as editable Word content.
 function separateScanSheet(table: HTMLTableElement, cuts: Map<HTMLElement, number>) {
-  const [page, width, height, y] = table.dataset.hwpScanSheet!.split(' ').map(Number);
+  const [page, width, height, y, titlePage, titleWidth, titleHeight, count, nextWidth, nextHeight, gap] =
+    table.dataset.hwpScanSheet!.split(' ').map(Number);
   delete table.dataset.hwpScanSheet;
   const row = table.rows[table.rows.length - 1];
   if (!row || row.cells.length !== 1 || !Number.isInteger(page) || page < 1) return;
@@ -126,6 +127,33 @@ function separateScanSheet(table: HTMLTableElement, cuts: Map<HTMLElement, numbe
   table.after(cut, sheet.fragment, end, after.fragment);
   cuts.set(cut, page + 1);
   cuts.set(end, page + 2);
+  if (!(titlePage > 0 && titlePage < page)) return;
+  const labels = [...cell.querySelectorAll<HTMLTableElement>(':scope > table')].filter(t =>
+    t !== caption && t.rows.length === 1 && t.rows[0].cells.length === 1 && t.textContent?.trim() &&
+    Math.abs(parseFloat(t.style.width) - titleWidth) < 1 && Math.abs(parseFloat(t.rows[0].style.height) - titleHeight) < 1);
+  if (labels.length !== 1 || !labels[0].previousElementSibling) return;
+  const section = part(), start = cut.cloneNode(false) as HTMLElement;
+  while (labels[0].nextSibling) section.td.append(labels[0].nextSibling);
+  section.td.prepend(labels[0]);
+  row.style.removeProperty('height');
+  cell.style.removeProperty('height');
+  table.after(start, section.fragment);
+  cuts.set(start, titlePage + 1);
+  // A later page float can otherwise push even the first line of the
+  // preceding title down. Verify the next sheet's first grid before splitting.
+  const grid = section.td.querySelectorAll<HTMLTableElement>(':scope > table')[count];
+  const label = labels[0], space = label.nextElementSibling;
+  if (!grid?.rows.length || !(gap > 60 && gap < 500) || !space?.matches('p:empty') ||
+      !(Math.abs(parseFloat(grid.style.width) - nextWidth) < 1) || grid.rows.length !== 1 ||
+      !(Math.abs(parseFloat(grid.rows[0].style.height) - nextHeight) < 1)) return;
+  const continuation = part(), boundary = cut.cloneNode(false) as HTMLElement;
+  while (grid.nextSibling) continuation.td.append(grid.nextSibling);
+  continuation.td.prepend(grid);
+  section.fragment.after(boundary, continuation.fragment);
+  cuts.set(boundary, titlePage + 2);
+  label.style.marginLeft = label.style.marginRight = 'auto';
+  for (const span of label.querySelectorAll('span')) if (!span.style.letterSpacing) span.style.letterSpacing = '-0.03em';
+  (space as HTMLElement).style.lineHeight = (gap - 6) + 'px';
 }
 
 // These measurements are local to the native reader. Consume them once, before
