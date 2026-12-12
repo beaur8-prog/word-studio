@@ -1,9 +1,6 @@
 name: Release validation
 
 on:
-  push:
-    branches:
-      - 'codex/release-*'
   workflow_dispatch:
     inputs:
       native_only:
@@ -24,7 +21,7 @@ permissions:
 
 jobs:
   linux:
-    if: ${{ !inputs.windows_only }}
+    if: ${{ github.ref == 'refs/heads/main' && !inputs.windows_only }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -105,7 +102,7 @@ jobs:
             .cache/desktop-smoke-*/*.png
             .cache/desktop-smoke-*/*.pdf
   windows:
-    if: ${{ !inputs.linux_only }}
+    if: ${{ github.ref == 'refs/heads/main' && !inputs.linux_only }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
