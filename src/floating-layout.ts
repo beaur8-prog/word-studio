@@ -494,7 +494,10 @@ function imagePosition(
     hwpFullBodyWidth,
     unconstrainedWidth,
     hwpPaperCover: paperCover,
-    wrapCell: g.layoutInCell !== false ? cell : null,
+    // A page-positioned HWP scan can start at the top border of its cell.
+    // Rounding that edge into the preceding line must not wrap the caption
+    // above the table and push the table away from its own picture.
+    wrapCell: g.layoutInCell !== false || cellScan ? cell : null,
     cellRelative: !!cellFrame,
     offPage,
     left,

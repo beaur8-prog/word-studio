@@ -53,6 +53,32 @@ test('a single HWP scan may extend into its own cell padding without consuming a
   expect(result).toEqual([true, true, false, true, false, false, false]);
 });
 
+test('a page-anchored scan touching its HWP cell does not split the preceding heading', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { planFloatingLayout } = await import('/src/floating-layout.ts');
+    const root = document.createElement('div');
+    root.dataset.pageHeight = '1122';
+    root.dataset.margin = '0';
+    root.style.cssText = 'width:670px';
+    root.innerHTML = '<p style="margin:0;line-height:20px">3. 교과서 20~21쪽(25분)</p>' +
+      '<table style="table-layout:fixed;width:670px;border-spacing:0"><tr data-hwp-grid-row="true">' +
+      '<td style="width:32px;padding:0"></td><td style="padding:2px 7px;height:480px">' +
+      '<p style="margin:0"><img width="631" height="416"></p></td></tr></table>';
+    document.body.append(root);
+    try {
+      const img = root.querySelector('img')!;
+      img.dataset.imageFloating = JSON.stringify({ layoutInCell: false, wrap: { type: 1 },
+        horizontalPosition: { relative: 'page', offset: 39 * 9525 },
+        verticalPosition: { relative: 'page', offset: 19 * 9525 } });
+      const plan = planFloatingLayout(root);
+      const picture = plan.flatMap(p => p.pictures)[0];
+      return [picture?.wrapCell?.tagName, plan.find(p => !p.index)?.widgets.length ?? 0];
+    } finally { root.remove(); }
+  });
+  expect(result).toEqual(['TD', 0]);
+});
+
 test('measured HWP lines only tighten a small overflow and remain editable', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {
