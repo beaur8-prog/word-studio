@@ -62,7 +62,8 @@ export type PrintLayout = { element: HTMLElement; pages: number; pageSettings: W
 export type PrintLayoutProgress = { label: string; completed?: number; total?: number; unit?: string };
 const PX = 96 / 25.4;
 const dimensions = paperDimensions;
-type PrintOptions = WordLayoutOptions & { nativeDesktop?: boolean; paintHwpCellLines?: boolean; hwpNativeExport?: boolean; interactive?: boolean };
+type PrintOptions = WordLayoutOptions & { nativeDesktop?: boolean; paintHwpCellLines?: boolean; hwpNativeExport?: boolean; interactive?: boolean;
+  hwpBreaks?: { targets: number[]; omitted: Set<number> } };
 
 /** Build one measured page tree used unchanged by preview, PDF and native printing. */
 export async function createPrintLayout(html: string, initialPage: PageSettings,
@@ -80,6 +81,8 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
   document.body.append(host);
   const style = document.createElement('style'); host.append(style);
   const source = document.createElement('div'); source.innerHTML = html;
+  const breaks = wordLayout.hwpBreaks;
+  const sourceBreaks = breaks ? [...source.querySelectorAll('[data-page-break]')] : [];
   const verifiedMergedCuts = authoredMergedCuts(source);
   if (wordLayout.language) source.lang = wordLayout.language;
   layoutHwpNestedTables(source);
@@ -788,6 +791,14 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
     // A break outside a multi-column group advances to the next sheet,
     // including breaks unwrapped from a one-column section.
     if (element.hasAttribute('data-page-break') || element.hasAttribute('data-column-break')) {
+      if (breaks && sourceBreaks.length === breaks.targets.length) {
+        const index = sourceBreaks.indexOf(element);
+        const target = breaks.targets[index];
+        if (target && pageNumber >= target) {
+          breaks.omitted.add(index);
+          return;
+        }
+      }
       if (sectionJustStarted && !content.textContent?.trim() && !content.querySelector('img,table')) { sectionJustStarted = false; return; }
       const group = content.firstElementChild;
       const blank = group?.firstElementChild;

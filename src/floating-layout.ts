@@ -447,6 +447,14 @@ function imagePosition(
   )
     y = Math.max(py + top, Math.min(y, py + ph - bottom - height));
   if (cellTop !== undefined) y = cellTop;
+  // A below-line HWP drawing may start within the leading of its anchor.
+  // Keep the anchor text above a full-width top-and-bottom wrap.
+  if (cellTop === undefined && !inline && g.layoutInCell && g.wrap?.type === 3 &&
+      vertical.relative === 'paragraph' && !vertical.align && cell?.closest('tr')?.dataset.hwpGridRow === 'true' &&
+      width >= hwidth * .9 && p.textContent?.trim()) {
+    const pitch = parseFloat(getComputedStyle(p).lineHeight);
+    if (y > rect.top + pitch * .6 && y < rect.top + pitch) y = rect.top + pitch + .25;
+  }
   if (recovery) {
     left = Math.max(rect.left, Math.min(left, rect.right - width));
     y = rect.top + (g.verticalPosition.offset || 0) / 9525;

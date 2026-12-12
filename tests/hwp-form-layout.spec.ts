@@ -1,5 +1,63 @@
 import { test, expect } from '@playwright/test';
 
+test('native paragraph guides keep a title with the next page and never double an explicit break', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { applyHwpFlow } = await import('/src/hwp/import-flow.ts');
+    const { previewEditableHwp } = await import('/src/hwp/editing.ts');
+    const { defaultPage } = await import('/src/types.ts');
+    const t = document.createElement('template');
+    t.innerHTML = '<p data-hwp-guide="0 80 20 100 1 80 600">First</p>' +
+      '<p data-hwp-guide="1 80 20 100 1 80 600" style="line-height:26px"><span style="font-size:16px">Second title</span></p>' +
+      '<p data-hwp-guide="1 106 20 100 1 80 600">Second body</p>' +
+      '<div data-page-break="true"></div><p data-hwp-guide="2 80 20 100 1 80 600">Third</p>';
+    const pageTargets = applyHwpFlow(t.content);
+    const title = t.content.querySelectorAll('p')[1];
+    const source = { pageTargets, page: defaultPage, html: t.innerHTML, originalPages: 3, warnings: [] };
+    const preview = await previewEditableHwp(source, 'headings.hwp');
+    const redundant = await previewEditableHwp({ ...source, originalPages: 2, pageTargets: [1, 0] }, 'already.hwp');
+    return [pageTargets, title.style.lineHeight, title.style.marginBottom, preview.editorPages, redundant.editorPages,
+      preview.html.includes('data-hwp-guide'), redundant.html.match(/data-page-break/g)?.length];
+  });
+  expect(result).toEqual([[2, 0], '20px', '6px', 3, 2, false, 1]);
+});
+
+test('a native line boundary inside cell padding spaces preserves the text and indent', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { applyHwpFlow } = await import('/src/hwp/import-flow.ts');
+    const t = document.createElement('template');
+    const text = '가나다' + ' '.repeat(16) + '라마바';
+    t.innerHTML = '<table><tr><td><p data-hwp-space-break="8 120"><span>' + text + '</span></p></td></tr></table>';
+    applyHwpFlow(t.content);
+    const p = t.content.querySelector('p')!;
+    return [p.textContent === text, p.querySelector('br')?.nextSibling?.textContent, p.dataset.hwpSpaceBreak ?? null,
+      p.dataset.hwpFitLine];
+  });
+  expect(result).toEqual([true, ' '.repeat(11) + '라마바', null, '120 2 spaces']);
+});
+
+test('inline tables preserve both measured gaps without changing unrelated drawing paragraphs', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { applyHwpFlow, alignStackedIllustrations, restoreCellBackdrop } = await import('/src/hwp/import-flow.ts');
+    const t = document.createElement('template');
+    t.innerHTML = '<p data-hwp-guide="0 130 12 80 1 80 600" style="line-height:18px">Label</p>' +
+      '<table data-hwp-inline-table-top="300" style="margin-bottom:5px" data-hwp-guide="0 152 40 500 0 80 600">' +
+      '<tr><td><p><img height="100"></p></td></tr></table>' +
+      '<p data-hwp-guide="0 200 12 80 1 80 600" style="margin-top:3px">After</p>' +
+      '<p><img height="150" width="450"><img height="350" width="475"></p>';
+    const root = t.content;
+    applyHwpFlow(root);
+    const pic = root.querySelector('td img') as HTMLImageElement;
+    restoreCellBackdrop(pic);
+    alignStackedIllustrations(root.lastElementChild!.firstElementChild as HTMLImageElement);
+    return [root.querySelector('p')!.style.marginBottom, root.querySelector('table')!.style.marginBottom,
+      !!pic.dataset.imageFloating, root.lastElementChild?.getAttribute('data-word-text-alignment')];
+  });
+  expect(result).toEqual(['4px', '8px', false, 'top']);
+});
+
 test('redrawing an anchored picture table keeps its resolved margins until the anchor changes', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {

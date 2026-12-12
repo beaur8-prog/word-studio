@@ -80,7 +80,7 @@ import { planHwpGridRows } from './export-grid-rows';
 import { repairBinaryExtraPage } from './export-binary-pages';
 import { restoreNativeTableLead, type NativePrintPlan } from './export-table-lead';
 
-export interface EditableHwp { html: string; page: PageSettings; warnings: string[]; editorPages?: number; originalPages?: number }
+export interface EditableHwp { html: string; page: PageSettings; warnings: string[]; editorPages?: number; originalPages?: number; pageTargets?: number[] }
 export const HWP_CONVERSION_NOTICE = '본문, 기본 글자·문단 서식, 표와 그림을 변환합니다. 한글과 Word의 조판 방식이 달라 줄바꿈과 쪽 수가 달라질 수 있습니다. 원본 파일은 유지하고 변환한 문서는 새 파일로 저장하세요.';
 // Expanded HTML includes base64 pictures, so a 21 MB image document already
 // needs about 28 MB before markup. This is separate from the source-file cap.
@@ -1592,6 +1592,19 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
         const reference = wrap ? parseHwpSourceWrap(entities(wrap[1])) : undefined;
         const outer = authoredCellWidths.get(index);
         const paintedCount = pitches.get(`lines:${key}`);
+        // Hangul can end a line inside authored padding spaces. In pre-wrap
+        // these hang outside the cell and the next word loses its indent.
+        if (reference && outer && paintedCount === 2 && / {12}/.test(text) && !c.textDirection) {
+          const ink = splitCellLines.get(key);
+          const start = ink?.[1]?.charStart;
+          if (start && ink?.[0].charStart === 0 && ink[0].page === ink[1].page) {
+            const address = JSON.stringify([{ controlIndex: control, cellIndex: index, cellParaIndex: cellParagraph - 1 }]);
+            const literal = Array.from(doc.getTextInCellByPath(section, para, address, 0, 0xffffffff));
+            const available = outer - px(c.paddingLeft + c.paddingRight) - properties.marginLeft - properties.marginRight;
+            if (available > 8 && start >= 3 && literal.slice(start - 3, start + 6).join('') === ' '.repeat(9))
+              tag = tag.replace(/>$/, ` data-hwp-space-break="${start} ${available}">`);
+          }
+        }
         // In older files with no stored line segments, the point query
         // reports one line even for a painted hanging paragraph.
         const fitCount = paddedGrid && properties.indent < 0 && cellLineOptions.lines === 1 &&
@@ -1599,7 +1612,13 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
           !JSON.parse(doc.getParagraphLineMetrics(section, para, JSON.stringify([
             { controlIndex: control, cellIndex: index, cellParaIndex: cellParagraph - 1 }]))).stored
           ? paintedCount : cellLineOptions.lines;
-        if (compactForm && outer && c.rowSpan === 1 && !c.textDirection &&
+        if (outer && paintedCount === 1 && !c.textDirection && text.includes('data-image-floating') &&
+            !/<(?:br|svg|table)\b/i.test(text) && !pitches.has(`cross-page:${key}`)) {
+          const available = outer - px(c.paddingLeft + c.paddingRight) - properties.marginLeft - properties.marginRight;
+          const ink = (pitches.get('ink-right:' + key) ?? 0) - (pitches.get('ink-left:' + key) ?? 0);
+          if (ink > 0 && ink <= available)
+            tag = tag.replace(/>$/, ` data-hwp-fit-line="${available} 1 ${ink}">`);
+        } else if (compactForm && outer && c.rowSpan === 1 && !c.textDirection &&
             pitches.get(`lines:${key}`) === 1 && (c.colSpan > 1 && text.includes(characterScaleProperty) ||
               tableProperties.treatAsChar && !text.includes(characterScaleProperty)) &&
             !properties.indent && !/<(?:br|img|svg|table)\b/i.test(text)) {
@@ -1607,7 +1626,8 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
           if (available > 0) tag = tag.replace(/>$/, ` data-hwp-fit-line="${available}">`);
         } else if (outer && !c.textDirection && (!header || compactForm) && !tableSpaces && cellPages.get(index)?.size === 1 &&
             !/<(?:img|svg|table|br|sup|sub|a)\b|\t|<!--/i.test(text) &&
-            (compactForm || paddedGrid || continuedGrid || outer < 60 || dims.rowCount <= 4) &&
+            (compactForm || paddedGrid || continuedGrid || outer < 60 || dims.rowCount <= 4 ||
+              c.colSpan > 1 && paintedCount === 1 && !properties.indent) &&
             fitCount >= 1 && fitCount <= 10 && paintedCount === fitCount) {
           const available = outer - px(c.paddingLeft + c.paddingRight) - properties.marginLeft -
             properties.marginRight + Math.min(0, properties.indent);
@@ -2123,7 +2143,7 @@ function pageSettings(doc: HwpDocument, section: number, warnings: Set<string>):
 
 /** The engine's selection HTML intentionally omits controls. Interleave their
  * HTML at the raw paragraph offsets instead of losing tables and pictures. */
-export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, metadata?: HwpLayoutMetadata, noteStory = false, captionDepth = 0): EditableHwp {
+export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, metadata?: HwpLayoutMetadata, noteStory = false, captionDepth = 0, measureFlow = false): EditableHwp {
   if (metadata?.conversionBlock) throw new Error(metadata.conversionBlock);
   onProgress?.({ label: '문서의 표·그림 구조를 확인하는 중…' });
   const warnings = new Set<string>(metadata?.warnings);
@@ -2131,6 +2151,15 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
   const splitCellLines = new Map<string, HwpPaintedLine[]>();
   const bodyLines = new Map<string, HwpPaintedLine[]>();
   const pitches = sourceLinePitches(doc, splitCellLines, bodyLines);
+  const papers = new Map<number, { top: number; width: number }>();
+  function guide(page: number, y: number, height: number, width: number, lines: number) {
+    if (!papers.has(page)) {
+      const info = JSON.parse(doc.getPageInfo(page));
+      papers.set(page, { top: info.marginTop + info.marginHeader, width: info.bodyRight - info.bodyLeft });
+    }
+    const sheet = papers.get(page)!;
+    return ` data-hwp-guide="${[page, y, height, width, lines, sheet.top, sheet.width].join(' ')}"`;
+  }
   const columnRunWidths = sourceColumnRuns(doc);
   const joinedColumnMetrics = sourceJoinedColumnMetrics(doc);
   let equations: ReturnType<typeof cellContents> | undefined;
@@ -3568,6 +3597,10 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
                 controlHtml = controlHtml.replace(/^<table\b/, `<table ${hwpInlineTableBottomAttribute}="${bottom}"`);
             }
           }
+          if (measureFlow && !hasColumns && !noteStory && controlHtml.startsWith('<table')) {
+            const pos = controlPosition(section, para, c.controlIndex);
+            if (pos?.type === 'table') controlHtml = controlHtml.replace(/^<table\b/, '<table' + guide(pos.page, pos.y, pos.h, pos.w, 0));
+          }
           append(controlHtml);
           inlineTail = undefined;
           if (inlineTable && !fullWidth && columnCount === 1 && tableWidth > 0) {
@@ -3730,6 +3763,15 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
           // Retain the real blank line. Its native top already includes the
           // table's outer gap, and the following text proves the full pitch.
           if (blankUsesTableGap) blankAfterFloatingTable = para + 1;
+        }
+        if (measureFlow && !hasColumns && !noteStory && wrapPage !== undefined && wrapY !== undefined &&
+            !pitches.has('cross-page:' + wrapKey) && !/<(?:img|table|svg)\b/.test(content)) {
+          const width = (pitches.get('ink-right:' + wrapKey) ?? 0) - (pitches.get('ink-left:' + wrapKey) ?? 0);
+          open = open.replace(/^<p\b/, '<p' + guide(wrapPage, wrapY, pitches.get('height:' + wrapKey) ?? 0,
+            width, pitches.get('lines:' + wrapKey) ?? 0));
+        } else if (measureFlow && !hasColumns && !noteStory && content.includes('<img') && paragraphControls.length === 1) {
+          const pos = controlPosition(section, para, paragraphControls[0].controlIndex);
+          if (pos) open = open.replace(/^<p\b/, '<p' + guide(pos.page, pos.y, pos.h, pos.w, -1));
         }
         append(open + content + '</p>', before);
       }

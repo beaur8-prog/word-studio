@@ -186,13 +186,30 @@ export function fitMeasuredHwpLines(root: HTMLElement) {
   document.body.append(probe);
   try {
     for (const p of lines) {
-      const [width, count] = p.dataset.hwpFitLine!.split(' ').map(Number);
+      const [lineWidth, lineCount, measure] = p.dataset.hwpFitLine!.split(' ');
+      const width = Number(lineWidth), count = lineCount === undefined ? undefined : Number(lineCount);
+      const ink = Number(measure);
       delete p.dataset.hwpFitLine;
       const length = Array.from(p.textContent ?? '').length;
-      if (!(width > 0) || length < 2 || length > 1000 || p.querySelector('img,br,svg,table')) continue;
+      if (!(width > 0) || length < 2 || length > 1000 || p.querySelector('img:not([data-image-floating]),svg,table') ||
+          (p.querySelector('br') && !(count === 2 && measure === 'spaces'))) continue;
       const runs = [...p.querySelectorAll<HTMLElement>('span')].filter(isFontRun);
       if (!runs.length) continue;
       const copy = p.cloneNode(true) as HTMLElement;
+      copy.querySelectorAll('img[data-image-floating]').forEach(image => image.remove());
+      if (count === 1 && ink > 0 && ink <= width && length >= 3 && runs.every(run => !run.querySelector('span'))) {
+        copy.style.cssText += ';width:max-content;white-space:pre;margin:0;text-indent:0';
+        probe.replaceChildren(copy);
+        const actual = copy.getBoundingClientRect().width;
+        const gap = (ink - actual) / length;
+        const prefix = runs.length === 1 ? runs[0].textContent?.match(/^ {24,}/)?.[0].length ?? 0 : 0;
+        const tolerance = prefix > length * .7 && ink > actual ? .45 : .18;
+        if (Math.abs(gap) <= 2.5 && Math.abs(ink - actual) <= actual * tolerance && Math.abs(gap) > .02) {
+          for (const run of runs) run.style.letterSpacing = ((parseFloat(run.style.letterSpacing) || 0) + gap).toFixed(3) + 'px';
+          continue;
+        }
+        copy.style.cssText = p.style.cssText;
+      }
       if (count !== undefined) {
         fitWrappedText(p, runs, copy, probe, width, count);
         continue;
@@ -250,9 +267,34 @@ export async function previewEditableHwp(source: EditableHwp, name: string, onPr
   if (onProgress) { onProgress({ label: 'Word 편집 형식과 서식을 준비하는 중…' }); await paintHwpProgress(); signal?.throwIfAborted(); }
   const doc = importEditableHwp(source, name);
   const html = generateHTML(doc.content, editorExtensions);
-  const layout = await createPrintLayout(html, doc.page, onProgress, signal, { paintHwpCellLines: false, interactive: !!signal });
-  try { return { ...source, html, editorPages: layout.pages, warnings: [...new Set([...source.warnings, ...layout.warnings])] }; }
-  finally { layout.dispose(); }
+  const { pageTargets, ...original } = source;
+  const hwpBreaks = pageTargets && { targets: pageTargets, omitted: new Set<number>() };
+  const measure = async (markup: string, guides?: typeof hwpBreaks) => {
+    const layout = await createPrintLayout(markup, doc.page, onProgress, signal,
+      { paintHwpCellLines: false, interactive: !!signal, hwpBreaks: guides });
+    try { return { ...original, html: markup, editorPages: layout.pages, warnings: [...new Set([...source.warnings, ...layout.warnings])] }; }
+    finally { layout.dispose(); }
+  };
+  const measured = await measure(html, hwpBreaks);
+  if (!hwpBreaks) return measured;
+  const without = (all: boolean) => {
+    const fragment = document.createElement('template');
+    fragment.innerHTML = html;
+    const cuts = fragment.content.querySelectorAll('[data-page-break]');
+    if (cuts.length !== hwpBreaks.targets.length) return html;
+    cuts.forEach((cut, index) => {
+      if (hwpBreaks.omitted.has(index) || (all && hwpBreaks.targets[index])) cut.remove();
+    });
+    return fragment.innerHTML;
+  };
+  // Only retain breaks which are still needed after Word pagination.
+  // Never remove a break explicitly authored in the HWP.
+  const verified = hwpBreaks.omitted.size ? await measure(without(false)) : measured;
+  if (source.originalPages && verified.editorPages > source.originalPages) {
+    const natural = await measure(without(true));
+    if (Math.abs(natural.editorPages - source.originalPages) < verified.editorPages - source.originalPages) return natural;
+  }
+  return verified;
 }
 
 /** Explicitly inventory information that the shared HTML bridge cannot carry.

@@ -4,6 +4,7 @@ import type { HwpProgressReporter } from './progress';
 import { RASTER_DATA } from '../document-html';
 import { rasterizeHwpObject } from './object-preview';
 import type { PageSettings } from '../types';
+import { alignStackedIllustrations, applyHwpFlow, restoreCellBackdrop } from './import-flow';
 
 /** Rasterize only the parser's explicit equation and shape previews. The common image
  * importer continues to reject arbitrary SVGs and external image resources. */
@@ -25,7 +26,8 @@ export async function prepareEditableHwp(source: EditableHwp, onProgress?: HwpPr
     const page = await preparePage(JSON.parse(marker.getAttribute(attribute)!));
     marker.setAttribute(attribute, JSON.stringify(page));
   }
-  return { ...result, html: root.innerHTML, page: await preparePage(result.page), warnings: [...warnings] };
+  const pageTargets = applyHwpFlow(root.content);
+  return { ...result, pageTargets, html: root.innerHTML, page: await preparePage(result.page), warnings: [...warnings] };
 }
 
 async function prepareBody(source: EditableHwp, onProgress?: HwpProgressReporter, signal?: AbortSignal): Promise<EditableHwp> {
@@ -118,6 +120,10 @@ async function prepareBody(source: EditableHwp, onProgress?: HwpProgressReporter
         canvas.getContext('2d')!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
         image.src = canvas.toDataURL('image/png'); image.removeAttribute('data-hwp-svg');
         canvas.width = canvas.height = 0;
+        if (image.dataset.hwpMetafile === 'wmf') {
+          restoreCellBackdrop(image);
+          alignStackedIllustrations(image);
+        }
         image.removeAttribute('data-hwp-metafile');
       }
     } catch {

@@ -119,7 +119,7 @@ export class HwpReaderSession {
     const started = performance.now();
     const result = await this.call<Omit<EditableHwp, 'html'> & { htmlBytes: ArrayBuffer }>('editable', {}, [], onProgress);
     onProgress?.({ label: '변환한 편집 데이터를 준비하는 중…' });
-    return prepareEditableHwp({ page: result.page, warnings: result.warnings, html: new TextDecoder().decode(result.htmlBytes) }, onProgress, AbortSignal.any([this.previewAbort.signal,
+    return prepareEditableHwp({ page: result.page, originalPages: result.originalPages, warnings: result.warnings, html: new TextDecoder().decode(result.htmlBytes) }, onProgress, AbortSignal.any([this.previewAbort.signal,
       AbortSignal.timeout(Math.max(1, Math.ceil(180000 - (performance.now() - started))))]));
   }
   export(html: string, page: PageSettings, format: 'hwp' | 'hwpx', onProgress?: HwpProgressReporter, textBoxes?: HwpExportTextBox[], nativePrint?: NativePrintPlan): Promise<{ bytes: Uint8Array; pages: number; warnings: string[] }> {

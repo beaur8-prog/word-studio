@@ -823,6 +823,10 @@ export function sourceLinePitches(doc: HwpDocument, splitCellLines?: Map<string,
         pitches.set(`leading-x:${key}`, run.x);
       continue;
     }
+    if (Number.isFinite(run.x) && run.w > 0) {
+      pitches.set('ink-left:' + key, Math.min(pitches.get('ink-left:' + key) ?? Infinity, run.x));
+      pitches.set('ink-right:' + key, Math.max(pitches.get('ink-right:' + key) ?? 0, run.x + run.w));
+    }
     if (run.parentParaIdx === undefined) {
       if (!pitches.has(`x:${key}`) && run.charStart === 0 && page === pitches.get(`page:${key}`) &&
           run.y === pitches.get(`top:${key}`) && Number.isFinite(run.x)) pitches.set(`x:${key}`, run.x);
