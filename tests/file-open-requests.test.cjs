@@ -74,7 +74,7 @@ test('Finder paths received before startup survive until the editor is ready and
   assert.equal((await app.take()).name, '한글과 공백.DOCX');
   assert.equal(await app.take(), null);
   const preferences = JSON.parse(await fs.readFile(path.join(app.profile, 'file-dialog-directory.json')));
-  assert.equal(preferences.directory, app.profile);
+  assert.equal(preferences.directory, await fs.realpath(app.profile));
 });
 
 for (const platform of ['win32', 'linux']) test(`${platform} startup and second-instance arguments deliver each open file only once`, async t => {
