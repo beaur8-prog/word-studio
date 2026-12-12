@@ -98,7 +98,36 @@ test('all ribbon popup choices and margins remain reachable at the overflow brea
         return r.top >= bar.top && r.bottom <= bar.bottom;
       })).toBeTruthy();
     }
+    await expect(ribbon).toContainText('여백 15.5 mm');
   }
+});
+
+test('editing custom margins keeps a binding gutter separate and clears the preset', async ({ page }) => {
+  await page.goto('/');
+  const doc = await page.evaluate(async () => {
+    const { defaultPage } = await import('/src/types.ts');
+    return {
+      format: 'word-studio', version: 1, id: 'margins', title: 'Margins', updatedAt: new Date().toISOString(),
+      page: { ...defaultPage, gutter: 5 }, comments: [],
+      content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Binding' }] }] },
+    };
+  });
+  await page.locator('input[type=file]').first().setInputFiles({
+    name: 'margins.wordstudio', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(doc)),
+  });
+  await expect(page.locator('.document-stack .tiptap')).toHaveText('Binding');
+  await page.getByRole('button', { name: '레이아웃', exact: true }).click();
+  const ribbon = page.locator('.ribbon');
+  const left = ribbon.getByRole('spinbutton', { name: '왼쪽 여백' });
+  await expect(left).toHaveValue('25.4');
+  await ribbon.getByRole('spinbutton', { name: '위 여백' }).fill('18');
+  await expect(left).toHaveValue('25.4');
+  await expect(ribbon).toContainText('사용자 지정 여백');
+  await ribbon.getByRole('button', { name: '여백', exact: true }).click();
+  await expect(ribbon.locator('.popover')).not.toContainText('✓');
+  await ribbon.locator('.popover button').filter({ hasText: '보통' }).click();
+  await expect(left).toHaveValue('20');
+  await expect(ribbon).toContainText('여백 20 mm');
 });
 
 test('leaving the table restores the last regular ribbon', async ({ page }) => {

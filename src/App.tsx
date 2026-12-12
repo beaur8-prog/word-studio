@@ -83,7 +83,7 @@ import { HwpProgressPanel } from './hwp/ProgressPanel';
 import { paintHwpProgress, type HwpOperation, type HwpProgressReporter } from './hwp/progress';
 import type { EditableHwp } from './hwp/conversion';
 import { clipboardHtml, pasteClipboard, tableClipboardText } from './clipboard';
-import { defaultPage, hasUniformTablePageBody, pageMargins, pageFurniture, printedPageNumber, paperSize, wordContentLanguage } from "./types";
+import { basePageMargins, defaultPage, hasUniformTablePageBody, pageMargins, pageFurniture, printedPageNumber, paperSize, wordContentLanguage } from "./types";
 import { readHistory, readPreviousVersions, saveRecovery, recoveryNotice } from './recovery';
 import { createPrintLayout, type PrintLayout } from './print-layout';
 import { suspendEditorReflow, withoutEditorReflow } from './editor-layout-task';
@@ -1276,6 +1276,10 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
   };
   const history = readHistory();
   const margins = pageMargins(page);
+  // The gutter belongs to the page layout, not to the editable margins.
+  const editableMargins = basePageMargins(page);
+  const uniformMargin = Object.values(editableMargins).every(v => v === editableMargins.top)
+    ? Number(editableMargins.top.toFixed(1)) : undefined;
   return (
     <div
       className={`office-shell ${window.wordDesktop ? "desktop-windows" : ""} ${readOnly ? "read-mode" : ""}`}
@@ -1968,8 +1972,8 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
               <Group label="방향별 여백 · mm"><div className="layout-fields margin-fields">
                 {(['top', 'right', 'bottom', 'left'] as const).map((side, i) => <label key={side}>
                   {['위', '오른쪽', '아래', '왼쪽'][i]}
-                  <input aria-label={`${['위', '오른쪽', '아래', '왼쪽'][i]} 여백`} type="number" min="0" max="75" step="0.1" value={Number(margins[side].toFixed(1))}
-                    onChange={e => { const value = Number(e.target.value); if (Number.isFinite(value) && value >= 0 && value <= 75) setPageValue({ margins: { ...margins, [side]: value } }); }} />
+                  <input aria-label={`${['위', '오른쪽', '아래', '왼쪽'][i]} 여백`} type="number" min="0" max="75" step="0.1" value={Number(editableMargins[side].toFixed(1))}
+                    onChange={e => { const value = Number(e.target.value); if (Number.isFinite(value) && value >= 0 && value <= 75) setPageValue({ margins: { ...editableMargins, [side]: value } }); }} />
                 </label>)}
               </div></Group>
               <Group label="페이지 설정">
@@ -1984,7 +1988,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                       key={m.value}
                       onClick={() => setPageValue({ margin: m.value })}
                     >
-                      {page.margin === m.value ? "✓ " : ""}
+                      {uniformMargin === m.value ? "✓ " : ""}
                       {m.label}
                     </MenuItem>
                   ))}
@@ -2066,7 +2070,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                     </select>
                   </label>
                   <span>
-                    여백 {page.margin} mm · {page.size}
+                    {uniformMargin === undefined ? '사용자 지정 여백' : `여백 ${uniformMargin} mm`} · {page.size}
                   </span>
                 </div>
               </Group>
