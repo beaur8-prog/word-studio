@@ -30,7 +30,8 @@ test('authored headings, table position and automatic page number survive two DO
   const editor = page.locator('.document-stack .tiptap');
   await editor.evaluate((el: any) => el.editor.commands.setContent(
     '<h1>겨울 작품 전시회 안내</h1><p>학부모님께</p><p>가족과 함께 오세요.</p>' +
-    '<h2>관람 일정</h2><table><tr><td><p>날짜</p></td><td><p>장소</p></td></tr></table>' +
+    '<h2>관람 일정</h2><table><tr><th><p>날짜</p></th><th><p>장소</p></th></tr>' +
+    '<tr><td><p>12월 21일</p></td><td><p>미술실</p></td></tr></table>' +
     '<h3>방문하실 때</h3><p>방문증을 받아 주세요.</p>'));
   const button = (name: string) => page.getByRole('button', {name, exact:true});
   const preview = async () => {
@@ -57,6 +58,9 @@ test('authored headings, table position and automatic page number survive two DO
       const range = document.createRange();
       range.selectNodeContents(n!);
       return {headings: ['h1','h2','h3'].map(heading),
+        bodyColor: heading('p').color,
+        headerColor: heading('tr:first-child p').color,
+        headerFill: getComputedStyle(el.querySelector('.print-content tr:first-child > :first-child')!).backgroundColor,
         table: (el.querySelector('.print-content table')!.getBoundingClientRect().top - sheet.top) * mm,
         number: (range.getBoundingClientRect().left - sheet.left) * mm};
     });
@@ -76,6 +80,9 @@ test('authored headings, table position and automatic page number survive two DO
     });
     await expect(editor).toContainText('관람 일정');
     const current = await preview();
+    expect(current.bodyColor).toBe(original.bodyColor);
+    expect(current.headerColor).toBe(original.headerColor);
+    expect(current.headerFill).toBe(original.headerFill);
     expect(Math.abs(current.table - original.table)).toBeLessThan(1);
     expect(Math.abs(current.number - original.number)).toBeLessThan(1);
     for (const [i,h] of current.headings.entries()) {

@@ -1810,7 +1810,8 @@ export async function exportDocx(document: StudioDocument, { interactive = false
               tableGap: context.tableGap,
               ...(fillRun && fillAnchor && { cellRaster: { anchor: fillAnchor, run: fillRun } }),
               cellRun: runOptions({ type: 'text', marks: [{ type: 'textStyle', attrs: {
-                fontFamily: cell.attrs?.fontFamily, fontSize: cell.attrs?.fontSize, color: cell.attrs?.textColor,
+                fontFamily: cell.attrs?.fontFamily, fontSize: cell.attrs?.fontSize,
+                color: cell.attrs?.textColor ?? (cell.type === 'tableHeader' ? '#365471' : undefined),
               } }] }),
             });
             if (fillRun && !fillAnchor)
@@ -1822,7 +1823,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
               children.push(tableBoundary(tableSpacing.get(children.at(-1) as Table) || 0));
             const color =
               cell.attrs?.backgroundColor === 'transparent' ? undefined : rgb(cell.attrs?.backgroundColor) ??
-              (cell.type === "tableHeader" ? "E8EEF7" : undefined);
+              (cell.type === "tableHeader" ? "EDF2F7" : undefined);
             const topLeading = context.bodyColumns === 2 && context.width === undefined && node.content?.length === 1 && columnWidths.length === 1
               ? projectedHwpCellTop(row, cell, cellWidth, cellWidth - inset) : undefined;
             cells.push(
@@ -2086,7 +2087,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
     footnotes, endnotes,
     comments: { children: comments },
     styles: { default: {
-      document: { run: { font: '맑은 고딕', size: 22, language: document.wordDefaultLanguage }, paragraph: { spacing: { after: 120, line: 276 } } },
+      document: { run: { font: '맑은 고딕', size: 22, color: '242932', language: document.wordDefaultLanguage }, paragraph: { spacing: { after: 120, line: 276 } } },
       // Keep the style gallery consistent with the authored runs without
       // changing a shared style used by existing imported paragraphs.
       ...Object.fromEntries([...authoredHeadingLevels]
