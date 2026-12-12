@@ -136,29 +136,76 @@ async function renderedBody(root: HTMLElement, doc: StudioDocument, checkpoint?:
   } finally { root.remove(); }
 }
 
-// Measure local fonts in dense forms before compensating a small overflow
-// on a verified single line. Leave wrapping enabled for subsequent edits.
-function fitMeasuredCellLines(root: HTMLElement) {
-  const lines = root.querySelectorAll<HTMLElement>('td > p[data-hwp-fit-line]');
+// Measure the same break opportunities as the editable paragraph. Use a
+// common line box so native leading and last-line policy don't affect the
+// count. Never lock lines or clip text after an edit.
+function fitWrappedText(p: HTMLElement, runs: HTMLElement[], copy: HTMLElement, probe: HTMLElement, width: number, count: number) {
+  if (!Number.isInteger(count) || count < 1 || count > 10 || !Number.isFinite(width) || width <= 8) return;
+  const targets = [...copy.querySelectorAll<HTMLElement>('span')].filter(isFontRun);
+  copy.style.cssText += `;width:${width - (p.closest('td,th') ? 1 : 0)}px;margin:0;white-space:break-spaces;overflow-wrap:break-word;line-height:64px;font-variant-ligatures:none`;
+  for (const s of copy.querySelectorAll<HTMLElement>('span')) s.style.lineHeight = '64px';
+  probe.replaceChildren(copy);
+  if (copy.offsetHeight <= count * 64) return;
+  const spacing = targets.map(s => parseFloat(s.style.letterSpacing) || 0);
+  const font = Math.min(...targets.map(s => parseFloat(getComputedStyle(s).fontSize)));
+  // A merged cell or a mixture of scales cannot use the uniform
+  // scaleX projection. Only those runs may use their authored narrowing.
+  const cell = p.closest<HTMLTableCellElement>('td,th');
+  const scales = targets.map(s => Number(s.firstElementChild instanceof HTMLElement &&
+    s.childNodes.length === 1 ? s.firstElementChild.style.getPropertyValue(characterScaleProperty) : 0) || 100);
+  const mixed = scales.some(s => s !== scales[0]);
+  const allowance = scales.map(scale => cell && (cell.colSpan > 1 || cell.rowSpan > 1 || mixed) && scale >= 70 && scale < 100
+    ? Math.floor(font * (100 - scale) / 10) : 0);
+  const limit = Math.floor(font * 1.05);
+  let low = 1, high = Math.min(30, Math.max(limit, ...allowance));
+  const adjusted = (i: number, amount: number) =>
+    spacing[i] - Math.min(amount, Math.max(allowance[i], limit)) / 10;
+  const fits = (amount: number) => {
+    targets.forEach((s, i) => s.style.letterSpacing = adjusted(i, amount) + 'px');
+    return copy.offsetHeight <= count * 64;
+  };
+  if (high < low || !fits(high)) return;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (fits(mid)) high = mid;
+    else low = mid + 1;
+  }
+  runs.forEach((s, i) => s.style.letterSpacing = adjusted(i, low) + 'px');
+}
+
+function isFontRun(s: HTMLElement) {
+  return s.style.letterSpacing.endsWith('px') || !!s.style.fontSize;
+}
+
+export function fitMeasuredHwpLines(root: HTMLElement) {
+  const lines = root.querySelectorAll<HTMLElement>('p[data-hwp-fit-line]');
   if (!lines.length) return;
   const probe = document.createElement('div');
+  probe.className = 'document-furniture';
   probe.style.cssText = 'position:fixed;left:-100000px;top:0;visibility:hidden;pointer-events:none';
   document.body.append(probe);
   try {
     for (const p of lines) {
-      const width = Number(p.dataset.hwpFitLine);
+      const [width, count] = p.dataset.hwpFitLine!.split(' ').map(Number);
       delete p.dataset.hwpFitLine;
       const length = Array.from(p.textContent ?? '').length;
-      if (!(width > 0) || length < 3 || length > 1000 || p.querySelector('img,br,svg,table')) continue;
-      const runs = [...p.querySelectorAll<HTMLElement>('span')].filter(s => s.style.letterSpacing.endsWith('px') || s.style.fontSize);
+      if (!(width > 0) || length < 2 || length > 1000 || p.querySelector('img,br,svg,table')) continue;
+      const runs = [...p.querySelectorAll<HTMLElement>('span')].filter(isFontRun);
       if (!runs.length) continue;
       const copy = p.cloneNode(true) as HTMLElement;
+      if (count !== undefined) {
+        fitWrappedText(p, runs, copy, probe, width, count);
+        continue;
+      }
       copy.style.cssText += ';width:max-content;white-space:pre;margin:0';
       probe.replaceChildren(copy);
       const excess = copy.getBoundingClientRect().width - width + (width < 100 ? 1.3 : 2);
-      if (excess <= 0 || excess > width * .12) continue;
+      if (excess <= 0) continue;
       const adjustment = Math.ceil(excess / length * 10) / 10;
-      if (adjustment > 1.1) continue;
+      if (adjustment > 1.1 || excess > width * .12) {
+        fitWrappedText(p, runs, copy, probe, width, 1);
+        continue;
+      }
       for (const run of runs) run.style.letterSpacing = ((parseFloat(run.style.letterSpacing) || 0) - adjustment) + 'px';
     }
   } finally { probe.remove(); }
@@ -183,7 +230,7 @@ export function importEditableHwp(source: EditableHwp, name: string): StudioDocu
     parts.forEach((part, i) => { if (i) { const tab = document.createElement('span'); tab.dataset.docxTab = 'true'; tab.textContent = '\t'; fragment.append(tab); } fragment.append(document.createTextNode(part)); });
     node.replaceWith(fragment);
   }
-  fitMeasuredCellLines(root);
+  fitMeasuredHwpLines(root);
   sealHwpRowReserves(root);
   // Only native HWP import may bind a new witness. Reparsing an edited DOCX
   // must retain its original typography signature.

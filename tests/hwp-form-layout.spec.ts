@@ -1,5 +1,44 @@
 import { test, expect } from '@playwright/test';
 
+test('measured HWP lines only tighten a small overflow and remain editable', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { fitMeasuredHwpLines } = await import('/src/hwp/editing.ts');
+    const root = document.createElement('div');
+    document.body.append(root);
+    const sample = document.createElement('span');
+    sample.style.cssText = 'font-family:monospace;font-size:20px';
+    sample.textContent = 'MMMMMMMMMM';
+    root.append(sample);
+    const width = sample.getBoundingClientRect().width / 2;
+    sample.remove();
+    const check = (space: number, lines: number, hardBreak = false) => {
+      const p = document.createElement('p');
+      p.style.cssText = `font:20px/32px monospace;width:${space}px;overflow-wrap:break-word;margin:0`;
+      p.dataset.hwpFitLine = `${space} ${lines}`;
+      p.append(sample.cloneNode(true));
+      if (hardBreak) p.append(document.createElement('br'));
+      root.replaceChildren(p);
+      const before = p.offsetHeight;
+      fitMeasuredHwpLines(root);
+      const after = p.offsetHeight;
+      const span = p.querySelector('span')!;
+      const spacing = parseFloat(span.style.letterSpacing) || 0;
+      span.textContent += sample.textContent;
+      return { before, after, spacing, grew: p.offsetHeight > after, hint: p.hasAttribute('data-hwp-fit-line') };
+    };
+    const checks = [check(width - 3, 2), check(width + 3, 2), check(width / 2, 2),
+      check(width - 3, 2, true), check(width - 3, 0)];
+    root.remove();
+    return checks;
+  });
+  expect(result[0]).toMatchObject({ before: 96, after: 64, grew: true });
+  expect(result[0].spacing).toBeLessThan(0);
+  expect(result[0].spacing).toBeGreaterThanOrEqual(-2.1);
+  expect(result.slice(1).every(r => r.spacing === 0 && r.before === r.after)).toBe(true);
+  expect(result.every(r => !r.hint)).toBe(true);
+});
+
 test('a verified one-line heading precedes an intact floating grid, but overlapping text does not', async ({ page }) => {
   await page.goto('/');
   const results = await page.evaluate(async () => {
