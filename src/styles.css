@@ -1188,7 +1188,17 @@ table[data-hwp-grid-origin-active] { translate: var(--hwp-grid-origin-shift) 0; 
      when a window moves between monitors with different display scales. */
   padding-right: max(150px, calc(100vw - env(titlebar-area-width, 100vw) + 12px));
 }
-.print-preview-controls button { flex: none; white-space: nowrap; background: #fff; color: #1f2937; padding: 8px 15px; border: 0; border-radius: 5px; }
+.print-preview-controls button {
+  /* Electron still hit-tests the draggable editor title bar underneath. */
+  -webkit-app-region: no-drag;
+  flex: none;
+  white-space: nowrap;
+  background: #fff;
+  color: #1f2937;
+  padding: 8px 15px;
+  border: 0;
+  border-radius: 5px;
+}
 .print-preview-controls .preview-warning { flex: 1; min-width: 0; max-height: 3em; overflow: auto; overflow-wrap: anywhere; font-size: 12px; line-height: 1.5; }
 .page-break {
   height: 220px;

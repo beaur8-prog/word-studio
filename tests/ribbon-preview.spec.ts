@@ -38,6 +38,10 @@ test('Windows preview actions stay outside the caption buttons after resizing', 
   await button('인쇄 미리보기').click();
   const toolbar = page.getByRole('toolbar', { name: '인쇄 미리보기' });
   await expect(toolbar).toBeVisible();
+  // Playwright's browser clicks bypass the native Windows drag hit-test.
+  for (const button of await toolbar.getByRole('button').all()) {
+    await expect(button).toHaveCSS('-webkit-app-region', 'no-drag');
+  }
   await toolbar.locator('.preview-warning').evaluate(el => { el.textContent = '긴 경고 문구 '.repeat(120); });
   for (const width of [1536, 1080, 840]) {
     await page.setViewportSize({ width, height: 720 });
