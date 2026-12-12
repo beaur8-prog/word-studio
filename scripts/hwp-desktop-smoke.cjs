@@ -14,11 +14,12 @@ async function main() {
   const closeTestApp = await require('./native-smoke-lifetime.cjs')(app, 'HWP reader');
   const clipboard = await app.evaluate(({ clipboard }) => ({ text: clipboard.readText(), html: clipboard.readHTML(), rtf: clipboard.readRTF(), image: clipboard.readImage().toDataURL() }));
   try {
-    const page = await app.firstWindow(), errors = [];
+    const original = await app.firstWindow(), errors = [];
+    let page = original;
     page.on('pageerror', error => errors.push(error.message));
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.locator('.tiptap').fill('NATIVE HWP KEEP — 기존 Word 문서');
-    await expect(page.getByText('이 PC에 저장됨', { exact: true })).toBeVisible();
+    await expect(page.locator('.save-indicator')).toContainText('수정됨');
     const inputs = ['tests/fixtures/hwp/reader.hwp', 'tests/fixtures/hwp/reader.hwpx', 'tests/fixtures/hwp/landscape-pagination.hwp', 'tests/fixtures/hwp/landscape-pagination.hwpx', 'tests/fixtures/hwp/manifest-relative.hwpx'];
     if (process.env.HWP_PUBLIC_SAMPLES === '1') inputs.push('analysis/hwp-validation/samples/01-employment-contract.hwp', 'analysis/hwp-validation/samples/03-health-duties.hwp');
     if (process.env.HWP_LONG_SAMPLE === '1') inputs.push('analysis/hwp-validation/samples/02-work-rules.hwp');
@@ -37,7 +38,11 @@ async function main() {
           return { canceled: false, filePath: files.pdf };
         };
       }, { fixture, pdf });
-      await page.keyboard.press('ControlOrMeta+o');
+      const created = app.waitForEvent('window');
+      await original.bringToFront(); await original.keyboard.press('ControlOrMeta+o');
+      page = await created;
+      page.on('pageerror', error => errors.push(error.message));
+      await page.setViewportSize({ width: 1440, height: 1000 });
       const reader = page.getByRole('dialog', { name: 'HWP 읽기', exact: true });
       await expect(reader.getByTestId('hwp-page')).toBeVisible({ timeout: 60000 });
       await expect(reader.locator('.hwp-loading')).not.toBeVisible();
@@ -78,7 +83,8 @@ async function main() {
       await expect(page.locator('body')).not.toHaveClass(/studio-printing/);
       assert.equal(await page.locator('body > .hwp-print-layout').count(), 0);
       await reader.getByRole('button', { name: 'HWP 읽기 닫기' }).click();
-      await expect(page.locator('.tiptap')).toHaveText('NATIVE HWP KEEP — 기존 Word 문서');
+      await expect(original.locator('.tiptap')).toHaveText('NATIVE HWP KEEP — 기존 Word 문서');
+      await page.close();
       reports.push({ source, pages: count, pdfPages: pages, pdfBytes: bytes.length, clipboardCharacters: copied.length, pdf, screenshot: path.join(directory, 'document-' + i + '.png') });
     }
     assert.deepEqual(errors, []);

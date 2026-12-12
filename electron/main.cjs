@@ -34,6 +34,7 @@ const CHROME_THEMES = {
 // IPC, keyboard shortcuts and printing always belong to their originating window.
 let mainWindow = null;
 const editors = new Map();
+const documents = require('./document-windows.cjs').createDocumentWindows();
 const pendingCopies = new Map();
 const fileOpenRequests = new FileOpenRequests();
 let desktopReady = false;
@@ -117,10 +118,11 @@ function showEditorForFileOpen() {
   notifyFileOpenRequests();
 }
 
-async function atomicWrite(filename, buffer) {
+async function atomicWrite(filename, buffer, beforeReplace) {
   const temporary = path.join(path.dirname(filename), `.${path.basename(filename)}.${randomUUID()}.tmp`);
   try {
     await fs.writeFile(temporary, buffer, { flag: 'wx', mode: 0o600 });
+    await beforeReplace?.();
     await fs.rename(temporary, filename);
   } finally { await fs.rm(temporary, { force: true }).catch(() => {}); }
 }
@@ -196,7 +198,7 @@ function installMenu() {
       { label: 'New Document', accelerator: 'CmdOrCtrl+N', click: () => sendMenuAction('new') },
       { label: 'Open…', accelerator: 'CmdOrCtrl+O', click: () => sendMenuAction('open') },
       { type: 'separator' },
-      { label: 'Save Editing Copy (.wordstudio)…', accelerator: 'CmdOrCtrl+S', click: () => sendMenuAction('save') },
+      { label: 'Save', accelerator: 'CmdOrCtrl+S', click: () => sendMenuAction('save') },
       { label: 'Save As…', accelerator: 'CmdOrCtrl+Shift+S', click: () => sendMenuAction('save-as') },
       { label: 'Export Word Document (.docx)…', accelerator: 'CmdOrCtrl+Shift+E', click: () => sendMenuAction('export-docx') },
       { label: 'Export Hangul Document (HWP)…', click: () => sendMenuAction('export-hwp') },
@@ -256,6 +258,42 @@ function installIPC() {
     }
     return updates.getState();
   });
+  ipcMain.on('word-studio:document-state', (event, state) => {
+    let win;
+    try { win = requireTrustedSender(event); } catch { return; }
+    if (typeof state?.id !== 'string' || state.id.length > 128 || typeof state.title !== 'string') return;
+    documents.states.set(win, { id: state.id, title: state.title.slice(0, 512), dirty: !!state.dirty });
+  });
+  ipcMain.handle('word-studio:list-windows', event => {
+    requireTrustedSender(event);
+    return [...documents.states].map(([win, state]) => ({
+      ...state, windowId: win.id, active: win === mainWindow, format: documents.binding(win)?.extension,
+    }));
+  });
+  ipcMain.handle('word-studio:focus-window', (event, id) => {
+    requireTrustedSender(event);
+    const target = [...documents.states.keys()].find(win => win.id === id);
+    if (target) documents.focus(target);
+    return !!target;
+  });
+  ipcMain.handle('word-studio:open-editor', (event, seed) => {
+    requireTrustedSender(event);
+    if (typeof seed?.serialized !== 'string' ||
+        Buffer.byteLength(seed.serialized) > require('./document-limits.json').studioDocumentBytes)
+      throw new TypeError('문서를 새 창에서 열 수 없습니다.');
+    if (seed.recent) {
+      const { id } = JSON.parse(seed.serialized);
+      for (const [other, state] of documents.states) {
+        if (id && id === state.id) { documents.focus(other); return; }
+      }
+    }
+    return createWindow({ seed: seed.serialized, dirty: !!seed.dirty });
+  });
+  ipcMain.handle('word-studio:resolve-open', (event, id, action) => {
+    const win = requireTrustedSender(event);
+    if (action === 'forward') return createWindow({ ...documents.payload(win, id), child: true }, win);
+    documents.finish(win, id, action === 'accept');
+  });
   ipcMain.handle('word-studio:open-hwp-copy', (event, payload) => {
     requireTrustedSender(event);
     const limits = require('./document-limits.json');
@@ -265,7 +303,7 @@ function installIPC() {
       throw new TypeError('새 창에서 열 수 없는 한글 문서입니다.');
     return createWindow({ name: payload.name, data: payload.data, conversion: payload.conversion });
   });
-  ipcMain.handle('word-studio:hwp-copy-ready', (event, success) => {
+  ipcMain.handle('word-studio:window-ready', (event, success) => {
     const window = requireTrustedSender(event);
     const copy = pendingCopies.get(window);
     if (!copy || copy.file) throw new Error('잘못된 편집 창입니다.');
@@ -281,7 +319,18 @@ function installIPC() {
       return file;
     }
     if (window !== mainWindow || !fileOpenRequests.size || nativeOperationPending) return null;
-    return withNativeDialog(event, () => readDocumentFile(fileOpenRequests.take()));
+    return withNativeDialog(event, async () => {
+      while (fileOpenRequests.size) {
+        try {
+          const request = await documents.offer(window, fileOpenRequests.take(), readDocumentFile);
+          if (request) return request;
+        } catch (error) {
+          if (fileOpenRequests.size) setTimeout(notifyFileOpenRequests, 100);
+          throw error;
+        }
+      }
+      return null;
+    });
   });
   ipcMain.handle('word-studio:copy-text', (event, text) => {
     requireTrustedSender(event);
@@ -309,17 +358,23 @@ function installIPC() {
 
   ipcMain.handle('word-studio:save-file', (event, payload) => withNativeDialog(event, async window => {
     const file = decodeFilePayload(payload);
-    const directory = await fileDirectory.current();
-    const result = await fileDialogs.save(window, {
-      title: `${FORMAT_NAMES[file.extension]} 저장`,
-      defaultPath: directory ? path.join(directory, file.name) : file.name,
-      filters: [{ name: FORMAT_NAMES[file.extension], extensions: [file.extension] }],
-      properties: ['createDirectory', 'showOverwriteConfirmation'],
-    });
-    if (result.canceled || !result.filePath) return false;
-    await atomicWrite(result.filePath, file.data);
-    await fileDirectory.rememberFile(result.filePath);
-    return true;
+    const direct = payload.mode === 'save' && documents.binding(window)?.extension === file.extension;
+    let selectedPath;
+    if (!direct) {
+      const directory = await fileDirectory.current();
+      const result = await fileDialogs.save(window, {
+        title: `${FORMAT_NAMES[file.extension]} 저장`,
+        defaultPath: directory ? path.join(directory, file.name) : file.name,
+        filters: [{ name: FORMAT_NAMES[file.extension], extensions: [file.extension] }],
+        properties: ['createDirectory', 'showOverwriteConfirmation'],
+      });
+      if (result.canceled || !result.filePath) return false;
+      selectedPath = result.filePath;
+    }
+    const bind = payload.mode === 'save' || payload.mode === 'saveAs';
+    const filename = await documents.write(window, file, selectedPath, bind, atomicWrite);
+    await fileDirectory.rememberFile(filename);
+    return bind ? { name: path.basename(filename) } : true;
   }));
 
   ipcMain.handle('word-studio:open-file', event => withNativeDialog(event, async window => {
@@ -331,10 +386,12 @@ function installIPC() {
         { name: FORMAT_NAMES.docx, extensions: ['docx'] },
         { name: '한글 문서 (.hwp, .hwpx)', extensions: ['hwp', 'hwpx'] },
         { name: 'HTML·텍스트 (.html, .htm, .txt)', extensions: ['html', 'htm', 'txt'] }],
-      properties: ['openFile'],
+      properties: ['openFile', 'multiSelections'],
     });
-    if (result.canceled || result.filePaths.length !== 1) return null;
-    return readDocumentFile(result.filePaths[0]);
+    if (result.canceled || !result.filePaths.length) return null;
+    const [first, ...others] = result.filePaths;
+    for (const filename of others) fileOpenRequests.add(filename);
+    return documents.offer(window, first, readDocumentFile);
   }));
 
   ipcMain.handle('word-studio:export-pdf', (event, payload) => withNativeDialog(event, async window => {
@@ -396,7 +453,7 @@ function hardenSession() {
   });
 }
 
-async function createWindow(file) {
+async function createWindow(file, sender) {
   const win = new BrowserWindow({
     width: 1540, height: 1000, minWidth: 1080, minHeight: 720, title: PRODUCT_NAME,
     icon: path.join(__dirname, process.platform === 'linux' ? 'WordStudio.png' : 'WordStudio.ico'),
@@ -409,6 +466,7 @@ async function createWindow(file) {
       navigateOnDragDrop: false, webviewTag: false, spellcheck: true,
     },
   });
+  if (sender) documents.transfer(sender, file.openId, win);
   editors.set(win.webContents, win);
   const contents = win.webContents;
   if (!file) mainWindow = win;
@@ -448,14 +506,20 @@ async function createWindow(file) {
   win.webContents.on('will-attach-webview', event => event.preventDefault());
   win.webContents.on('will-prevent-unload', event => {
     const response = dialog.showMessageBoxSync(win, {
-      type: 'warning', title: 'Close Word Studio?', message: 'Some changes may not have been saved.',
-      detail: 'Keep editing to save your document, or close without saving the pending changes.',
-      buttons: ['Keep Editing', 'Close Without Saving'], defaultId: 0, cancelId: 0, noLink: true,
+      type: 'warning', title: 'Close Word Studio?', message: '변경 사항을 저장하시겠습니까?',
+      detail: `‘${documents.states.get(win)?.title || PRODUCT_NAME}’의 변경 내용을 파일에 저장할 수 있습니다.`,
+      buttons: ['저장', '저장하지 않음', '취소'], defaultId: 0, cancelId: 2, noLink: true,
     });
     if (response === 1) event.preventDefault();
-    else void updates.cancelInstall();
+    else {
+      void updates.cancelInstall();
+      if (response === 0) setImmediate(() => {
+        if (!win.isDestroyed()) contents.send('word-studio:save-and-close');
+      });
+    }
   });
   win.on('closed', () => {
+    documents.clear(win);
     editors.delete(contents);
     pendingCopies.get(win)?.finish(false);
     if (mainWindow === win) {

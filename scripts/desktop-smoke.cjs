@@ -18,7 +18,15 @@ async function run() {
   const app = await electron.launch({ executablePath: binary, args: [...(packaged ? [] : [root]), `--user-data-dir=${path.join(directory, 'profile')}`], env });
   const closeTestApp = await require('./native-smoke-lifetime.cjs')(app, 'Word editor');
   try {
-    const window = await app.firstWindow();
+    let window = await app.firstWindow();
+    const openNext = async () => {
+      const next = app.waitForEvent('window');
+      await window.bringToFront();
+      await window.keyboard.press('ControlOrMeta+o');
+      window = await next;
+      window.on('pageerror', error => errors.push(error.message));
+      await window.setViewportSize({ width: 1440, height: 1000 });
+    };
     const rendererSandboxed = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getLastWebPreferences().sandbox);
     assert.equal(rendererSandboxed, true, 'Packaged apps must keep the renderer sandbox enabled.');
     // Hosted Windows runners can have a 1024px display, where the responsive
@@ -36,7 +44,7 @@ async function run() {
       };
     }, { docxCopy, editingCopy });
     await window.keyboard.press('ControlOrMeta+Shift+s');
-    const formats = window.getByRole('region', { name: '다른 형식으로 저장', exact: true });
+    let formats = window.getByRole('region', { name: '다른 형식으로 저장', exact: true });
     await expect(formats).toBeVisible();
     await expect(formats.getByRole('button')).toHaveCount(4);
     await window.screenshot({ path: path.join(directory, 'save-formats.png') });
@@ -50,15 +58,17 @@ async function run() {
     await app.evaluate(({ dialog }, filename) => { dialog.showOpenDialog = async (_window, options) => {
       globalThis.fileOpenOptions = options;
       return { canceled: false, filePaths: [filename] };
-    }; }, docxCopy);
-    await window.keyboard.press('ControlOrMeta+o');
-    await expect(window.getByRole('textbox', { name: '문서 제목' })).toHaveValue('word-compatible');
+    }; }, path.join(directory, 'reopened.docx'));
+    await fs.copyFile(docxCopy, path.join(directory, 'reopened.docx'));
+    await openNext();
+    await expect(window.getByRole('textbox', { name: '문서 제목' })).toHaveValue('reopened');
     assert.equal(await app.evaluate(() => globalThis.fileOpenOptions.defaultPath), directory);
     await expect(window.locator('.tiptap[role="textbox"]')).toHaveText('FORMAT SAVE ROUNDTRIP 형식 저장 확인');
-    await window.keyboard.press('ControlOrMeta+s');
+    await window.keyboard.press('ControlOrMeta+Shift+s');
+    await window.getByRole('button', { name: /편집본 다른 이름으로 저장/ }).click();
     await expect(window.getByText('편집본 (.wordstudio)을 저장했습니다', { exact: true })).toBeVisible();
     const editingOptions = await app.evaluate(() => globalThis.formatSaveOptions);
-    assert.equal(editingOptions.defaultPath, path.join(directory, 'word-compatible.wordstudio'));
+    assert.equal(editingOptions.defaultPath, path.join(directory, 'reopened.wordstudio'));
     assert.deepEqual(editingOptions.filters, [{ name: '편집본 (.wordstudio)', extensions: ['wordstudio'] }]);
     assert.ok(JSON.stringify(JSON.parse(await fs.readFile(editingCopy, 'utf8')).content).includes('FORMAT SAVE ROUNDTRIP'));
     const fixture = path.join(directory, 'long-document.html');
@@ -74,11 +84,13 @@ async function run() {
       };
     }, { fixture, pdf });
     await window.locator('.tiptap[role="textbox"]').waitFor();
-    await window.keyboard.press('ControlOrMeta+o');
+    await openNext();
+    formats = window.getByRole('region', { name: '다른 형식으로 저장', exact: true });
     // Page overlays repeat headers outside the editable document. Count only
     // source rows inside the textbox, excluding pagination spacer widgets.
     await expect(window.locator('.tiptap[role="textbox"] table tr:not(.ProseMirror-widget)')).toHaveCount(81);
-    await expect(window.getByText('이 PC에 저장됨', { exact: true })).toBeVisible();
+    await expect.poll(() => window.evaluate(async () => (await window.wordDesktop.readRecovery()).some(r =>
+      JSON.parse(r.current).title === 'long-document'))).toBe(true);
     const recovery = await window.evaluate(() => window.wordDesktop.readRecovery());
     assert.ok(recovery.some(record => JSON.parse(record.current).title === 'long-document'));
     const cells = window.locator('.tiptap[role="textbox"] tr:not(.ProseMirror-widget) > td,.tiptap[role="textbox"] tr:not(.ProseMirror-widget) > th');
@@ -142,20 +154,19 @@ async function run() {
         dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filename] });
         dialog.showSaveDialog = async () => ({ canceled: true });
       }, nextFixture);
-      const warning = window.getByRole('dialog', { name: '현재 문서를 저장하지 못했습니다' });
-      await window.keyboard.press('ControlOrMeta+o');
-      await expect(warning).toBeVisible();
-      await warning.getByRole('button', { name: '취소', exact: true }).click();
-      await expect(window.locator('.document-stack .tiptap[role="textbox"]')).toHaveText('UNSAVED DESKTOP EDIT');
-      await window.keyboard.press('ControlOrMeta+o');
-      await warning.getByRole('button', { name: '파일로 저장 후 계속' }).click();
-      await expect(warning.getByRole('alert')).toBeVisible();
-      await expect(window.locator('.document-stack .tiptap[role="textbox"]')).toHaveText('UNSAVED DESKTOP EDIT');
+      const unsaved = window;
+      await openNext();
+      await expect(window.locator('.document-stack .tiptap')).toHaveText('NEXT DOCUMENT');
+      await expect(unsaved.locator('.document-stack .tiptap')).toHaveText('UNSAVED DESKTOP EDIT');
+      await unsaved.bringToFront();
+      await unsaved.keyboard.press('ControlOrMeta+s');
+      await expect(unsaved.locator('.document-stack .tiptap')).toHaveText('UNSAVED DESKTOP EDIT');
       await app.evaluate(({ dialog }, filename) => {
         dialog.showSaveDialog = async () => ({ canceled: false, filePath: filename });
       }, savedCopy);
-      await warning.getByRole('button', { name: '파일로 저장 후 계속' }).click();
-      await expect(window.locator('.document-stack .tiptap[role="textbox"]')).toHaveText('NEXT DOCUMENT');
+      await unsaved.keyboard.press('ControlOrMeta+s');
+      await expect.poll(() => fsSync.existsSync(savedCopy)).toBe(true);
+      await window.bringToFront();
       const copy = JSON.parse(await fs.readFile(savedCopy, 'utf8'));
       assert.ok(JSON.stringify(copy.content).includes('UNSAVED DESKTOP EDIT'));
       await expect(window.getByRole('button', { name: '실행 취소 (Ctrl+Z)', exact: true })).toBeDisabled();
@@ -163,7 +174,7 @@ async function run() {
       await fs.unlink(recoveryDirectory);
       await fs.rename(recoveryBackup, recoveryDirectory);
     }
-    await expect(window.getByText('이 PC에 저장됨', { exact: true })).toBeVisible();
+    await expect(window.locator('.document-stack .tiptap')).toHaveText('NEXT DOCUMENT');
     const layoutFlow = await require('./layout-desktop-smoke.cjs')(app, window, directory);
     const userWorkflows = await require('./workflow-desktop-smoke.cjs')(app, window, directory);
     assert.deepEqual(errors, []);

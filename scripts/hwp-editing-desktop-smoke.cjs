@@ -19,7 +19,10 @@ async function main() {
     page.on('pageerror', error => errors.push(error.message));
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.locator('.tiptap').fill('NATIVE HWP EDITING — disposable test document');
-    await expect(page.getByText('이 PC에 저장됨', { exact: true })).toBeVisible();
+    await expect(page.locator('.save-indicator')).toContainText('수정됨');
+    // Wait for the first recovery snapshot before starting a separate undo group.
+    await expect.poll(() => first.evaluate(async () =>
+      (await window.wordDesktop.readRecovery()).some(x => x.current.includes('NATIVE HWP EDITING')))).toBe(true);
     await page.keyboard.press('End');
     await page.keyboard.insertText(' undo-marker');
     await expect(page.locator('.tiptap')).toContainText('undo-marker');
@@ -27,12 +30,12 @@ async function main() {
       const previous = page;
       const contents = await previous.locator('.tiptap').first().textContent();
       await app.evaluate(({ dialog }, value) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [value] }); }, file);
+      const viewer = app.waitForEvent('window', { timeout: 90000 });
       await page.keyboard.press('ControlOrMeta+o');
+      page = await viewer;
       const reader = page.getByRole('dialog', { name: 'HWP 읽기', exact: true });
       await expect(reader.getByTestId('hwp-page')).toBeVisible({ timeout: 60000 });
-      const next = app.waitForEvent('window', { timeout: 90000 });
       await reader.getByRole('button', { name: 'Word 화면에서 편집', exact: true }).click();
-      page = await next;
       page.on('pageerror', error => errors.push(error.message));
       // HWP and HWPX copies may have the same basename as the current editor.
       // Wait for the actual transition, not an already-matching title.
@@ -82,7 +85,7 @@ async function main() {
     await first.keyboard.press('ControlOrMeta+z');
     await expect(first.locator('.tiptap')).not.toContainText('undo-marker');
     await expect(first.locator('.tiptap')).toContainText('NATIVE HWP EDITING');
-    await expect(first.getByText('이 PC에 저장됨', { exact: true })).toBeVisible();
+    await expect(first.locator('.save-indicator')).toContainText('수정됨');
     await first.close();
     await page.bringToFront();
     await expect(page.locator('.tiptap')).toContainText('NATIVE 편집한 표 2026');
@@ -103,19 +106,23 @@ async function main() {
         page: { size: 'A4', orientation: 'portrait', margin: 25, header: '', footer: '', pageNumbers: false },
         content: { type: 'doc', content: Array.from({ length: copies }, () => ({ type: 'image', attrs: { src: source, width: 320, height: 875 } })) } }));
       await app.evaluate(({ dialog }, value) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [value] }); }, original);
+      const copyWindow = app.waitForEvent('window', { timeout: 90000 });
       await page.keyboard.press('ControlOrMeta+o');
+      page = await copyWindow;
       await expect(page.getByRole('textbox', { name: '문서 제목', exact: true })).toHaveValue(title, { timeout: 60000 });
       await expect(page.locator('.tiptap img:not(.ProseMirror-separator)')).toHaveCount(copies);
       const profile = await app.evaluate(({ app }) => app.getPath('userData'));
-      const recovery = path.join(profile, 'recovery', id + '.json');
+      const sessionId = await page.evaluate(async title => (await window.wordDesktop.listWindows()).find(w => w.title === title).id, title);
+      const recovery = path.join(profile, 'recovery', sessionId + '.json');
       await expect.poll(async () => fs.stat(recovery).then(s => s.size).catch(() => 0), { timeout: 60000 }).toBeGreaterThan(0);
       const records = await require('../electron/recovery.cjs').createRecoveryStore(path.dirname(recovery)).list();
-      const recovered = JSON.parse(records.find(record => { try { return JSON.parse(record.current).id === id; } catch { return false; } }).current);
+      const recovered = JSON.parse(records.find(record => { try { return JSON.parse(record.current).id === sessionId; } catch { return false; } }).current);
       const recoveredImages = recovered.content.content.filter(node => node.type === 'image');
       assert.equal(recovered.title, title); assert.equal(recoveredImages.length, copies);
       for (const image of recoveredImages) assert.equal(image.attrs.src, source);
       await app.evaluate(({ dialog }, value) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: value }); }, saved);
-      await page.keyboard.press('ControlOrMeta+s');
+      await page.keyboard.press('ControlOrMeta+Shift+s');
+      await page.getByRole('button', { name: /편집본 다른 이름으로 저장/ }).click();
       await expect(page.getByText('편집본 (.wordstudio)을 저장했습니다', { exact: true })).toBeVisible({ timeout: 60000 });
       await expect.poll(async () => fs.stat(saved).then(s => s.size).catch(() => 0), { timeout: 60000 }).toBeGreaterThan(40 * 1024 * 1024);
       const reopened = JSON.parse(await fs.readFile(saved, 'utf8'));

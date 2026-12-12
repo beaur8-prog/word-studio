@@ -1,0 +1,166 @@
+'use strict';
+const { _electron, expect } = require('@playwright/test');
+const { Document, Packer, Paragraph } = require('docx');
+const fs = require('node:fs');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const mammoth = require('mammoth');
+const exe = process.env.WORD_STUDIO_EXECUTABLE;
+const dir = fs.mkdtempSync(path.join(process.env.WORD_TEST_ROOT || require('node:os').tmpdir(), 'word-multi-'));
+const profile = path.join(dir, 'profile');
+const file = name => path.join(dir, name);
+const body = w => w.locator('.document-stack .tiptap').first();
+const read = f => fs.readFileSync(file(f));
+const content = f => JSON.stringify(JSON.parse(read(f)).content);
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+async function run() {
+  for (const id of ['A','B','C']) fs.writeFileSync(file(id+'.docx'), await Packer.toBuffer(
+    new Document({sections:[{children:[new Paragraph(id+' original')]}]})));
+  const env = {...process.env};
+  delete env.ELECTRON_RUN_AS_NODE;
+  delete env.WORD_STUDIO_DEV;
+  const app = await _electron.launch({executablePath:exe, args:[...(exe ? [] : [process.cwd()]), '--user-data-dir='+profile], env, timeout:50000});
+  const cleanup = await require('./native-smoke-lifetime.cjs')(app, 'multiple documents', 160000);
+  try {
+    const w = await app.firstWindow();
+    const errors = [];
+    const observe = p => { p.setDefaultTimeout(9500); p.on('pageerror', e => errors.push(String(e))); };
+    observe(w); app.on('window', observe);
+    assert.equal(await app.evaluate(({app})=>app.getPath('userData')),profile);
+    await body(w).waitFor();
+    await app.evaluate(({dialog})=>{
+      global.saves = []; global.closes = []; global.answer = 2;
+      dialog.showOpenDialog = async (_win, options) => {
+        global.properties = options.properties;
+        return { canceled:false, filePaths:global.chosen };
+      };
+      dialog.showSaveDialog = async (win, options) => {
+        global.saves.push([win.id,options.defaultPath]);
+        return global.out ? {canceled:false,filePath:global.out} : {canceled:true};
+      };
+      dialog.showMessageBoxSync = (_win, options) => { global.closes.push(options.buttons); return global.answer; };
+    });
+    const open = async (win,...paths) => {
+      await app.evaluate((_,paths)=>{global.chosen=paths;},paths);
+      await win.bringToFront(); await win.keyboard.press('ControlOrMeta+o');
+    };
+    const save = async (win,filename) => {
+      await app.evaluate((_,p)=>{global.out=p;},filename && file(filename));
+      await win.bringToFront(); await win.keyboard.press('ControlOrMeta+s');
+    };
+    const windows = () => w.evaluate(()=>window.wordDesktop.listWindows());
+    const child = async task => {
+      const created = app.waitForEvent('window',{timeout:14000});
+      await task();
+      const p = await created;
+      await body(p).waitFor();
+      return p;
+    };
+    const requestClose = async (win,answer) => {
+      const handle=await app.browserWindow(win);
+      await app.evaluate((_,n)=>{global.answer=n;},answer);
+      await handle.evaluate(win=>win.close());
+      await handle.dispose();
+    };
+    const docText = async name => (await mammoth.extractRawText({path:file(name)})).value.trim();
+    await open(w,file('A.docx'));
+    await expect(body(w)).toHaveText('A original');
+    await body(w).fill('A unsaved');
+    const b=await child(()=>open(w,file('B.docx')));
+    await expect(body(b)).toHaveText('B original');
+    await expect(body(w)).toHaveText('A unsaved');
+    await body(b).fill('B edited');
+    await expect.poll(async()=> (await windows()).filter(x=>x.dirty).length).toBe(2);
+    await save(b);
+    await expect.poll(()=>docText('B.docx'),{timeout:10000}).toBe('B edited');
+    assert.equal(await docText('A.docx'),'A original');
+    await w.bringToFront(); await w.keyboard.press('ControlOrMeta+z');
+    await expect(body(w)).toHaveText('A original');
+    await expect(body(b)).toHaveText('B edited');
+    await expect.poll(async()=> (await windows()).filter(x=>x.dirty).length).toBe(0);
+    console.log('PASS separate DOCX windows, document identity, undo and in-place save');
+    await open(b,file('A.docx'));
+    await expect.poll(async()=> (await windows()).find(x=>x.active)?.title).toBe('A');
+    assert.equal(app.windows().length,2);
+    assert.equal(await app.evaluate(()=>global.saves.length),0);
+    await body(w).fill('A edited');
+    fs.writeFileSync(file('A.docx'),read('C.docx'));
+    await save(w);
+    await expect(w.getByText(/원본 파일이 변경/)).toBeVisible();
+    assert.equal(await docText('A.docx'),'C original');
+    await app.evaluate((_,p)=>{global.out=p;},file('A-copy.wordstudio'));
+    await w.keyboard.press('ControlOrMeta+Shift+s');
+    await w.getByRole('button',{name:/편집본 다른 이름으로 저장/}).click();
+    await expect.poll(()=>fs.existsSync(file('A-copy.wordstudio'))).toBe(true);
+    await body(w).fill('A copy edit');
+    await save(w);
+    await expect.poll(()=>content('A-copy.wordstudio')).toContain('A copy edit');
+    assert.equal(await docText('A.docx'),'C original');
+    console.log('PASS duplicate focus, external change blocked, save as rebinding');
+    const blank=await child(async()=>{
+      await b.bringToFront();await b.keyboard.press('ControlOrMeta+n');
+      await b.getByRole('button',{name:'빈 문서 자유롭게 시작하세요'}).click();
+    });
+    await body(blank).fill('New independent');
+    await sleep(1100);
+    await requestClose(blank,2); await sleep(300);
+    assert(!blank.isClosed()); assert.equal(await app.evaluate(()=>global.closes.length),1);
+    await app.evaluate((_,p)=>{global.out=p;},file('new.wordstudio'));
+    await requestClose(blank,0);
+    await expect.poll(()=>blank.isClosed(),{timeout:8000}).toBe(true);
+    assert(content('new.wordstudio').includes('New independent'));
+    await expect(body(b)).toHaveText('B edited');
+    console.log('PASS new document, recovery is not save, cancel close, save on close');
+    const h=await child(()=>open(b,path.resolve('tests/fixtures/hwp/reader.hwp')));
+    const convert=h.getByRole('button',{name:'Word 화면에서 편집',exact:true});
+    await expect(convert).toBeEnabled({timeout:14000});await convert.click();
+    await expect(convert).toBeHidden({timeout:20000});
+    await expect(body(h)).toContainText('테이블 속 한글');
+    await body(h).fill('HWP copy');
+    await save(h,'converted.wordstudio');
+    await expect.poll(()=>fs.existsSync(file('converted.wordstudio'))).toBe(true);
+    assert(content('converted.wordstudio').includes('HWP copy'));
+    await requestClose(h,2);
+    await expect.poll(()=>h.isClosed()).toBe(true);
+    console.log('PASS independent HWP copy, saved clean close');
+    fs.copyFileSync(file('A-copy.wordstudio'),file('twin.wordstudio'));
+    await open(w,file('twin.wordstudio'),file('C.docx'));
+    await expect.poll(()=>app.windows().length,{timeout:18000}).toBe(4);
+    await expect.poll(async()=> (await windows()).some(x=>x.title==='C'),{timeout:15000}).toBe(true);
+    const twin=app.windows().find(p=>p!==w && p!==b && !p.isClosed());
+    await expect(body(twin)).toHaveText('A copy edit');
+    await body(twin).fill('Twin edited');
+    await body(w).fill('A again');
+    await sleep(1450);
+    const records=await w.evaluate(async()=> (await window.wordDesktop.readRecovery()).map(x=>x.current));
+    assert(records.some(x=>x.includes('Twin edited')) && records.some(x=>x.includes('A again')));
+    assert.equal(new Set((await windows()).map(x=>x.id)).size,4);
+    assert((await app.evaluate(()=>global.properties)).includes('multiSelections'));
+    console.log('PASS multi-select and independent recovery IDs even for copied files');
+    await requestClose(twin,1);
+    await expect.poll(()=>twin.isClosed()).toBe(true);
+    assert(!content('twin.wordstudio').includes('Twin edited'));
+    await expect(body(w)).toHaveText('A again');
+    assert.deepEqual(errors,[]);
+    console.log('PASS discard and other windows preserved');
+    fs.copyFileSync(file('B.docx'),file('shell-1.docx'));
+    fs.copyFileSync(file('C.docx'),file('shell-2.docx'));
+    await app.evaluate(({app},dir)=>app.emit('second-instance', {},
+      ['Word Studio', 'shell-1.docx', 'shell-2.docx', 'shell-1.docx'], dir), dir);
+    await expect.poll(async()=> (await windows()).map(x=>x.title).filter(t=>t.startsWith('shell-')).sort(),
+      {timeout:25000}).toEqual(['shell-1','shell-2']);
+    await expect(body(w)).toHaveText('A again');
+    await expect(body(b)).toHaveText('B edited');
+    assert.equal(app.windows().length,5);
+    assert.deepEqual(errors,[]);
+    console.log('PASS two OS requests and a duplicate with five open windows');
+  } catch(error) {
+    console.log('failed',dir,await Promise.all(app.windows().map(async p=>[await p.title(),(await p.locator('body').innerText({timeout:1000})).slice(-225)])));
+    throw error;
+  } finally {
+    await app.evaluate(()=>{global.answer=1;}).catch(()=>{});
+    await cleanup();
+  }
+}
+run().catch(error=>{ console.error(error);process.exitCode=1; });

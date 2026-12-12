@@ -35,7 +35,7 @@ async function desktop(t, platform, argv = []) {
       BrowserWindow: class extends EventEmitter {
         webContents = contents;
         constructor() { super(); windows++; }
-        isDestroyed() { return false; } isMinimized() { return false; }
+        isDestroyed() { return false; } isMinimized() { return false; } isVisible() { return true; }
         show() {} focus() {} setMenuBarVisibility() {} async loadFile() {}
       },
       ipcMain: { handle: (name, fn) => handlers.set(name, fn), on() {} },
@@ -49,6 +49,7 @@ async function desktop(t, platform, argv = []) {
   return { profile, events, notices, handlers, event, count: () => windows,
     async ready() { resolveReady(); await new Promise(resolve => setTimeout(resolve, 20)); },
     take: (...args) => handlers.get('word-studio:take-requested-file')(event, ...args),
+    finish: (file, accepted) => handlers.get('word-studio:resolve-open')(event, file.openId, accepted ? 'accept' : 'discard'),
     finishDialog: result => resolveDialog(result),
     request: filename => events.emit('open-file', { preventDefault() {} }, filename),
   };
@@ -76,17 +77,16 @@ test('Finder paths received before startup survive until the editor is ready and
   assert.equal(preferences.directory, app.profile);
 });
 
-for (const platform of ['win32', 'linux']) test(`${platform} startup and second-instance arguments open in order in one editor`, async t => {
+for (const platform of ['win32', 'linux']) test(`${platform} startup and second-instance arguments deliver each open file only once`, async t => {
   const app = await desktop(t, platform);
   const first = path.join(app.profile, '첫 문서.docx'), second = path.join(app.profile, '다음 문서.txt');
   await fs.writeFile(first, 'first'); await fs.writeFile(second, 'second');
   app.events.emit('second-instance', {}, ['Word Studio', first], app.profile);
-  await app.ready(); assert.equal((await app.take()).name, '첫 문서.docx');
+  await app.ready(); const opened = await app.take(); assert.equal(opened.name, '첫 문서.docx'); app.finish(opened, true);
   app.events.emit('second-instance', {}, ['Word Studio', '--test=x.txt', '다음 문서.txt', pathToFileURL(first).href], app.profile);
   assert.ok(app.notices.some(notice => notice[0] === 'word-studio:open-requested'));
   assert.equal((await app.take()).name, '다음 문서.txt');
-  assert.equal((await app.take()).name, '첫 문서.docx');
-  assert.equal(await app.take(), null); assert.equal(app.count(), 1);
+  assert.equal(await app.take(), null, 'repeat request focuses the owner without loading a second copy'); assert.equal(app.count(), 1);
 });
 
 test('initial launch arguments are available without a renderer startup notification', async t => {
@@ -104,7 +104,8 @@ test('untrusted IPC cannot read or consume paths; missing, non-file and oversize
   assert.throws(() => take({ ...app.event, sender: {} }), /editor window/);
   assert.throws(() => take({ ...app.event, senderFrame: { url: 'https://untrusted/' } }), /editor window/);
   assert.throws(() => app.take('/arbitrary/file.docx'), /경로나 인수/);
-  await assert.rejects(app.take(), { code: 'ENOENT' }); assert.equal((await app.take()).name, 'valid.txt');
+  await assert.rejects(app.take(), { code: 'ENOENT' }); const delivered = await app.take(); assert.equal(delivered.name, 'valid.txt');
+  app.finish(delivered, false); // Failed imports must release the pending path for retry.
   const directory = path.join(app.profile, 'directory.docx'); await fs.mkdir(directory); app.request(directory);
   await assert.rejects(app.take(), /no larger/);
   const huge = path.join(app.profile, 'too-large.docx'); await fs.writeFile(huge, '');

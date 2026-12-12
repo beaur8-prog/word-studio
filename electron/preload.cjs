@@ -21,6 +21,16 @@ async function runFileOperation(kind, channel, ...args) {
 
 contextBridge.exposeInMainWorld('wordDesktop', Object.freeze({
   platform: process.platform,
+  updateDocument: state => ipcRenderer.send('word-studio:document-state', state),
+  listWindows: () => ipcRenderer.invoke('word-studio:list-windows'),
+  focusWindow: id => ipcRenderer.invoke('word-studio:focus-window', id),
+  openEditor: seed => ipcRenderer.invoke('word-studio:open-editor', seed),
+  resolveOpen: (id, action) => ipcRenderer.invoke('word-studio:resolve-open', id, action),
+  onSaveAndClose: callback => {
+    const listener = () => callback();
+    ipcRenderer.on('word-studio:save-and-close', listener);
+    return () => ipcRenderer.removeListener('word-studio:save-and-close', listener);
+  },
   getUpdateState: () => ipcRenderer.invoke('word-studio:get-update-state'),
   updateAction: (action, value) => {
     if (!['check', 'download', 'install', 'cancel', 'automatic', 'release-page'].includes(action) ||
@@ -46,7 +56,7 @@ contextBridge.exposeInMainWorld('wordDesktop', Object.freeze({
   },
   takeRequestedFile: () => ipcRenderer.invoke('word-studio:take-requested-file'),
   openHwpCopy: payload => ipcRenderer.invoke('word-studio:open-hwp-copy', payload),
-  hwpCopyReady: success => ipcRenderer.invoke('word-studio:hwp-copy-ready', success),
+  windowReady: success => ipcRenderer.invoke('word-studio:window-ready', success),
   onOpenRequested: callback => {
     if (typeof callback !== 'function') throw new TypeError('A file-open callback is required.');
     const listener = () => callback();

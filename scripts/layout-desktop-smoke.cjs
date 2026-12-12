@@ -89,10 +89,16 @@ module.exports = async function layoutDesktopSmoke(app, window, directory) {
       },
       { fixture, pdf },
     );
+    const next = app.waitForEvent("window");
+    await window.bringToFront();
     await window.keyboard.press("ControlOrMeta+o");
+    window = await next;
+    await window.setViewportSize({ width: 1440, height: 1000 });
     await expect(window.locator(".document-stack .tiptap")).toHaveText(scenario.text);
     await window.evaluate(async () => { await document.fonts.ready; });
-    await expect(window.getByText("이 PC에 저장됨", { exact: true })).toBeVisible();
+    await expect.poll(() => window.evaluate(async name =>
+      (await window.wordDesktop.readRecovery()).some(r => JSON.parse(r.current).title === name),
+      scenario.name)).toBe(true);
     if (scenario.name === "columns") {
       await expect
         .poll(() => window.locator(".document-stack").getAttribute("data-pages"))

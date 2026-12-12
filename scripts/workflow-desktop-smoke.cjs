@@ -7,12 +7,16 @@ const assert = require('node:assert/strict');
 // Actual renderer controls + native IPC/filesystem. Only the OS file chooser is
 // replaced, using the enclosing smoke run's disposable profile and directory.
 module.exports = async function workflowDesktopSmoke(app, window, directory) {
-  const editor = window.locator('.document-stack .tiptap');
-  const undo = window.getByRole('button', { name: '실행 취소 (Ctrl+Z)', exact: true });
-  const redo = window.getByRole('button', { name: '다시 실행 (Ctrl+Y)', exact: true });
+  let editor, undo, redo;
   const open = async file => {
     await app.evaluate(({ dialog }, name) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [name] }); }, file);
+    const next = app.waitForEvent('window');
+    await window.bringToFront();
     await window.keyboard.press('ControlOrMeta+o');
+    window = await next;
+    editor = window.locator('.document-stack .tiptap');
+    undo = window.getByRole('button', { name: '실행 취소 (Ctrl+Z)', exact: true });
+    redo = window.getByRole('button', { name: '다시 실행 (Ctrl+Y)', exact: true });
     await expect(window.getByRole('textbox', { name: '문서 제목', exact: true })).toHaveValue(path.basename(file, path.extname(file)), { timeout: 60000 });
   };
   const chooseSave = file => app.evaluate(({ dialog }, name) => {
@@ -47,9 +51,14 @@ module.exports = async function workflowDesktopSmoke(app, window, directory) {
   const saved = JSON.parse(await fs.readFile(copy, 'utf8'));
   assert.equal(saved.comments[0].text, '네이티브 메모 검증');
   assert.equal(saved.page.orientation, 'portrait');
-  await open(copy);
+  const duplicate = path.join(directory, 'copy', 'user-workflow.wordstudio');
+  await fs.mkdir(path.dirname(duplicate));
+  await fs.copyFile(copy, duplicate);
+  await open(duplicate);
   await expect(undo).toBeDisabled(); await expect(redo).toBeDisabled();
   await expect(editor).toHaveText('수정한 본문');
+  await window.getByRole('button', { name: '검토', exact: true }).click();
+  await window.getByRole('button', { name: '메모 표시', exact: true }).click();
   await expect(window.locator('.comment-card')).toContainText('네이티브 메모 검증');
   await window.getByRole('button', { name: '메모 창 닫기', exact: true }).click();
 

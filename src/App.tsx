@@ -12,6 +12,8 @@ import { generateJSON } from "@tiptap/core";
 import { EditorState } from '@tiptap/pm/state';
 import { DocumentHistory, documentMetadata, changeDocumentMetadata } from './document-history';
 import { createWordApi } from './api';
+import { useDesktopDocument } from './desktop-document';
+import type { DesktopFile, DesktopRequest } from './desktop';
 import { wordLayoutOptions } from './word-trailing-spaces';
 import {
   Save,
@@ -418,7 +420,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     nativeFileOperation.current = operation; setFileOperation(operation);
   }), []);
   const [openRequestVersion, setOpenRequestVersion] = useState(0);
-  const [requestedFile, setRequestedFile] = useState<{ name: string; data: Uint8Array; conversion?: string } | null>(null);
+  const [requestedFile, setRequestedFile] = useState<DesktopRequest | null>(null);
   const takingRequestedFile = useRef(false);
   const openingRequestedFile = useRef(false);
   const [failedTransition, setFailedTransition] = useState<StudioDocument | null>(null);
@@ -517,6 +519,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     comments,
     updatedAt: new Date().toISOString(),
   };
+  const disk = useDesktopDocument(editor, currentRef);
   const lastSessionDocument = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!editor || !session.current) return;
@@ -581,15 +584,15 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
   }, [editor, documentId, title, page, wordDefaultLanguage, wordAutoHyphenation, wordWrapTrailSpaces, wordDefaultHangingSpaces, comments, revision]);
   useEffect(() => {
     const persist = (event: BeforeUnloadEvent) => {
-      if (pendingRecovery.current) {
+      if (disk.active ? disk.isDirty() || fileActionPending.current : pendingRecovery.current) {
         event.preventDefault();
         event.returnValue = '';
-        void saveRecovery(structuredClone(currentRef.current)).catch(() => {});
+        if (pendingRecovery.current) void saveRecovery(structuredClone(currentRef.current)).catch(() => {});
       }
     };
     window.addEventListener("beforeunload", persist);
     return () => window.removeEventListener("beforeunload", persist);
-  }, []);
+  }, [editor]);
   useEffect(() => { if (recoveryNotice) notify(recoveryNotice); }, []);
   useEffect(() => {
     document.documentElement.dataset.chrome = theme;
@@ -597,8 +600,8 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     window.wordDesktop?.setTheme(theme);
   }, [theme]);
   useEffect(() => {
-    document.title = `${title} — Word Studio`;
-  }, [title]);
+    document.title = `${disk.dirty ? "* " : ""}${disk.name || title} — Word Studio`;
+  }, [title, disk.name, disk.dirty]);
   useEffect(() => {
     editor?.setEditable(!readOnly && (!androidSession || (androidSession.active && !busy)));
   }, [editor, readOnly, androidSession?.active, androidSession ? busy : undefined]);
@@ -691,7 +694,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     outputLayout.current?.dispose();
     document.body.classList.remove('studio-printing');
   }, []);
-  const activateDocument = (doc: StudioDocument) => {
+  const activateDocument = (doc: StudioDocument, unsaved = false, filename = '') => {
     if (!editor) return;
     setHwpOriginal(null);
     // A new EditorState resets history and selection plugins together. Merely
@@ -707,7 +710,9 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     closePreview();
     setFailedTransition(null);
     transitioning.current = false;
-    setDocumentId(doc.id || crypto.randomUUID());
+    const id = doc.id || crypto.randomUUID();
+    disk.adopt({ ...doc, id }, unsaved, filename);
+    setDocumentId(id);
     setTitle(doc.title);
     setPage(doc.page);
     setWordDefaultLanguage(doc.wordDefaultLanguage);
@@ -726,7 +731,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     workspaceRef.current?.scrollTo({ top: 0 });
     notify("문서를 열었습니다");
   };
-  const loadDoc = async (doc: StudioDocument, html?: string) => {
+  const loadDoc = async (doc: StudioDocument, html?: string, unsaved = false, filename = '') => {
     if (!editor || transitioning.current) return false;
     const next = validateDocument({ ...doc, content: html === undefined ? doc.content : parseDocumentHtml(html) });
     // Parse before replacing anything, including the current undo history.
@@ -740,7 +745,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
         snapshot = structuredClone(currentRef.current);
         if (!unusedStartupDocument(snapshot)) await saveRecovery(snapshot);
       } while (documentContents(snapshot) !== documentContents(currentRef.current));
-      activateDocument(next);
+      activateDocument(next, unsaved, filename);
       return true;
     } catch {
       pendingRecovery.current = true;
@@ -750,19 +755,39 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       return false;
     }
   };
-  const readFile = async (file: File) => {
+  const openSeed = async (doc: StudioDocument, kind: 'blank' | 'template' | 'recent' | 'recovery') => {
+    if (!window.wordDesktop?.openEditor) return loadDoc(doc);
+    setModal(null); setFileMenu(false);
+    try {
+      await window.wordDesktop.openEditor({
+        serialized: JSON.stringify(doc), recent: kind === 'recent', dirty: kind !== 'blank',
+      });
+    } catch (error) { notify(String(error)); }
+  };
+  const readFile = async (file: File, filename = '') => {
+    let success = false;
     if (/\.(hwp|hwpx)$/i.test(file.name)) {
       closePreview();
       setFileMenu(false); setModal(null); setCommand(false);
       setHwpFile(file);
-      return;
+      return true;
     }
     setHwpFile(null);
     setBusy(true);
     try {
       await withoutEditorReflow(async () => {
         const result = await importFile(file);
-        const loaded = await loadDoc(result.document, result.html);
+        // A disk file is a new recovery session even if it was copied with the same embedded ID.
+        if (disk.active && !unusedStartupDocument(currentRef.current)) {
+          if (!filename) {
+            const seed = { ...result.document, content: result.html === undefined ? result.document.content : parseDocumentHtml(result.html) };
+            await openSeed(seed, 'template');
+          }
+          return;
+        }
+        const imported = disk.active ? { ...result.document, id: crypto.randomUUID() } : result.document;
+        const loaded = await loadDoc(imported, result.html, false, filename);
+        success = loaded;
         if (loaded) { setHwpFile(null); setHwpOriginal(null); }
         if (loaded && result.warnings.length) notify(result.warnings.join(" "));
       });
@@ -773,6 +798,23 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     } finally {
       setBusy(false);
     }
+    return success;
+  };
+  const receiveFile = async (request: DesktopFile) => {
+    const { openId, name, data } = request;
+    const resolve = window.wordDesktop?.resolveOpen;
+    const occupied = () => !!hwpFile || !unusedStartupDocument(currentRef.current);
+    if (openId && resolve && occupied()) {
+      await resolve(openId, 'forward');
+      return true;
+    }
+    const loaded = await readFile(new File([new Uint8Array(data)], name), openId ? name : '');
+    if (openId && resolve) {
+      // An edit made while a large import was being parsed wins the current window.
+      if (!loaded && occupied()) { await resolve(openId, 'forward'); return true; }
+      await resolve(openId, loaded && !/\.hwpx?$/i.test(name) ? 'accept' : 'discard');
+    }
+    return loaded;
   };
   const showHwpResult = (file: File, comparison: string, warnings: string[]) => {
     setHwpOriginal({ file, comparison, warnings });
@@ -799,7 +841,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       }
       // Recovery errors must remain visible after the original-view dialog closes.
       setHwpFile(null);
-      if (await loadDoc(doc)) showHwpResult(original, comparison, source.warnings);
+      if (await loadDoc(doc, undefined, true)) showHwpResult(original, comparison, source.warnings);
     } catch (error) {
       if (signal?.aborted) return;
       if (window.wordDesktop?.openHwpCopy && !unusedStartupDocument(currentRef.current)) throw error;
@@ -815,7 +857,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       fileActionPending.current = true;
       try {
         const f = await window.wordDesktop.openFile();
-        if (f) await readFile(new File([new Uint8Array(f.data)], f.name));
+        if (f) await receiveFile(f);
       } catch (e) {
         notify(String(e));
       } finally { fileActionPending.current = false; }
@@ -826,7 +868,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     setOpenRequestVersion(version => version + 1);
   }), []);
   useEffect(() => {
-    if (!editor || editor.isDestroyed || busy || modal || updates.open || command || failedTransition || hwpFile || hwpExport || hwpOperation ||
+    if (!editor || editor.isDestroyed || busy || modal || updates.open || command || failedTransition || (hwpFile && !disk.active) || hwpExport || hwpOperation ||
         requestedFile || takingRequestedFile.current || failedFileRequest.current || nativeFileOperation.current || !window.wordDesktop?.takeRequestedFile) return;
     takingRequestedFile.current = true;
     void window.wordDesktop.takeRequestedFile().then(setRequestedFile).catch(error => {
@@ -835,21 +877,30 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     }).finally(() => { takingRequestedFile.current = false; });
   }, [editor, busy, modal, updates.open, command, failedTransition, hwpFile, hwpExport, hwpOperation, requestedFile, openRequestVersion, fileOperation]);
   useEffect(() => {
-    if (!requestedFile || !editor || editor.isDestroyed || busy || modal || updates.open || command || failedTransition || hwpFile || hwpExport ||
+    if (!requestedFile || !editor || editor.isDestroyed || busy || modal || updates.open || command || failedTransition || (hwpFile && !disk.active) || hwpExport ||
         hwpOperation || openingRequestedFile.current) return;
     openingRequestedFile.current = true;
     // Reuse import, HWP original view and recovery-failure protection. Check
     // current state after disk I/O, including edits made while bytes were read.
     const accept = async () => {
-      const file = new File([new Uint8Array(requestedFile.data)], requestedFile.name);
-      if (requestedFile.conversion === undefined) return readFile(file);
+      const transfer = 'seed' in requestedFile || requestedFile.conversion !== undefined;
       let loaded = false;
       try {
-        const { doc, comparison, warnings } = JSON.parse(requestedFile.conversion);
-        if (!unusedStartupDocument(currentRef.current) || !await loadDoc(doc)) return;
-        showHwpResult(file, comparison, warnings);
-        loaded = true;
-      } finally { await window.wordDesktop?.hwpCopyReady?.(loaded); }
+        if ('seed' in requestedFile) {
+          const doc = JSON.parse(requestedFile.seed);
+          loaded = await loadDoc({ ...doc, id: crypto.randomUUID() }, undefined, requestedFile.dirty);
+        } else if (requestedFile.conversion !== undefined) {
+          const file = new File([new Uint8Array(requestedFile.data)], requestedFile.name);
+          const { doc, comparison, warnings } = JSON.parse(requestedFile.conversion);
+          if (!unusedStartupDocument(currentRef.current) || !await loadDoc(doc, undefined, true)) return;
+          showHwpResult(file, comparison, warnings);
+          loaded = true;
+        } else {
+          loaded = await receiveFile(requestedFile);
+        }
+      } finally {
+        if (transfer || requestedFile.child) await window.wordDesktop?.windowReady?.(loaded);
+      }
     };
     void accept().catch(() => notify('새 창에서 문서를 열지 못했습니다.')).finally(() => {
       openingRequestedFile.current = false;
@@ -862,9 +913,15 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     if (fileMenu) editor?.commands.focus();
   };
   const save = async (
-    extension: "wordstudio" | "docx" | "html" | "txt" | "hwp" | "hwpx" = androidSession ? "docx" : "wordstudio",
+    extension: "wordstudio" | "docx" | "html" | "txt" | "hwp" | "hwpx" = androidSession ? "docx" : disk.format,
+    mode: "save" | "saveAs" | "export" = "save",
   ): Promise<boolean> => {
     if (!editor || hwpExport || fileActionPending.current || nativeFileOperation.current) return false;
+    if (mode === 'save' && disk.active && !disk.isDirty() && disk.name.toLowerCase().endsWith('.' + extension)) {
+      setFileMenu(false);
+      notify('이미 저장된 문서입니다.');
+      return true;
+    }
     fileActionPending.current = true;
     session.current?.onBusy?.(true);
     const startedAt = Date.now();
@@ -876,6 +933,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
         report({ label: '저장할 편집본을 준비하는 중…' }); await paintHwpProgress();
       }
       const doc = structuredClone(currentRef.current);
+      const snapshot = disk.capture(doc);
       if (extension === 'hwp' || extension === 'hwpx') {
         const resumeLayout = suspendEditorReflow();
         try {
@@ -908,14 +966,12 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       if (blob.size > limit) throw new Error(`${extension.toUpperCase()} 파일이 ${limit / 1024 / 1024} MiB를 넘습니다. 그림을 줄이거나 문서를 나눠 주세요.`);
       const name = `${title.replace(/[<>:"/\\|?*]/g, "-") || "문서"}.${extension}`;
       if (window.wordDesktop) {
-        if (
-          !(await window.wordDesktop.saveFile({
-            name,
-            extension,
-            data: new Uint8Array(await blob.arrayBuffer()),
-          }))
-        )
-          return false;
+        const result = await window.wordDesktop.saveFile({
+          name, extension, mode, data: new Uint8Array(await blob.arrayBuffer()),
+        });
+        if (!result) return false;
+        if (mode !== 'export' && (extension === 'wordstudio' || extension === 'docx'))
+          disk.saved(snapshot, typeof result === 'object' ? result.name : name, extension);
       } else if (session.current) {
         const { saveAndroidFile } = await import('./android/platform');
         const result = await saveAndroidFile(new File([blob], name, { type: blob.type }));
@@ -943,6 +999,13 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       setBusy(false);
     }
   };
+  const saveCurrent = useRef(save);
+  saveCurrent.current = save;
+  useEffect(() => window.wordDesktop?.onSaveAndClose?.(() => {
+    void saveCurrent.current().then(done => {
+      if (done && !disk.isDirty()) window.close();
+    });
+  }), [editor]);
   const preview = async () => {
     if (session.current) { setFileMenu(false); session.current.onViewer(); return; }
     if (pendingPreview.current) return pendingPreview.current.task;
@@ -1040,8 +1103,8 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
   const actions = [
     { name: "새 문서", hint: "Ctrl+N", action: () => setModal("new") },
     { name: "파일 열기", hint: "Ctrl+O", action: open },
-    { name: "편집본 저장", hint: ".wordstudio", action: () => save() },
-    { name: "Word 문서로 내보내기", hint: "DOCX", action: () => save("docx") },
+    { name: disk.active ? "저장" : "편집본 저장", hint: "." + disk.format, action: () => save() },
+    { name: "Word 문서로 내보내기", hint: "DOCX", action: () => save("docx", "export") },
     { name: "PDF로 내보내기", hint: "PDF", action: () => print(true) },
     { name: '인쇄 미리보기', hint: '페이지 확인', action: () => { void preview().catch(e => notify(String(e))); } },
     { name: "인쇄", hint: "Ctrl+P", action: () => print() },
@@ -1094,7 +1157,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
         return;
       }
       const map: Record<string, string> = {
-        s: "편집본 저장",
+        s: disk.active ? "저장" : "편집본 저장",
         o: "파일 열기",
         n: "새 문서",
         p: "인쇄",
@@ -1123,7 +1186,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       const map: Record<string, string> = {
         new: "새 문서",
         open: "파일 열기",
-        save: "편집본 저장",
+        save: disk.active ? "저장" : "편집본 저장",
         "export-docx": "Word 문서로 내보내기",
         "export-hwp": "한글 문서로 내보내기",
         "export-hwpx": "한글 표준 문서로 내보내기",
@@ -1289,7 +1352,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
           </span>
         </div>
         <div className="quick-actions">
-          <IconButton label={androidSession ? "Word 문서 사본 저장 (.docx)" : "편집본 저장 (.wordstudio, Ctrl+S)"} onClick={() => save()}>
+          <IconButton label={androidSession ? "Word 문서 사본 저장 (.docx)" : disk.active ? `저장 (.${disk.format}, Ctrl+S)` : "편집본 저장 (.wordstudio, Ctrl+S)"} onClick={() => save()}>
             <Save size={16} />
           </IconButton>
           <IconButton
@@ -1319,7 +1382,11 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
             }
           >
             <CheckCircle2 size={12} />
-            {saved}
+            <span title={disk.name || undefined} style={{ maxWidth: '16em', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {disk.active && !saved.includes('실패')
+                ? disk.dirty ? '수정됨 · Ctrl+S' : disk.name || saved
+                : saved}
+            </span>
           </span>
         </div>
         <button className="command-trigger" onClick={() => setCommand(true)}>
@@ -2699,11 +2766,12 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                   <small>{a.hint}</small>
                 </button>
               ))}
+              {disk.active && <button onClick={() => save('wordstudio', 'saveAs')}>편집본 다른 이름으로 저장 <small>.wordstudio</small></button>}
               <button onClick={() => save('hwp')}>한글 문서로 내보내기 <small>HWP</small></button>
               <button onClick={() => save('hwpx')}>한글 표준 문서로 내보내기 <small>HWPX</small></button>
               {hwpOriginal && <button onClick={() => { setFileMenu(false); setHwpFile(hwpOriginal.file); }}>한글 원본 보기</button>}
-              <button onClick={() => save("html")}>HTML로 내보내기</button>
-              <button onClick={() => save("txt")}>텍스트로 내보내기</button>
+              <button onClick={() => save("html", "export")}>HTML로 내보내기</button>
+              <button onClick={() => save("txt", "export")}>텍스트로 내보내기</button>
               <button onClick={() => { setFileMenu(false); updates.show(true); }}>업데이트 확인</button>
               <button onClick={() => { setFileMenu(false); updates.show(); }}>수동 업데이트·설정</button>
               <button
@@ -2727,9 +2795,9 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                 </details>
               </section>}
               <section className="save-formats" aria-label="다른 형식으로 저장">
-                <h3>다른 형식으로 저장</h3>
+                <h3>{disk.active ? "다른 이름으로 저장" : "다른 형식으로 저장"}</h3>
                 <div className="format-cards">
-                  <button onClick={() => save('docx')}>
+                  <button onClick={() => save('docx', 'saveAs')}>
                     <strong>Word 문서 (.docx)</strong>
                     <span>Microsoft Word에서 열고 편집</span>
                   </button>
@@ -2768,14 +2836,14 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
               <h3>최근 작업한 문서</h3>
               {readPreviousVersions().find(d => d.id === documentId) && <button className="recent-document" onClick={() => {
                 const previous = readPreviousVersions().find(d => d.id === documentId);
-                if (previous) void loadDoc({ ...previous, id: crypto.randomUUID(), title: `${previous.title} · 복원본` });
+                if (previous) void openSeed({ ...previous, id: crypto.randomUUID(), title: `${previous.title} · 복원본` }, 'recovery');
               }}>이 문서의 이전 정상 버전을 복사해 열기</button>}
               {history.length ? (
                 history.map((d, i) => (
                   <button
                     className="recent-document"
                     key={i}
-                    onClick={() => { void loadDoc(d); }}
+                    onClick={() => { void openSeed(d, 'recent'); }}
                   >
                     <FileText size={22} />
                     <span>
@@ -2882,7 +2950,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                       className="template-card"
                       key={t.name}
                       onClick={() =>
-                        void loadDoc(blank(i === 0 ? "문서1" : t.name, t.html))
+                        void openSeed(blank(i === 0 ? "문서1" : t.name, t.html), i === 0 ? "blank" : "template")
                       }
                     >
                       <div className="template-preview">

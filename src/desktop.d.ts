@@ -15,6 +15,9 @@ export interface StudioUpdateState {
   packaged: boolean;
   supported: boolean;
 }
+export type DesktopFile = { name: string; data: Uint8Array; openId?: string; child?: boolean; conversion?: string };
+export type DesktopRequest = DesktopFile | { seed: string; dirty: boolean };
+export type EditorWindow = { id: string; windowId: number; title: string; dirty: boolean; active: boolean; format?: string };
 declare global {
   interface Window {
     wordDesktop?: {
@@ -27,16 +30,23 @@ declare global {
       outlineFonts?: () => Promise<{ families: string[]; data: Uint8Array }[]>;
       readRecovery(): Promise<{ current: string; previous?: string; savedAt: string }[]>;
       saveRecovery(serialized: string): Promise<boolean>;
+      updateDocument?(state: Pick<EditorWindow, 'id' | 'title' | 'dirty'>): void;
+      listWindows?(): Promise<EditorWindow[]>;
+      focusWindow?(id: number): Promise<boolean>;
+      openEditor?(seed: { serialized: string; recent: boolean; dirty: boolean }): Promise<void>;
+      resolveOpen?(id: string, action: 'forward' | 'accept' | 'discard'): Promise<void>;
+      onSaveAndClose?(callback: () => void): () => void;
       saveFile(payload: {
+        mode?: 'save' | 'saveAs' | 'export';
         name: string;
         extension: "wordstudio" | "docx" | "html" | "txt" | "hwp" | "hwpx";
         data: Uint8Array;
-      }): Promise<boolean>;
-      openFile(): Promise<{ name: string; data: Uint8Array } | null>;
+      }): Promise<boolean | { name: string }>;
+      openFile(): Promise<DesktopFile | null>;
       onFileOperation?: (callback: (operation: NativeFileOperation | null) => void) => () => void;
-      takeRequestedFile?: () => Promise<{ name: string; data: Uint8Array; conversion?: string } | null>;
+      takeRequestedFile?: () => Promise<DesktopRequest | null>;
       openHwpCopy?: (payload: { name: string; data: Uint8Array; conversion: string }) => Promise<void>;
-      hwpCopyReady?: (success: boolean) => Promise<void>;
+      windowReady?: (success: boolean) => Promise<void>;
       onOpenRequested?: (callback: () => void) => () => void;
       exportPdf(payload: {
         name: string;
