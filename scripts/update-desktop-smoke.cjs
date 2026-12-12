@@ -70,19 +70,27 @@ async function run() {
   const application = await electron.launch({ executablePath, args: [bootstrap, `--user-data-dir=${profile}`], env });
   const close = await require('./native-smoke-lifetime.cjs')(application, 'Updater');
   try {
-    const window = await application.firstWindow();
-    await window.setViewportSize({ width: 1440, height: 1000 });
+    const startup = await application.firstWindow();
+    await startup.setViewportSize({ width: 1440, height: 1000 });
     const errors = [];
-    window.on('pageerror', error => errors.push(error.message));
-    const editor = window.locator('.tiptap[role="textbox"]');
-    await expect(editor).toBeVisible();
-    await expect(editor).toHaveText('');
-    await expect(window.getByRole('textbox', { name: '문서 제목' })).toHaveValue('문서1');
-    const startupRecords = await window.evaluate(() => window.wordDesktop.readRecovery());
+    const observe = page => page.on('pageerror', error => errors.push(error.message));
+    observe(startup);
+    const editorIn = page => page.locator('.tiptap[role="textbox"]');
+    const startupEditor = editorIn(startup);
+    await expect(startupEditor).toBeVisible();
+    await expect(startupEditor).toHaveText('');
+    await expect(startup.getByRole('textbox', { name: '문서 제목' })).toHaveValue('문서1');
+    const startupRecords = await startup.evaluate(() => window.wordDesktop.readRecovery());
     assert.deepEqual(startupRecords.map(record => JSON.parse(record.current)), [previousDocument]);
-    await window.getByRole('button', { name: '파일', exact: true }).click();
-    await window.locator('.recent-document').filter({ hasText: '이전 작업' }).click();
+    await startup.getByRole('button', { name: '파일', exact: true }).click();
+    const restored = application.waitForEvent('window');
+    await startup.locator('.recent-document').filter({ hasText: '이전 작업' }).click();
+    const window = await restored;
+    observe(window);
+    await window.setViewportSize({ width: 1440, height: 1000 });
+    const editor = editorIn(window);
     await expect(editor).toHaveText('PRESERVE PREVIOUS NATIVE WORK');
+    await expect(startupEditor).toHaveText('');
     await expect(window.getByText('이 PC에 저장됨', { exact: true })).toBeVisible();
     assert.equal((await window.evaluate(() => window.wordDesktop.readRecovery())).length, 1, 'Unused startup must not add a recovery entry.');
     await editor.fill('업데이트 중에도 보존할 문서 · Preserve this document');
@@ -193,7 +201,7 @@ async function run() {
     assert.equal(await editor.innerText(), before, 'Closing HWP must preserve the underlying Word document.');
     assert.deepEqual(errors, []);
     await fs.writeFile(path.join(directory, 'result.json'), JSON.stringify({ passed: true, platform: process.platform, phases, hwpToolbar,
-      blankStartupWithExistingRecovery: true, unusedStartupNotSaved: true, documentUnchanged: true, rendererErrors: errors, isolatedProfile: true, realNetwork: false, installerExecuted: false }, null, 2));
+      blankStartupWithExistingRecovery: true, recoveryOpenedInSeparateWindow: true, unusedStartupNotSaved: true, documentUnchanged: true, rendererErrors: errors, isolatedProfile: true, realNetwork: false, installerExecuted: false }, null, 2));
     console.log('Update desktop smoke passed:', path.join(directory, 'result.json'));
   } finally {
     await close();
