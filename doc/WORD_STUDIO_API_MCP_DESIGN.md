@@ -48,12 +48,12 @@ Electron 메인 프로세스               연결 승인, 문서별 라우팅, �
 
 | 현재 코드 | 구현 때 분리·재사용할 책임 |
 |---|---|
-| [App.tsx](src/App.tsx) 의 `currentRef`, `loadDoc`, `editHwp`, `save`, `preview` | 화면과 독립된 스냅샷 생성, 창 전환, 파일 작업 중복 방지, 미리보기 취소 규칙 |
-| [types.ts](src/types.ts) 의 `StudioDocument`, `PageSettings` | 본문, 제목, 쪽 설정, 메모를 함께 읽기. 편집용 여백과 제본 여백 분리 |
-| [document-history.ts](src/document-history.ts) | `dispatchHistoryEvent`와 `changeDocumentMetadata`로 본문·메모·쪽 설정의 실행 취소 단위 통합 |
-| [print-layout.ts](src/print-layout.ts) 의 `createPrintLayout` | 미리보기와 출력이 공유하는 페이지 트리에서 측정. 관찰 중인 편집 창의 배율은 유지 |
-| [document-io.ts](src/document-io.ts), [recovery.ts](src/recovery.ts) | `validateDocument`, `exportDocx`, `importFile`, `saveRecovery`를 재사용하고 저장과 복구 결과를 구분 |
-| [main.cjs](electron/main.cjs), [preload.cjs](electron/preload.cjs) | 창과 발신자 검증, 허용된 메시지, 기존 파일 대화상자와 원자적 파일 교체 |
+| [App.tsx](../src/App.tsx) 의 `currentRef`, `loadDoc`, `editHwp`, `save`, `preview` | 화면과 독립된 스냅샷 생성, 창 전환, 파일 작업 중복 방지, 미리보기 취소 규칙 |
+| [types.ts](../src/types.ts) 의 `StudioDocument`, `PageSettings` | 본문, 제목, 쪽 설정, 메모를 함께 읽기. 편집용 여백과 제본 여백 분리 |
+| [document-history.ts](../src/document-history.ts) | `dispatchHistoryEvent`와 `changeDocumentMetadata`로 본문·메모·쪽 설정의 실행 취소 단위 통합 |
+| [print-layout.ts](../src/print-layout.ts) 의 `createPrintLayout` | 미리보기와 출력이 공유하는 페이지 트리에서 측정. 관찰 중인 편집 창의 배율은 유지 |
+| [document-io.ts](../src/document-io.ts), [recovery.ts](../src/recovery.ts) | `validateDocument`, `exportDocx`, `importFile`, `saveRecovery`를 재사용하고 저장과 복구 결과를 구분 |
+| [main.cjs](../electron/main.cjs), [preload.cjs](../electron/preload.cjs) | 창과 발신자 검증, 허용된 메시지, 기존 파일 대화상자와 원자적 파일 교체 |
 
 ## 3. 연결과 사용자 제어
 
@@ -106,7 +106,7 @@ Electron 메인 프로세스               연결 승인, 문서별 라우팅, �
 
 ### 4.2 현재 화면과 실제 쪽을 알려 주는 API
 
-[App.tsx](src/App.tsx)의 현재 쪽 표시는 스크롤 거리, 쪽 높이, 배율에 기반한다. [visibleEditorPages](src/editor-visible-pages.ts)는 배경에 필요한 전체 쪽 수를 계산한다. 이 두 수치만으로는 사용자가 화면에서 어느 표를 보고 있는지 확정하기 어렵다.
+[App.tsx](../src/App.tsx)의 현재 쪽 표시는 스크롤 거리, 쪽 높이, 배율에 기반한다. [visibleEditorPages](../src/editor-visible-pages.ts)는 배경에 필요한 전체 쪽 수를 계산한다. 이 두 수치만으로는 사용자가 화면에서 어느 표를 보고 있는지 확정하기 어렵다.
 
 | 내부 API | MCP 도구 | 역할 |
 |---|---|---|
@@ -172,7 +172,7 @@ Electron 메인 프로세스               연결 승인, 문서별 라우팅, �
 
 - **쪽 판단**. 실제 문서 뷰포트와 페이지별 종이 영역의 교차 면적을 계산한다. 가려진 UI와 쪽 사이 간격을 제외한다. `visibleShare`는 보이는 종이 면적 합계 중 해당 쪽의 비율이다. 최대 비율이 동률이면 화면 중심을 포함하는 쪽을 우선하고 그래도 같으면 `primaryPage: null`로 둔다. 두 쪽이 비슷하게 보이고 대상이 양쪽에 있으면 위치를 묻는다.
 - **좌표와 문맥**. 물리적 쪽 순서는 1부터 시작한다. 인쇄된 쪽 번호가 구역에 따라 달라지므로 `printedLabel`을 분리한다. 커서와 선택은 독립적이다. 선택이 여러 쪽이면 범위와 시작·끝 쪽을, 표에서는 논리 표·행·열·대표 셀을 돌려준다. 선택하지 않은 채 스크롤한 경우 “여기”는 화면, “커서 다음”은 커서 위치를 사용한다.
-- **화면 종류**. `editor | reading | printPreview | hwpOriginal | file | dialog`를 구분한다. 미리보기는 [실측 인쇄 쪽](src/print-preview-zoom.ts), 한글 원본은 [원본 뷰어](src/hwp/HwpReader.tsx)의 배치를 사용한다. 파일 화면·차단 대화상자·최소화 상태에서는 현재 쪽을 추정하지 않는다. 다른 앱이 앞에 있으면 마지막 관찰 시각과 비활성 상태를 표시한다.
+- **화면 종류**. `editor | reading | printPreview | hwpOriginal | file | dialog`를 구분한다. 미리보기는 [실측 인쇄 쪽](../src/print-preview-zoom.ts), 한글 원본은 [원본 뷰어](../src/hwp/HwpReader.tsx)의 배치를 사용한다. 파일 화면·차단 대화상자·최소화 상태에서는 현재 쪽을 추정하지 않는다. 다른 앱이 앞에 있으면 마지막 관찰 시각과 비활성 상태를 표시한다.
 - **유효성**. 선택, 사용자 스크롤, 확대, 창 크기, 활성 화면, 조판이 바뀌면 `viewId`를 갱신한다. 조판 중에는 `settling`, 확인 불가 시 `unavailable`이다. 화면에 의존한 요청은 안정된 상태로 다시 읽는다. 발화 시점의 기록이 없고 사용자가 그사이 이동했다면 위치를 재확인한다. 고정된 문서 전체의 명시적 날짜 교체는 단순 스크롤로 무효화하지 않는다.
 - **권한**. 면적·쪽 번호에는 `view`, 본문·선택 문구·표 내용에는 `read`, 이미지에는 `capture`, 화면 이동에는 `navigate`가 필요하다. 창을 선택하거나 화면을 읽는 것만으로 편집 권한이 생기지 않는다.
 
@@ -488,6 +488,6 @@ Electron 메인 프로세스               연결 승인, 문서별 라우팅, �
 - **권한과 장애**. 문서 안의 외부 전송 지시, 다른 연결의 핸들, 철회 직후의 캡처, 저장 직전 창 닫기, 같은 요청 재전송, 디스크 쓰기 실패를 각각 검증한다.
 - **속도와 안정성**. 테스트 PC 사양·글꼴·앱 빌드를 고정한다. 1·10·100쪽 문서에서 최초·반복 측정을 나누고 읽기, 화면 반영, 전체 조판, 이미지 반환의 중앙값·95백분위·최대 메모리를 기록한다. 먼저 기존 UI와 비교할 기준값을 확보한다.
 
-기존 [문서 전환](tests/document-lifecycle.spec.ts), [편집 화면](tests/workspace-ux.spec.ts), [인쇄 조정](tests/desktop-print-coordination.spec.ts) 시험을 유지한다. 새 시험은 내부 API 계약, 실제 MCP 호스트와의 교환, 설치본에서 저장 후 독립 검증의 세 층으로 나눈다.
+기존 [문서 전환](../tests/document-lifecycle.spec.ts), [편집 화면](../tests/workspace-ux.spec.ts), [인쇄 조정](../tests/desktop-print-coordination.spec.ts) 시험을 유지한다. 새 시험은 내부 API 계약, 실제 MCP 호스트와의 교환, 설치본에서 저장 후 독립 검증의 세 층으로 나눈다.
 
 **구현 착수 전 결정할 사항**은 첫 호스트와 지원 규격 조합, 연결 승인 유지 기간, 편집 즉시 반영과 검토 후 반영의 기본값이다. 초기 권장값은 로컬 stdio 호스트 한 종류, 연결 종료까지의 승인, 새 문서는 즉시 반영하고 기존 문서는 변경 요약을 확인한 뒤 반영하는 방식이다.

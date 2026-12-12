@@ -60,7 +60,7 @@
 
 이 Mac에서 1,000문단 표본의 열기는 약 0.21초, 편집·취소·재실행 전체는 0.22초, DOCX 저장은 0.21초, 재열기는 0.66초였습니다. 시험 중 계측한 한 표본의 시간이며 다른 문서나 컴퓨터의 성능 보장은 아닙니다.
 
-로그·재현 전 화면/트레이스·최종 측정값은 로컬 `.cache/user-scenario-audit/`에 보관합니다. Windows/Linux 실제 설치 앱, 실물 프린터, OS 입력기를 이용한 한글 조합 입력, Microsoft Word·한컴과의 새 시각 비교는 이번 검수 범위에 포함하지 않습니다. 기존 HWP 변환의 고급 조판 차이는 [HWP_VALIDATION.md](HWP_VALIDATION.md)에 기록돼 있습니다.
+로그·재현 전 화면/트레이스·최종 측정값은 로컬 `.cache/user-scenario-audit/`에 보관합니다. Windows/Linux 실제 설치 앱, 실물 프린터, OS 입력기를 이용한 한글 조합 입력, Microsoft Word·한컴과의 새 시각 비교는 이번 검수 범위에 포함하지 않습니다. 기존 HWP 변환의 고급 조판 차이는 [HWP_VALIDATION.md](https://github.com/beaur8-prog/word-studio/blob/a7925e051ba064b84bebe440cdfddf7ca277fd86/HWP_VALIDATION.md)에 기록돼 있습니다.
 
 ## 2026-10-19 1.2.11 Studio 앱 간 표 복사 및 배포
 

@@ -13,7 +13,7 @@
 
 **페이지·표·직인·그림의 보존이 읽기 편의보다 우선한다.** 처음에는 원본 페이지 모양을 유지하는 화면을 기본으로 한다. 휴대폰 폭에 본문을 다시 배치하는 ‘읽기 편하게’ 기능은 후속 단계로 두며, 원래 쪽수와 다른 읽기 화면임을 명확히 표시한다.
 
-여기서 ‘원본 페이지 보기’는 문서의 용지·표·그림 배치를 유지하려는 표시 방식이다. Word/Hancom과 완전히 같은 조판이라는 보증은 아니다. 기존 검증에서 같은 DOCX의 웹 Word/Studio 쪽수는 15/29개 일치, 차이 절댓값 합은 49쪽이었다. Android UI 변경이 이 엔진 차이를 해결했다고 계산하지 않는다. [현재 레이아웃 검증 결과](/Users/swryu/Developer/word-studio/HWP_CD_10H_RESULT.md)
+여기서 ‘원본 페이지 보기’는 문서의 용지·표·그림 배치를 유지하려는 표시 방식이다. Word/Hancom과 완전히 같은 조판이라는 보증은 아니다. 기존 검증에서 같은 DOCX의 웹 Word/Studio 쪽수는 15/29개 일치, 차이 절댓값 합은 49쪽이었다. Android UI 변경이 이 엔진 차이를 해결했다고 계산하지 않는다. [당시 레이아웃 검증 결과](https://github.com/beaur8-prog/word-studio/blob/a7925e051ba064b84bebe440cdfddf7ca277fd86/HWP_CD_10H_RESULT.md)
 
 ## 2. Android 패키징 가능성과 UI 작업의 경계
 
@@ -50,7 +50,7 @@ Android에 `window.wordDesktop`을 그대로 흉내 내는 방식보다 `Platfor
 | HWP 뷰어 `100vh`, 데스크톱 창 버튼 영역 처리 | Android 시스템 바·키보드·창 캡션과 겹칠 수 있음 | 실제 가용 높이 및 시스템 inset 반영 — P0 |
 | Electron 파일·인쇄·업데이트·설치 글꼴 연결 | 메뉴는 보여도 기능이 작동하지 않을 수 있음 | 기능별 capability와 Android 어댑터 — P0 계약 |
 
-주요 근거: [App.tsx](/Users/swryu/Developer/word-studio/src/App.tsx), [styles.css](/Users/swryu/Developer/word-studio/src/styles.css), [HwpReader.tsx](/Users/swryu/Developer/word-studio/src/hwp/HwpReader.tsx), [reader.css](/Users/swryu/Developer/word-studio/src/hwp/reader.css), [HwpViewport.tsx](/Users/swryu/Developer/word-studio/src/hwp/HwpViewport.tsx), [table-row-resize.ts](/Users/swryu/Developer/word-studio/src/table-row-resize.ts), [desktop.d.ts](/Users/swryu/Developer/word-studio/src/desktop.d.ts).
+주요 근거: [App.tsx](../src/App.tsx), [styles.css](../src/styles.css), [HwpReader.tsx](../src/hwp/HwpReader.tsx), [reader.css](../src/hwp/reader.css), [HwpViewport.tsx](../src/hwp/HwpViewport.tsx), [table-row-resize.ts](../src/table-row-resize.ts), [desktop.d.ts](../src/desktop.d.ts).
 
 ## 4. 모바일 Word에서 참고할 흐름
 
@@ -207,7 +207,7 @@ Android에 `window.wordDesktop`을 그대로 흉내 내는 방식보다 `Platfor
 | 진행/오류 | hwp/ProgressPanel.tsx, App.tsx | 열기/검색/변환/저장 공통 상태 표시와 취소 |
 | 플랫폼 경계 | desktop.d.ts, electron/preload.cjs, recovery.ts, UpdateCenter.tsx | `PlatformServices` 계약, 데스크톱 기존 어댑터, Android용 명세 |
 
-추가 소스: [print-layout.ts](/Users/swryu/Developer/word-studio/src/print-layout.ts), [pagination.ts](/Users/swryu/Developer/word-studio/src/pagination.ts), [TableContextMenu.tsx](/Users/swryu/Developer/word-studio/src/TableContextMenu.tsx), [extensions.ts](/Users/swryu/Developer/word-studio/src/extensions.ts), [ProgressPanel.tsx](/Users/swryu/Developer/word-studio/src/hwp/ProgressPanel.tsx), [UpdateCenter.tsx](/Users/swryu/Developer/word-studio/src/UpdateCenter.tsx).
+추가 소스: [print-layout.ts](../src/print-layout.ts), [pagination.ts](../src/pagination.ts), [TableContextMenu.tsx](../src/TableContextMenu.tsx), [extensions.ts](../src/extensions.ts), [ProgressPanel.tsx](../src/hwp/ProgressPanel.tsx), [UpdateCenter.tsx](../src/UpdateCenter.tsx).
 
 특히 DOCX 읽기 화면은 기존 편집 DOM을 숨기는 것만으로 완료하지 않는다. 기존 인쇄 조판 경로와 페이지 표시를 재사용할 수 있는지 확인하되, **가상 표시가 전체 DOCX 파싱·전체 조판 시간까지 줄여 주는 것은 아니다.** 100쪽 이상에서 첫 페이지를 얻는 비용이 크면 그 부분을 독립 병목으로 기록하고, 정확한 총쪽수 없이 단계 표시를 먼저 제공한다. 화면 폭 변화로 전체 문서를 반복 조판하지 않게 한다.
 
@@ -325,7 +325,7 @@ npm run test:android-ui
 npm run test:native
 ```
 
-전체 로그·환경·보호한 PC 소스의 Git blob 대조 결과는 로컬 `analysis/android-ui-2026-11-08/results.json`에 보관한다. 이 분석 폴더는 저장소의 기존 정책에 따라 Git에 넣지 않는다. 재현 가능한 새 시험은 [android-ui.spec.ts](/Users/swryu/Developer/word-studio/tests/android-ui.spec.ts)에 있다.
+전체 로그·환경·보호한 PC 소스의 Git blob 대조 결과는 로컬 `analysis/android-ui-2026-11-08/results.json`에 보관한다. 이 분석 폴더는 저장소의 기존 정책에 따라 Git에 넣지 않는다. 재현 가능한 새 시험은 [android-ui.spec.ts](../tests/android-ui.spec.ts)에 있다.
 
 ### 남은 단계와 Android 호스트 계약
 
@@ -351,7 +351,7 @@ npm run test:native
 - 좌우 또는 상하 스와이프로 앞/다음 쪽 이동. 확대된 문서 안에 이동할 공간이 남으면 먼저 그 안을 이동하고, 가장자리에서 다시 스와이프하면 쪽을 넘긴다.
 - 핀치 후 한 손가락이 남더라도 이를 페이지 넘김으로 처리하지 않는다. 키보드 방향키·PageUp/Down·Home/End·Esc와 Android 뒤로가기도 지원한다.
 
-APK 셸은 Word 저장소의 `release/android-1.0.0` 안내를 통해 별도 **office-studio/android**에서 관리되는 것을 확인했다. 실제 수정은 [공통 APK 작업 공간](/Users/swryu/Documents/ChatGPT/rea-test/studio-suite-android-word/android/README.md)의 `codex/android-word-viewer`에 반영한다. `wordAndroid.setImmersiveMode`를 통해 Android 시스템 바를 숨기고, 파일 선택·공유 후 창 포커스가 돌아오면 Word의 몰입 상태를 복원한다. 문서 배경은 카메라 영역까지 채우되 닫기·확대 버튼은 네이티브에서 전달한 안전 영역 안에 둔다. 키보드가 뜨면 하단 inset을 적용한다. 브라우저는 사용자 동작에서 Fullscreen API를 요청하며, 지원하지 않으면 상태 표시줄을 숨겼다고 표시하지 않는다. [Android 몰입 모드 지침](https://developer.android.com/develop/ui/views/layout/immersive)
+APK 셸은 Word 저장소의 `release/android-1.0.0` 안내를 통해 별도 **office-studio/android**에서 관리되는 것을 확인했다. 실제 수정은 공통 APK 작업 공간의 `codex/android-word-viewer`에 반영한다. `wordAndroid.setImmersiveMode`를 통해 Android 시스템 바를 숨기고, 파일 선택·공유 후 창 포커스가 돌아오면 Word의 몰입 상태를 복원한다. 문서 배경은 카메라 영역까지 채우되 닫기·확대 버튼은 네이티브에서 전달한 안전 영역 안에 둔다. 키보드가 뜨면 하단 inset을 적용한다. 브라우저는 사용자 동작에서 Fullscreen API를 요청하며, 지원하지 않으면 상태 표시줄을 숨겼다고 표시하지 않는다. [Android 몰입 모드 지침](https://developer.android.com/develop/ui/views/layout/immersive)
 
 검사 상태:
 

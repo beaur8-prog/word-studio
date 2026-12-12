@@ -1,12 +1,14 @@
 # Word Studio
 
+[문서 모음](doc/README.md) · [사용 안내](doc/USER_GUIDE.md) · [API와 MCP 설계](doc/WORD_STUDIO_API_MCP_DESIGN.md)
+
 Windows·macOS·Linux용 로컬 문서 편집기입니다. 한국어 리본, 서식 편집, 표·그림·메모, DOCX 변환과 PDF 출력을 제공합니다. Microsoft Word의 화면과 배포 파일 구조를 관찰해 독립적으로 구현했습니다.
 
 개발 소스의 **파일 → 업데이트 확인 / 수동 업데이트·설정**, **보기 → 업데이트 확인**, OS **도움말** 메뉴에서 업데이트 창을 열 수 있습니다. 현재 버전·새 버전·마지막 확인 시각과 확인 → 다운로드(진행률·용량) → 파일 검증 → 설치 준비 단계를 표시하며, 창을 닫아도 하단 상태 표시줄에서 진행 상황을 확인할 수 있습니다. **업데이트 확인**은 새 버전 정보만 가져오고, **다운로드**와 **설치**는 따로 선택합니다. 자동 확인·다운로드를 끄면 수동으로만 진행할 수 있고, 다운로드 취소·재시도와 개별 GitHub 다운로드 페이지를 통한 수동 설치도 지원합니다. 설치된 앱의 자동 확인은 실행 15초 뒤와 이후 6시간마다 수행하고, 다운로드 파일 크기·SHA-256과 설치 직전 배포 정보를 재검증합니다. Windows는 문서 저장·종료가 완료된 뒤 **Setup 설치 화면**을 보여주고 완료 후 재실행합니다. 문서 종료를 취소하면 설치도 취소합니다. Mac은 다운로드 후 기존 앱을 직접 교체하는 방법을 안내하며, Linux와 개발 실행본은 다운로드 페이지에서 수동 설치합니다. 이 변경은 다음 배포에 포함되며, 아직 업데이트 기능이 없는 구버전은 먼저 직접 설치해야 합니다. `npm run test:updates`, `npm run test:updates:desktop`으로 검증합니다. 후자는 별도 프로필과 무해한 로컬 시험 데이터만 사용하며 실제 설치 파일을 실행하지 않습니다.
 
-일반 사용자는 [최신 릴리즈](https://github.com/beaur8-prog/word-studio/releases/latest)에서 앱을 내려받으세요. [다운로드·설치·사용 안내와 버전별 변경 내역](USER_GUIDE.md)에 Mac·Windows·Linux의 설치, 실행, 업데이트 방법을 정리했습니다.
+일반 사용자는 [최신 릴리즈](https://github.com/beaur8-prog/word-studio/releases/latest)에서 앱을 내려받으세요. [다운로드·설치·사용 안내와 버전별 변경 내역](doc/USER_GUIDE.md)에 Mac·Windows·Linux의 설치, 실행, 업데이트 방법을 정리했습니다.
 
-> **다운로드와 첫 설치·실행 시 보안 경고가 나타날 수 있습니다.** Mac 배포본은 Apple Developer ID 서명·공증을 받지 않았고, Windows 설치 파일과 앱은 코드 서명을 받지 않았습니다. 다운로드 중 브라우저에서 위험한 파일이라는 경고가, Mac에서는 개발자 확인 또는 실행 차단 안내가, Windows에서는 SmartScreen 또는 알 수 없는 게시자 경고가 나타날 수 있습니다. **‘Windows의 PC 보호’** 화면에서는 출처와 파일을 확인하고 실행하기로 했다면 **‘추가 정보’ → ‘실행’** 순서로 진행합니다. 경고 문구와 실행 허용 여부는 브라우저·운영체제·보안 설정·조직 정책에 따라 다릅니다. 자세한 내용은 [설치·실행 안내](USER_GUIDE.md)를 참고하세요.
+> **다운로드와 첫 설치·실행 시 보안 경고가 나타날 수 있습니다.** Mac 배포본은 Apple Developer ID 서명·공증을 받지 않았고, Windows 설치 파일과 앱은 코드 서명을 받지 않았습니다. 다운로드 중 브라우저에서 위험한 파일이라는 경고가, Mac에서는 개발자 확인 또는 실행 차단 안내가, Windows에서는 SmartScreen 또는 알 수 없는 게시자 경고가 나타날 수 있습니다. **‘Windows의 PC 보호’** 화면에서는 출처와 파일을 확인하고 실행하기로 했다면 **‘추가 정보’ → ‘실행’** 순서로 진행합니다. 경고 문구와 실행 허용 여부는 브라우저·운영체제·보안 설정·조직 정책에 따라 다릅니다. 자세한 내용은 [설치·실행 안내](doc/USER_GUIDE.md)를 참고하세요.
 
 ## 실행
 
@@ -41,18 +43,18 @@ npm run package:linux
 
 Linux x64에서 `release/linux/Word-Studio-<버전>-linux-x64.deb`를 만듭니다. 프로덕션 앱만 별도 디렉터리에 넣어 ASAR로 패키징하며, 앱 메뉴·아이콘과 `word-studio` 실행 명령을 제공합니다. Ubuntu 22.04에서 패키징하고 같은 DEB를 Ubuntu 22.04·24.04에서 설치·재설치·제거 및 실제 앱 실행으로 검증합니다. 빌드 설정은 [electron-builder.linux.cjs](electron-builder.linux.cjs), 격리된 CI 설치 시험은 [scripts/test-linux-package.cjs](scripts/test-linux-package.cjs)에 있습니다.
 
-사용자는 다운로드 폴더에서 `sudo apt install ./Word-Studio-1.4.3-linux-x64.deb`로 설치하고 앱 메뉴 또는 `word-studio`로 실행합니다. 제거는 `sudo apt remove word-studio`입니다. 문서와 `~/.config/Word Studio/recovery`의 복구본은 유지됩니다. 자세한 설치·글꼴·업데이트 안내는 [사용 가이드](USER_GUIDE.md)를 참고하세요.
+사용자는 다운로드 폴더에서 `sudo apt install ./Word-Studio-1.4.3-linux-x64.deb`로 설치하고 앱 메뉴 또는 `word-studio`로 실행합니다. 제거는 `sudo apt remove word-studio`입니다. 문서와 `~/.config/Word Studio/recovery`의 복구본은 유지됩니다. 자세한 설치·글꼴·업데이트 안내는 [사용 가이드](doc/USER_GUIDE.md)를 참고하세요.
 
 ## 1.2.10 공식 DOCX 샘플 호환 수정
 
-공식 샘플 20개에서 발견한 링크·표·상속 서식·번호 목록·VML 그림·구역 나눔 오류를 수정했습니다. 긴 다단 문서는 편집 화면에서도 다음 종이로 이어지며, 중앙 그림의 양쪽 공간과 원본 다각형 윤곽을 따라 텍스트를 배치합니다. 머리글/바닥글 안의 그림과 표, 각주/미주, 다단, 기호 글꼴과 구역별 편집 용지 폭도 보존합니다. Mac ZIP·Windows Setup·Linux DEB를 1.2.10으로 제공합니다. [수정·재검증 기록](OFFICIAL_SAMPLE_FIXES.md)을 참고하세요.
+공식 샘플 20개에서 발견한 링크·표·상속 서식·번호 목록·VML 그림·구역 나눔 오류를 수정했습니다. 긴 다단 문서는 편집 화면에서도 다음 종이로 이어지며, 중앙 그림의 양쪽 공간과 원본 다각형 윤곽을 따라 텍스트를 배치합니다. 머리글/바닥글 안의 그림과 표, 각주/미주, 다단, 기호 글꼴과 구역별 편집 용지 폭도 보존합니다. Mac ZIP·Windows Setup·Linux DEB를 1.2.10으로 제공합니다. [수정·재검증 기록](doc/OFFICIAL_SAMPLE_FIXES.md)을 참고하세요.
 
 ## 1.2.8 DOCX 표와 페이지 배치 개선
 
 - 병합 셀의 좁은 격자, 백분율 음영·이중선·최소 행 높이와 중첩 표의 페이지 이동을 보완했습니다. 빈 부동 프레임 앵커가 빈 뒷장을 만들던 문제를 수정했습니다.
 - 한글 줄간격·자간·공백을 보존하고 단순 EQ 겹침 필드의 원 안 글자 표시를 지원합니다. Windows에 설치된 돋움·굴림 계열의 윤곽선을 사용하며 Microsoft 글꼴 파일을 배포하지 않습니다.
 - 1.2.6의 인라인 그림·탭·머리글/바닥글·복잡한 표 가져오기 개선과 1.2.5의 양식 배치 수정도 포함합니다. Mac의 오른쪽·가운데 탭 글꼴 측정 오류도 수정했습니다.
-- [버전별 변경·설치 안내](USER_GUIDE.md), [Word 사용 사례와 호환성 차이](WORD_USE_CASES.md), [검증 기록](VALIDATION.md)을 참고하세요. 운영체제마다 설치된 글꼴이 달라 쪽수와 줄바꿈은 달라질 수 있습니다.
+- [버전별 변경·설치 안내](doc/USER_GUIDE.md), [Word 사용 사례와 호환성 차이](doc/WORD_USE_CASES.md), [검증 기록](doc/VALIDATION.md)을 참고하세요. 운영체제마다 설치된 글꼴이 달라 쪽수와 줄바꿈은 달라질 수 있습니다.
 
 ## 1.2.5 DOCX 양식 배치 보정
 
@@ -118,7 +120,7 @@ DOCX의 머리글·바닥글 참조가 생략된 구역은 이전 구역의 같�
 
 ## 설계 문서
 
-[문서 편집 API와 MCP 연동 설계](WORD_STUDIO_API_MCP_DESIGN.md)는 여러 창에서 대상 문서를 찾고, 현재 보이는 쪽과 선택 영역을 바탕으로 대화하며 수정하고, 출력 결과를 검증하는 방안을 다룹니다. 구현 전 제안입니다.
+[문서 편집 API와 MCP 연동 설계](doc/WORD_STUDIO_API_MCP_DESIGN.md)는 여러 창에서 대상 문서를 찾고, 현재 보이는 쪽과 선택 영역을 바탕으로 대화하며 수정하고, 출력 결과를 검증하는 방안을 다룹니다. 구현 전 제안입니다.
 
 ## 검증
 
@@ -129,7 +131,7 @@ npm run test:native
 npm run test:desktop
 ```
 
-브라우저 테스트는 기본적으로 설치된 Chrome을 사용합니다. 데스크톱 검증은 현재 플랫폼의 Electron을 찾아 별도 사용자 프로필과 합성 문서로 실행하며 실제 PDF의 페이지 수와 미리보기를 비교합니다. 테스트 프로필에 복구 저장 오류를 발생시켜 취소와 사본 저장도 검사합니다. 결과는 `.cache/desktop-smoke-*`에 저장됩니다. 상세 범위는 [VALIDATION.md](VALIDATION.md)를 참고하세요.
+브라우저 테스트는 기본적으로 설치된 Chrome을 사용합니다. 데스크톱 검증은 현재 플랫폼의 Electron을 찾아 별도 사용자 프로필과 합성 문서로 실행하며 실제 PDF의 페이지 수와 미리보기를 비교합니다. 테스트 프로필에 복구 저장 오류를 발생시켜 취소와 사본 저장도 검사합니다. 결과는 `.cache/desktop-smoke-*`에 저장됩니다. 상세 범위는 [VALIDATION.md](doc/VALIDATION.md)를 참고하세요.
 
 ## 분석 근거와 범위
 
@@ -157,7 +159,7 @@ HWP 5.x·HWPX를 연 뒤 **Word 화면에서 편집 → 편집본 만들기**를
 
 데스크톱 앱의 열기·저장·PDF 내보내기는 마지막으로 열거나 저장한 파일의 폴더를 먼저 보여줍니다. 앱을 다시 실행해도 위치를 기억하며, 취소하거나 파일 읽기·쓰기에 실패하면 이전 위치를 유지합니다. 기억한 폴더를 사용할 수 없으면 기본 문서 폴더에서 시작합니다.
 
-용지 방향·여백·머리글/바닥글과 메모 추가·해결·삭제를 본문 편집 순서에 맞춰 실행 취소·다시 실행합니다. 메모 내용과 본문의 연결 표시도 함께 복원합니다. 찾기/바꾸기는 직전·직후 입력과 분리해 한 번의 실행 취소로 되돌립니다. [사용 흐름 검수 기록](VALIDATION.md)을 참고하세요.
+용지 방향·여백·머리글/바닥글과 메모 추가·해결·삭제를 본문 편집 순서에 맞춰 실행 취소·다시 실행합니다. 메모 내용과 본문의 연결 표시도 함께 복원합니다. 찾기/바꾸기는 직전·직후 입력과 분리해 한 번의 실행 취소로 되돌립니다. [사용 흐름 검수 기록](doc/VALIDATION.md)을 참고하세요.
 
 기본 본문을 DOCX로 저장할 때 편집 화면의 줄 높이와 문단 간격을 기록하고, 맑은 고딕이 없는 환경의 대체 글꼴을 일치시켜 다시 열면서 장문의 쪽수가 크게 줄던 문제를 수정했습니다. 원래 DOCX에 명시된 줄 간격 규칙은 유지합니다.
 
@@ -171,14 +173,14 @@ HWP/HWPX 열기·Word 편집본 변환·한글 저장에 처리 단계와 경과
 
 편집 변환 HTML은 UTF-8 기준 **256 MiB**, 원본 HWP/HWPX·DOCX는 **128 MiB**, 압축 해제 데이터는 **512 MiB**, Word Studio 편집본·자동 복구는 **384 MiB**까지 허용합니다. 큰 그림의 Base64 확장과 파일 열기·쓰기·복구 한도를 함께 맞추고 Worker에는 전송 가능한 버퍼를 사용합니다. 쪽 수 1,000쪽과 처리 시간·변환 손실 안내는 유지하며 모든 최대 크기 문서의 처리 성공을 보장하지 않습니다.
 
-원본 뷰어는 휠·트랙패드·Page Up/Down·Home/End로 쪽을 이어서 스크롤합니다. 쪽 번호·찾기·확대와 연동하고 화면 가까운 쪽만 렌더링합니다. 캐시는 쪽 수와 바이트 예산으로 제한하며 빠른 이동 시 이전 대기 렌더링을 취소합니다. [허용 크기·검증·남은 제한](HWP_VALIDATION.md)을 참고하세요. [최신 릴리스](https://github.com/beaur8-prog/word-studio/releases/latest)에서 Mac ZIP·Windows Setup·Linux DEB를 받을 수 있습니다.
+원본 뷰어는 휠·트랙패드·Page Up/Down·Home/End로 쪽을 이어서 스크롤합니다. 쪽 번호·찾기·확대와 연동하고 화면 가까운 쪽만 렌더링합니다. 캐시는 쪽 수와 바이트 예산으로 제한하며 빠른 이동 시 이전 대기 렌더링을 취소합니다. [허용 크기·검증·남은 제한](https://github.com/beaur8-prog/word-studio/blob/a7925e051ba064b84bebe440cdfddf7ca277fd86/HWP_VALIDATION.md)을 참고하세요. [최신 릴리스](https://github.com/beaur8-prog/word-studio/releases/latest)에서 Mac ZIP·Windows Setup·Linux DEB를 받을 수 있습니다.
 
 ## HWP/HWPX 읽기 (1.3.0)
 
 파일 열기에서 `.hwp`(5.x) 또는 `.hwpx`를 고르면 읽기 화면을 엽니다. 쪽 이동·확대·찾기·전체 텍스트 복사·PDF 저장·인쇄를 지원하며, 원본과 편집 중인 Word 문서는 변경하지 않습니다. **닫기**로 기존 Word 편집에 돌아갑니다. 한글 또는 변환 서버 설치 없이 기기 안에서 처리하며 한국어 대체 글꼴도 포함합니다.
 
-원본과 동일한 조판을 보장하지 않습니다. 공개 샘플 11개를 열었고 암호/구형 샘플 1개는 거부했습니다. 폴라리스 웹 뷰어의 6개 샘플과 한컴 PDF 참고본 3개를 비교했습니다. 긴 취업규칙은 엔진의 표 분할·셀 앞 여백 해석을 수정하여 154쪽에서 폴라리스와 같은 163쪽으로 개선했습니다. Mac 앱의 실제 PDF도 163쪽이며 원문 위치별 문자가 보존되고 종이 높이 밖으로 밀리던 텍스트가 사라졌습니다. 글꼴·일부 페이지 경계·표 테두리 차이는 남습니다. [자세한 검증과 제한](HWP_VALIDATION.md)을 참고하세요. 1.3.x는 HWP 저장·편집을 지원하지 않습니다. 암호/DRM, 구형 HWP 3.x는 지원하지 않으며 40 MiB·1,000쪽, HWPX 압축 해제 100 MiB 제한을 적용합니다.
+원본과 동일한 조판을 보장하지 않습니다. 공개 샘플 11개를 열었고 암호/구형 샘플 1개는 거부했습니다. 폴라리스 웹 뷰어의 6개 샘플과 한컴 PDF 참고본 3개를 비교했습니다. 긴 취업규칙은 엔진의 표 분할·셀 앞 여백 해석을 수정하여 154쪽에서 폴라리스와 같은 163쪽으로 개선했습니다. Mac 앱의 실제 PDF도 163쪽이며 원문 위치별 문자가 보존되고 종이 높이 밖으로 밀리던 텍스트가 사라졌습니다. 글꼴·일부 페이지 경계·표 테두리 차이는 남습니다. [자세한 검증과 제한](https://github.com/beaur8-prog/word-studio/blob/a7925e051ba064b84bebe440cdfddf7ca277fd86/HWP_VALIDATION.md)을 참고하세요. 1.3.x는 HWP 저장·편집을 지원하지 않습니다. 암호/DRM, 구형 HWP 3.x는 지원하지 않으며 40 MiB·1,000쪽, HWPX 압축 해제 100 MiB 제한을 적용합니다.
 
-[검증 방법·샘플별 차이](HWP_VALIDATION.md). [최신 릴리스](https://github.com/beaur8-prog/word-studio/releases/latest)의 Mac ZIP·Windows Setup·Linux DEB에 포함됩니다.
+[검증 방법·샘플별 차이](https://github.com/beaur8-prog/word-studio/blob/a7925e051ba064b84bebe440cdfddf7ca277fd86/HWP_VALIDATION.md). [최신 릴리스](https://github.com/beaur8-prog/word-studio/releases/latest)의 Mac ZIP·Windows Setup·Linux DEB에 포함됩니다.
 
 1.3.1에서는 HWPX manifest의 `href="section0.xml"`을 `Contents/content.hpf`가 있는 폴더 기준으로 해석하도록 수정했습니다. 기존 `href="Contents/section0.xml"` 표기도 지원합니다. Mac ZIP·Windows Setup·Linux DEB에 이 수정이 포함됩니다.

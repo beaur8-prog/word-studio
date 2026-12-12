@@ -1,6 +1,6 @@
 # 2026-11-10 레이아웃 검증 증거
 
-제품 a69b0fd, 기준5cb4246. 결과는 ../../WORD_LAYOUT_4H_20261110_RESULT.md, 진행은 progress.md.
+제품 a69b0fd · 기준 5cb4246 · [결과 보고서](https://github.com/beaur8-prog/word-studio/blob/a7925e051ba064b84bebe440cdfddf7ca277fd86/WORD_LAYOUT_4H_20261110_RESULT.md) · [작업 기록](https://github.com/beaur8-prog/word-studio/blob/a7925e051ba064b84bebe440cdfddf7ca277fd86/analysis/word-layout-4h-2026-11-10/progress.md)
 
 - government-final-comparison.json: 같은 실제 Word 입력29개. studioPDF/studioState/sourceDOCX/microsoftPDF 경로와 입력/PDF 해시, 개발17·중간6·최종6.
 - render-frozen-baseline/: 동일 현재 폰트 환경의5cb4246 전체29개 기준 PDF.
@@ -15,7 +15,7 @@
 
 ## 다시 측정
 
-프로젝트 루트에서 실행한다. 과거 원본과 Microsoft PDF는 manifest가 가리키는 기존 analysis 폴더에 있어야 한다. 현재 지원하는 렌더 모드는 current와 frozen-product이며 이전 실험코드는 Git b45d1a3와 progress.md에 남아 있다.
+프로젝트 루트에서 실행한다. 과거 원본과 Microsoft PDF는 manifest가 가리키는 기존 analysis 폴더에 있어야 한다. 현재 지원하는 렌더 모드는 current와 frozen-product이며 이전 실험코드는 Git b45d1a3와 위 작업 기록에 남아 있다.
 
 ```sh
 LAYOUT_VARIANT=frozen-product LAYOUT_STAGE=frozen-baseline LAYOUT_IDS=all node analysis/word-layout-4h-2026-11-10/tools/render-inputs.cjs

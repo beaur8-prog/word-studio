@@ -151,7 +151,7 @@ for row in comparisons:
     title = f"{row['file']} · {row['viewer']} {row['referencePage']}쪽 / Studio {row['studioPage']}쪽"
     body.append(f'<details><summary>{html.escape(title)}</summary><img alt="{html.escape(title)}" src="data:image/png;base64,{encoded}"><small>글자 영역(mm): 기준 {row["referenceGeometry"]["inkBoundsMm"]} / Studio {row["studioGeometry"]["inkBoundsMm"]}</small></details>')
 body.append('<h2>기능 검사</h2><p>Windows·Ubuntu 22.04에서 전체 브라우저 검사 89개, 네이티브 단위 검사 6개가 각각 통과했습니다. Mac 패키지와 Windows·Ubuntu 22.04/24.04 설치 앱에서 실제 파일 열기·전체 텍스트 복사·PDF 저장·기존 Word 문서 보존을 확인했습니다. PDF는 합성 HWP/HWPX 각각 1쪽, 가로 표 각각 4쪽, Mac 공개 근로계약서 7쪽, 보건소 표 4쪽, 취업규칙 163쪽으로 화면과 일치합니다.</p><p>중첩 표·글상자 내용 누락을 보완하여 긴 취업규칙의 텍스트 복사가 5,901자에서 130,180자로 늘었습니다. 파일은 기기 안에서 처리하며 테스트의 외부 요청과 렌더러 오류는 0개입니다.</p>')
-body.append('<h2>출처</h2><ul><li><a href="https://www.moel.go.kr/info/etc/dataroom/view.do?bbs_seq=20250300356">고용노동부 공식 파일</a></li><li><a href="https://hwp.polarisoffice.com/">폴라리스 웹 뷰어</a></li><li><a href="https://github.com/edwardkim/rhwp">RHWP 공개 샘플·해석기 (0.8.7, MIT)</a></li><li><a href="https://github.com/beaur8-prog/word-studio/blob/main/HWP_VALIDATION.md">전체 검증·제한·재현 방법</a></li></ul>')
+body.append('<h2>출처</h2><ul><li><a href="https://www.moel.go.kr/info/etc/dataroom/view.do?bbs_seq=20250300356">고용노동부 공식 파일</a></li><li><a href="https://hwp.polarisoffice.com/">폴라리스 웹 뷰어</a></li><li><a href="https://github.com/edwardkim/rhwp">RHWP 공개 샘플·해석기 (0.8.7, MIT)</a></li><li><a href="https://github.com/beaur8-prog/word-studio/blob/a7925e051ba064b84bebe440cdfddf7ca277fd86/HWP_VALIDATION.md">전체 검증·제한·재현 방법</a></li></ul>')
 
 # One final PDF deliverable. Raw captures and native app PDFs are test evidence.
 pdf_path = ROOT / 'output/pdf/HWP-Layout-Comparison.pdf'
@@ -183,7 +183,7 @@ for i, value in enumerate([
     '• 폴라리스는 실제 서비스 화면, 한컴 PDF는 동봉 참고본입니다. 이 Mac에서 한컴 앱을 직접 실행하지 않았습니다.',
     '• 원본 전체 화면·공개 URL·SHA-256·전체 비교는 로컬 report.html 및 Git의 HWP_VALIDATION.md에 있습니다.',
 ]): text(36, 165 - i * 17, value, 9)
-text(36, 28, 'https://github.com/beaur8-prog/word-studio/blob/main/HWP_VALIDATION.md', 8)
+text(36, 28, 'https://github.com/beaur8-prog/word-studio/blob/a7925e051ba064b84bebe440cdfddf7ca277fd86/HWP_VALIDATION.md', 8)
 pdf.showPage()
 selection = [('01-employment-contract.hwp', 'Polaris', 1), ('03-health-duties.hwp', 'Polaris', 1),
              ('06-image.hwp', 'Polaris', 3), ('08-equation.hwp', 'Polaris', 1), ('09-diagonal.hwpx', 'Polaris', 1),

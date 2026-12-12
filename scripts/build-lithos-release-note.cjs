@@ -19,8 +19,10 @@ function buildCurrentVersionGuide(source, version) {
     .replace('### HWP/HWPX 편집과 Word 전환 (1.4.0)', '### HWP/HWPX 편집과 Word 전환')
     .replace('1.4.0 앱은 다단의 페이지 흐름', '이 앱은 다단의 페이지 흐름')
     .replace(' 1.4.1에서 확인한 약 **168MB 편집본**의 열기·저장·자동 복구 기록도 보존했습니다.', '');
-  note = note.replace(/\]\(([^()\/#?:\s]+\.md)(#[^)]*)?\)/g, (_, name, fragment = '') =>
-    `](https://github.com/beaur8-prog/word-studio/blob/v${version}/${name}${fragment})`);
+  note = note.replace(/\]\(((?:\.\.\/)?[^()\/#?:\s]+\.md)(#[^)]*)?\)/g, (_, name, fragment = '') => {
+    const repoPath = path.posix.join('doc', name);
+    return `](https://github.com/beaur8-prog/word-studio/blob/v${version}/${repoPath}${fragment})`;
+  });
   const versions = new Set(note.match(/\b1\.\d+\.(?:\d+|x)\b/g) || []);
   if (versions.size !== 1 || !versions.has(version)) throw Error('Old app version remains in the guide: ' + [...versions].join(', '));
   return note;
@@ -50,7 +52,7 @@ module.exports = { buildCurrentVersionGuide, buildLithosReleaseNote };
 if (require.main === module) {
   const root = path.resolve(__dirname, '..');
   const version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
-  const result = buildLithosReleaseNote(fs.readFileSync(path.join(root, 'USER_GUIDE.md'), 'utf8'), version);
+  const result = buildLithosReleaseNote(fs.readFileSync(path.join(root, 'doc', 'USER_GUIDE.md'), 'utf8'), version);
   if (process.argv[2]) fs.writeFileSync(process.argv[2], result);
   else process.stdout.write(result);
 }
