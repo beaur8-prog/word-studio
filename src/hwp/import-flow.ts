@@ -1,3 +1,5 @@
+import { imageFloating } from '../image-floating';
+
 /** A placeable WMF may back a drawing and a run of blank writing lines.
  * The clipboard marks it inline even when the lines reserve its full height. */
 export function restoreCellBackdrop(image: HTMLImageElement) {
@@ -31,6 +33,101 @@ export function alignStackedIllustrations(image: HTMLImageElement) {
     p.dataset.wordTextAlignment = 'top';
 }
 
+// A full-width scan in a one-cell worksheet is often encoded as a page
+// float. If Word moves the table, its exclusion area then displaces the
+// preceding caption. Keep scans with their own text in reading order.
+function containScans(table: HTMLTableElement, height: number, width: number) {
+  if (height < 400 || table.rows.length !== 1 || table.rows[0].cells.length !== 1 ||
+      table.querySelector('table') || !table.dataset.tableAnchor) return;
+  const images = [...table.querySelectorAll('img')];
+  if (!images.length || !images.every(img => {
+    const p = img.closest('p');
+    if (!p || p.textContent?.trim() || p.querySelectorAll('img').length !== 1 ||
+        Number(img.getAttribute('width')) < width * .9 || !img.dataset.imageFloating) return false;
+    const g = imageFloating(img.dataset.imageFloating);
+    return g?.wrap?.type === 3 && g.verticalPosition?.relative === 'page' &&
+      g.horizontalPosition?.relative === 'page' && !g.behindDocument && !g.layoutInCell;
+  })) return;
+  const total = images.reduce((sum, img) => sum + Number(img.getAttribute('height')), 0);
+  if (!(total > height * .7 && total < height)) return;
+  for (const img of images) {
+    delete img.dataset.imageFloating;
+    const p = img.closest('p')!;
+    p.dataset.wordTextAlignment = 'top';
+    p.style.textAlign = 'center';
+    img.setAttribute('width', String(Number(img.getAttribute('width')) * .96));
+    img.setAttribute('height', String(Number(img.getAttribute('height')) * .96));
+  }
+  const row = table.rows[0];
+  row.style.height = Math.min(parseFloat(row.style.height), height * .96) + 'px';
+  row.cells[0].style.height = row.style.height;
+}
+
+// A drawing-only line uses the full picture height in HWP. Do not let
+// the font descent or a trailing fill space create another line.
+function alignArtwork(p: HTMLElement, width: number) {
+  const img = p.querySelector('img:not([data-image-floating])');
+  if (!img || p.querySelectorAll('img').length !== 1 || p.textContent?.trim() ||
+      Number(img.getAttribute('width')) < width * .85) return;
+  p.dataset.wordTextAlignment = 'top';
+  if (p.textContent?.includes(' ')) {
+    const w = Number(img.getAttribute('width')), h = Number(img.getAttribute('height'));
+    const available = width - 12;
+    if (w > available && w < width * 1.04 && available > 0) {
+      img.setAttribute('width', String(available));
+      img.setAttribute('height', String(h * available / w));
+    }
+  }
+}
+
+// A page-sized continuation can consist of just one scan whose anchor is
+// on the preceding sheet. A page-relative Word picture cannot express that.
+// Split only an unambiguous full-width final cell, retaining the grid and
+// the nested tables on both sides as editable Word content.
+function separateScanSheet(table: HTMLTableElement, cuts: Map<HTMLElement, number>) {
+  const [page, width, height, y] = table.dataset.hwpScanSheet!.split(' ').map(Number);
+  delete table.dataset.hwpScanSheet;
+  const row = table.rows[table.rows.length - 1];
+  if (!row || row.cells.length !== 1 || !Number.isInteger(page) || page < 1) return;
+  const cell = row.cells[0];
+  if (cell.colSpan < 2 || cell.rowSpan !== 1 || parseFloat(row.style.height) < height * 2) return;
+  const matches = [...cell.querySelectorAll<HTMLImageElement>(':scope > p img[data-image-floating]')].filter(img => {
+    const g = imageFloating(img.dataset.imageFloating);
+    return g?.verticalPosition.relative === 'page' && g.wrap?.type === 3 &&
+      Math.abs((g.verticalPosition.offset ?? 0) / 9525 - y) < 1 &&
+      Math.abs(Number(img.getAttribute('width')) - width) < 1 && Math.abs(Number(img.getAttribute('height')) - height) < 1;
+  });
+  if (matches.length !== 1) return;
+  const image = matches[0], p = image.closest('p')!;
+  const caption = p.nextElementSibling;
+  const next = caption?.nextElementSibling;
+  if (!p.previousElementSibling || p.textContent?.trim() || p.querySelectorAll('img').length !== 1 ||
+      !(caption instanceof HTMLTableElement) || caption.rows.length !== 1 || caption.rows[0].cells.length !== 1 ||
+      !next?.matches('table')) return;
+  const part = () => {
+    const fragment = table.cloneNode(false) as HTMLTableElement;
+    fragment.removeAttribute('data-table-anchor');
+    const tr = row.cloneNode(false) as HTMLTableRowElement;
+    const td = cell.cloneNode(false) as HTMLTableCellElement;
+    tr.style.removeProperty('height');
+    td.style.removeProperty('height');
+    fragment.createTBody().append(tr);
+    tr.append(td);
+    return { fragment, td };
+  };
+  const sheet = part(), after = part();
+  delete image.dataset.imageFloating;
+  p.dataset.wordTextAlignment = 'top';
+  sheet.td.append(p);
+  while (caption.nextSibling) after.td.append(caption.nextSibling);
+  const cut = table.ownerDocument.createElement('div');
+  cut.dataset.pageBreak = 'true';
+  const end = cut.cloneNode(false) as HTMLElement;
+  table.after(cut, sheet.fragment, end, after.fragment);
+  cuts.set(cut, page + 1);
+  cuts.set(end, page + 2);
+}
+
 // These measurements are local to the native reader. Consume them once, before
 // HTML import. The resulting paragraphs and tables remain regular Word blocks.
 export function applyHwpFlow(root: DocumentFragment) {
@@ -52,11 +149,61 @@ export function applyHwpFlow(root: DocumentFragment) {
     const values = el.dataset.hwpGuide?.split(' ').map(Number);
     if (!values || values.length !== 7 || !values.every(Number.isFinite)) return;
     const [page, y, height, width, lines, top, body] = values;
-    return { page, y, height, width, lines, top, body };
+    const bottom = Number(el.dataset.hwpBodyBottom);
+    delete el.dataset.hwpBodyBottom;
+    return { page, y, height, width, lines, top, body, bottom };
   });
   for (const el of root.querySelectorAll<HTMLElement>('[data-hwp-guide]')) delete el.dataset.hwpGuide;
   if (!boxes.some(Boolean)) return;
+  for (let i = 0; i < blocks.length; i++) {
+    const el = blocks[i], box = boxes[i], next = boxes[i + 1];
+    if (!box || el.tagName !== 'TABLE') continue;
+    const table = el as HTMLTableElement;
+    containScans(table, box.height, box.width);
+    const bodyHeight = box.bottom - box.top;
+    const previous = blocks[i - 1];
+    if (bodyHeight > 0 && box.height > bodyHeight * .8 && box.width > box.body * .9 &&
+        box.y + box.height <= box.bottom + 15 && !table.dataset.tableAnchor) {
+      const banner = previous?.tagName === 'P' && !previous.textContent?.trim() &&
+        previous.querySelector('img:not([data-image-floating])');
+      const scans = table.querySelectorAll('img:not([data-image-floating])');
+      const nested = table.querySelectorAll('table').length;
+      if (banner && Number(banner.getAttribute('width')) > box.body * .85 && !nested && !scans.length) {
+        alignArtwork(previous, box.body);
+        const available = bodyHeight - Number(banner.getAttribute('height')) - 10;
+        table.dataset.hwpFitTable = String(Math.min(box.height, available));
+      } else if (scans.length >= 3 && !nested && !table.querySelector('img[data-image-floating]')) {
+        for (const p of table.querySelectorAll('p')) alignArtwork(p, box.width - 16);
+        table.dataset.hwpFitTable = String(box.height);
+      } else if (nested >= 2 && box.y + box.height > box.bottom && box.y < box.top + 12) {
+        table.dataset.hwpFitTable = String(bodyHeight - 5);
+      }
+    }
+    // In a shared HWP paragraph the table control may precede its own
+    // heading in storage. Trust a single, non-overlapping line above it.
+    const label = blocks[i + 1];
+    const prefix = previous?.tagName === 'P' && !boxes[i - 1] && /^ +$/.test(previous.textContent ?? '') &&
+      !previous.querySelector('br,img,table') && !previous.id;
+    if (next?.page === box.page && next.lines === 1 && label.tagName === 'P' && !el.dataset.tableAnchor &&
+        (Math.abs(box.bottom - box.y - box.height) < 2 || prefix) &&
+        next.y + next.height <= box.y && label.style.lineHeight.endsWith('px') &&
+        Math.abs(next.y + parseFloat(label.style.lineHeight) - box.y) < 1.5 &&
+        !label.querySelector('img,br,table') && label.textContent?.trim()) {
+      if (prefix) {
+        // The control interrupted the paragraph after its leading spaces.
+        // Rejoin the runs, without adding an extra empty line above the title.
+        label.prepend(...previous.childNodes);
+        previous.remove();
+      }
+      el.before(label);
+      [blocks[i], blocks[i + 1]] = [label, el];
+      [boxes[i], boxes[i + 1]] = [next, box];
+      i++;
+    }
+  }
   const cuts = new Map<HTMLElement, number>();
+  for (const table of root.querySelectorAll<HTMLTableElement>('table[data-hwp-scan-sheet]'))
+    separateScanSheet(table, cuts);
   let last = -1, boundary = true;
   for (let i = 0; i < blocks.length; i++) {
     const el = blocks[i], box = boxes[i], next = boxes[i+1];
@@ -66,12 +213,23 @@ export function applyHwpFlow(root: DocumentFragment) {
     }
     if (!box) continue;
     const head = box.y >= box.top - 1 && box.y <= box.top + 12;
-    if (!boundary && box.page === last + 1 && head &&
-        (el.textContent?.trim() || el.matches('table') || el.querySelector('img'))) {
+    if (!boundary && (box.page === last + 1 || (box.page > last + 1 && el.tagName === 'TABLE' &&
+        box.height > box.body && el.querySelector('table'))) && head &&
+        (el.textContent?.trim() || el.matches('table') || el.querySelector('img') ||
+          next?.page === box.page && next.y < box.top + 13 && blocks[i + 1].textContent?.trim())) {
       // Do not let the wrapping area of a page-relative picture leak back onto
       // the preceding paper. A title can also fit there without its table.
       const cut = root.ownerDocument.createElement('div');
       cut.dataset.pageBreak = 'true';
+      if (el.dataset.hwpPriorPicture) {
+        const img = el.querySelector('img[data-image-floating]');
+        if (img) {
+          const anchor = root.ownerDocument.createElement('p');
+          anchor.style.cssText = 'margin:0;line-height:1px';
+          anchor.append(img);
+          el.before(anchor);
+        }
+      }
       el.before(cut);
       cuts.set(cut, box.page + 1);
     }
@@ -129,5 +287,6 @@ export function applyHwpFlow(root: DocumentFragment) {
       }
     }
   }
+  for (const el of blocks) delete el.dataset.hwpPriorPicture;
   if (cuts.size) return [...root.querySelectorAll<HTMLElement>('[data-page-break]')].map(el => cuts.get(el) ?? 0);
 }

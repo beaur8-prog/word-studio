@@ -245,6 +245,73 @@ export function fitMeasuredHwpLines(root: HTMLElement) {
   } finally { probe.remove(); }
 }
 
+// Fit near-full-page forms before they enter the editor. Only reduce spare
+// leading or graphic scale, never clip the cell or lock it after an edit.
+function fitPageTables(root: HTMLElement) {
+  const tables = root.querySelectorAll<HTMLTableElement>('table[data-hwp-fit-table]');
+  if (!tables.length) return;
+  const probe = document.createElement('div');
+  probe.className = 'document-furniture';
+  probe.style.cssText = 'position:fixed;left:-100000px;top:0;visibility:hidden;pointer-events:none';
+  document.body.append(probe);
+  try {
+    for (const table of tables) {
+      const target = Number(table.dataset.hwpFitTable);
+      delete table.dataset.hwpFitTable;
+      if (!(target > 200 && target < 4000) || table.closest('td,th') || !table.style.width.endsWith('px')) continue;
+      const copy = table.cloneNode(true) as HTMLTableElement;
+      copy.style.tableLayout = 'fixed';
+      // The editor renders empty paragraphs as full lines. An unmounted
+      // HTML paragraph would otherwise contribute zero to the measurement.
+      const spacers = [...copy.querySelectorAll('p:empty')].map(p => p.appendChild(document.createElement('br')));
+      const paragraphs = [...copy.querySelectorAll('p')];
+      const styles = paragraphs.map(p => [p.style.whiteSpace, p.style.wordBreak, p.style.overflowWrap]);
+      for (const p of paragraphs) {
+        p.style.whiteSpace = 'pre-wrap';
+        p.style.wordBreak = 'keep-all';
+        p.style.overflowWrap = 'anywhere';
+      }
+      probe.style.width = copy.style.width;
+      probe.replaceChildren(copy);
+      const nested = !!copy.querySelector('table');
+      const lines = paragraphs.map(p => ({ p, line: parseFloat(p.style.lineHeight),
+        font: parseFloat(getComputedStyle(p).fontSize) }));
+      const images = [...copy.querySelectorAll('img:not([data-image-floating])')].map(img =>
+        ({ img, width: Number(img.getAttribute('width')), height: Number(img.getAttribute('height')) }));
+      const rows = [...copy.querySelectorAll<HTMLElement>('tr,td,th')].map(row => ({ row, height: parseFloat(row.style.height) }));
+      const adjust = (amount: number) => {
+        for (const {p, line, font} of lines) {
+          if (!(line > 0) || !p.style.lineHeight.endsWith('px') || p.querySelector('img')) continue;
+          const min = p.textContent?.trim() ? Math.min(line, font * 1.04) : line * .35;
+          p.style.lineHeight = Math.max(min, line * (1 - amount)) + 'px';
+        }
+        for (const {img, width, height} of images) if (width > 0 && height > 0) {
+          const factor = 1 - Math.min(.09, amount);
+          img.setAttribute('width', String(width * factor));
+          img.setAttribute('height', String(height * factor));
+        }
+        if (nested) for (const {row, height} of rows) if (height > 0)
+          row.style.height = (height * (1 - Math.min(amount, .1))) + 'px';
+        return copy.getBoundingClientRect().height;
+      };
+      const natural = copy.getBoundingClientRect().height;
+      if (natural <= target + 1 || natural > target * 1.4) continue;
+      let lo = 0, hi = .22;
+      if (adjust(hi) >= natural - 1) continue;
+      for (let i = 0; i < 5; i++) {
+        const mid = (lo + hi) / 2;
+        if (adjust(mid) <= target + 1) hi = mid; else lo = mid;
+      }
+      adjust(hi);
+      spacers.forEach(br => br.remove());
+      paragraphs.forEach((p, i) => {
+        [p.style.whiteSpace, p.style.wordBreak, p.style.overflowWrap] = styles[i];
+      });
+      table.replaceWith(copy);
+    }
+  } finally { probe.remove(); }
+}
+
 export function importEditableHwp(source: EditableHwp, name: string): StudioDocument {
   checkHwpHtmlSize(hwpHtmlBytes(source.html));
   const clean = sanitizeImportedHtml(source.html);
@@ -265,6 +332,7 @@ export function importEditableHwp(source: EditableHwp, name: string): StudioDocu
     node.replaceWith(fragment);
   }
   fitMeasuredHwpLines(root);
+  fitPageTables(root);
   sealHwpRowReserves(root);
   // Only native HWP import may bind a new witness. Reparsing an edited DOCX
   // must retain its original typography signature.

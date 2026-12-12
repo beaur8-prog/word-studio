@@ -1,5 +1,76 @@
 import { test, expect } from '@playwright/test';
 
+test('a heading can start after a page-relative picture or a short leading empty line', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { applyHwpFlow } = await import('/src/hwp/import-flow.ts');
+    const t = document.createElement('template');
+    t.innerHTML = '<p data-hwp-guide="0 790 16 250 1 50 640">Question</p>' +
+      '<p data-hwp-guide="1 50 16 240 1 50 640" data-hwp-prior-picture="true">' +
+      '<img data-image-floating="{}"><span>New chapter</span></p>' +
+      '<p data-hwp-guide="2 50 10 0 0 50 640"></p><p data-hwp-guide="2 60 16 200 1 50 640">Next title</p>';
+    const targets = applyHwpFlow(t.content);
+    return [targets, [...t.content.children].map(el => el.hasAttribute('data-page-break') ? 'break' :
+      el.querySelector('img') ? 'picture' : el.textContent), t.innerHTML.includes('data-hwp-prior-picture')];
+  });
+  expect(result).toEqual([[2, 3], ['Question', 'picture', 'break', 'New chapter', 'break', '', 'Next title'], false]);
+});
+
+test('headings stored after a table move only with matching native baselines', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { applyHwpFlow } = await import('/src/hwp/import-flow.ts');
+    return [700, 730, 815].map(y => {
+      const t = document.createElement('template');
+      t.innerHTML = '<table data-hwp-guide="0 730 70 640 0 50 640" data-hwp-body-bottom="800">' +
+        '<tr><td>Content</td></tr></table><p style="line-height:30px" data-hwp-guide="0 ' +
+        y + ' 16 200 1 50 640">Heading</p>';
+      applyHwpFlow(t.content);
+      return t.content.textContent;
+    });
+  });
+  expect(result).toEqual(['HeadingContent', 'ContentHeading', 'ContentHeading']);
+});
+
+test('a page-sized worksheet keeps its full-width scan inside the host cell', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { applyHwpFlow } = await import('/src/hwp/import-flow.ts');
+    const t = document.createElement('template');
+    t.innerHTML = '<table data-hwp-guide="0 100 600 640 0 50 640" data-table-anchor="{}">' +
+      '<tr style="height:590px"><td><p>Caption</p><p><img width="620" height="525"></p></td></tr></table>';
+    const img = t.content.querySelector('img')!;
+    img.dataset.imageFloating = JSON.stringify({ horizontalPosition: {relative:'page', offset:0},
+      verticalPosition: {relative:'page', offset:10000}, wrap: { type:3 }, layoutInCell:false,
+      allowOverlap:false, behindDocument:false, margins:{left:0,right:0,top:0,bottom:0} });
+    applyHwpFlow(t.content);
+    return [img.hasAttribute('data-image-floating'), t.content.textContent, img.closest('p')?.dataset.wordTextAlignment,
+      Number(img.getAttribute('width')) / Number(img.getAttribute('height'))];
+  });
+  expect(result).toEqual([false, 'Caption', 'top', expect.closeTo(620 / 525, 5)]);
+});
+
+test('only a matching picture occupies a separate sheet between editable grids', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { applyHwpFlow } = await import('/src/hwp/import-flow.ts');
+    return [50, 80].map(y => {
+      const t = document.createElement('template');
+      t.innerHTML = '<table data-hwp-guide="0 60 810 640 0 50 640" data-hwp-scan-sheet="2 620 250 50">' +
+        '<tr style="height:1800px"><td colspan="2"><p>Intro</p><p><img width="620" height="250"></p>' +
+        '<table><tr><td>Caption</td></tr></table><table><tr><td>Next</td></tr></table></td></tr></table>';
+      const img = t.content.querySelector('img')!;
+      img.dataset.imageFloating = JSON.stringify({ horizontalPosition: { relative: 'page', offset: 0 },
+        verticalPosition: { relative: 'page', offset: y * 9525 }, wrap: { type: 3 }, layoutInCell: false,
+        allowOverlap: false, behindDocument: false, margins: { left: 0, right: 0, top: 0, bottom: 0 } });
+      const targets = applyHwpFlow(t.content);
+      return [targets ?? [], [...t.content.children].filter(el => el.matches('table')).map(el => el.textContent),
+        img.hasAttribute('data-image-floating'), t.content.querySelectorAll('img').length];
+    });
+  });
+  expect(result).toEqual([[[3, 4], ['IntroCaption', '', 'Next'], false, 1], [[], ['IntroCaptionNext'], true, 1]]);
+});
+
 test('native paragraph guides keep a title with the next page and never double an explicit break', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {

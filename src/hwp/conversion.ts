@@ -2151,14 +2151,15 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
   const splitCellLines = new Map<string, HwpPaintedLine[]>();
   const bodyLines = new Map<string, HwpPaintedLine[]>();
   const pitches = sourceLinePitches(doc, splitCellLines, bodyLines);
-  const papers = new Map<number, { top: number; width: number }>();
+  const papers = new Map<number, { top: number; width: number; bottom: number }>();
   function guide(page: number, y: number, height: number, width: number, lines: number) {
     if (!papers.has(page)) {
       const info = JSON.parse(doc.getPageInfo(page));
-      papers.set(page, { top: info.marginTop + info.marginHeader, width: info.bodyRight - info.bodyLeft });
+      papers.set(page, { top: info.marginTop + info.marginHeader, width: info.bodyRight - info.bodyLeft, bottom: info.footerArea?.y });
     }
     const sheet = papers.get(page)!;
-    return ` data-hwp-guide="${[page, y, height, width, lines, sheet.top, sheet.width].join(' ')}"`;
+    const bottom = lines === 0 && sheet.bottom > sheet.top ? ` data-hwp-body-bottom="${sheet.bottom}"` : '';
+    return ` data-hwp-guide="${[page, y, height, width, lines, sheet.top, sheet.width].join(' ')}"` + bottom;
   }
   const columnRunWidths = sourceColumnRuns(doc);
   const joinedColumnMetrics = sourceJoinedColumnMetrics(doc);
@@ -2200,18 +2201,38 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
   let controlPositions: Map<string, any> | undefined;
   const positionKey = (section: number, para: number, control: number, path: CellPath = []) => `${section}:${para}:${control}:${JSON.stringify(path)}`;
   const bodyShapes = new Map<string, any>();
+  const bodyTables = new Map<string, { page: number; type: string; x: number; y: number; h: number; w: number }>();
+  const scanSheets = new Map<string, number[]>();
   const controlPosition = (section: number, para: number, control: number, path: CellPath = []) => {
     if (!controlPositions) {
       controlPositions = new Map();
-      for (let page = 0; page < doc.pageCount(); page++) for (const c of JSON.parse(doc.getPageControlLayout(page)).controls ?? []) {
-        // Header/footer paragraph indexes are local to their own story. They
-        // can equal body indexes and must never replace the body's anchor.
-        if (c.headerFooter || (c.parentParaIdx !== undefined && !c.cellPath?.length)) continue;
-        const key = positionKey(c.secIdx, c.paraIdx, c.controlIdx, c.cellPath ?? []);
-        // Some nested tables reuse a body drawing's indices. Keep a unique
-        // drawing candidate without changing table lookup or guessing ties.
-        if (c.type === 'shape' && !c.cellPath?.length) bodyShapes.set(key, bodyShapes.has(key) ? null : { ...c, page });
-        if (!controlPositions.has(key)) controlPositions.set(key, { ...c, page });
+      for (let page = 0; page < doc.pageCount(); page++) {
+        const controls = JSON.parse(doc.getPageControlLayout(page)).controls ?? [];
+        if (measureFlow && controls.length === 2) {
+          const t = controls.find((c: any) => c.type === 'table' && c.stableIndex?.length === 3);
+          const pic = controls.find((c: any) => c.type === 'image' && c.cellPath?.length === 1);
+          if (t && pic && !pic.headerFooter && !t.headerFooter && pic.parentParaIdx === t.paraIdx &&
+              pic.outerTableControlIdx === t.controlIdx && pic.secIdx === t.secIdx &&
+              t.cells?.length === 1 && t.rowCount > 1 && t.cells[0].row === t.rowCount - 1 &&
+              t.cells[0].colSpan === t.colCount && pic.wrap === 'topAndBottom' &&
+              pic.w >= t.w * .9 && pic.h >= 100 && Math.abs(t.h - pic.h) < 16 &&
+              !JSON.parse(doc.getPageTextLayout(page)).runs?.some((r: any) => !r.headerFooter && Number.isInteger(r.paraIdx) && r.paraIdx !== 0xffffffff && r.text?.trim()))
+            scanSheets.set(positionKey(t.secIdx, t.paraIdx, t.controlIdx), [page, pic.w, pic.h, pic.y]);
+        }
+        for (const c of controls) {
+          // Header/footer paragraph indexes are local to their own story. They
+          // can equal body indexes and must never replace the body's anchor.
+          if (c.headerFooter || (c.parentParaIdx !== undefined && !c.cellPath?.length)) continue;
+          const key = positionKey(c.secIdx, c.paraIdx, c.controlIdx, c.cellPath ?? []);
+          // A nested grid can reuse the same paragraph and control indices.
+          // Only the three-component identity describes a body table.
+          if (measureFlow && c.type === 'table' && c.stableIndex?.length === 3 && !bodyTables.has(key))
+            bodyTables.set(key, { ...c, page });
+          // Some nested tables reuse a body drawing's indices. Keep a unique
+          // drawing candidate without changing table lookup or guessing ties.
+          if (c.type === 'shape' && !c.cellPath?.length) bodyShapes.set(key, bodyShapes.has(key) ? null : { ...c, page });
+          if (!controlPositions.has(key)) controlPositions.set(key, { ...c, page });
+        }
       }
     }
     return controlPositions.get(positionKey(section, para, control, path));
@@ -3598,8 +3619,12 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
             }
           }
           if (measureFlow && !hasColumns && !noteStory && controlHtml.startsWith('<table')) {
-            const pos = controlPosition(section, para, c.controlIndex);
+            const candidate = controlPosition(section, para, c.controlIndex);
+            const pos = bodyTables.get(positionKey(section, para, c.controlIndex)) ?? candidate;
             if (pos?.type === 'table') controlHtml = controlHtml.replace(/^<table\b/, '<table' + guide(pos.page, pos.y, pos.h, pos.w, 0));
+            const sheet = scanSheets.get(positionKey(section, para, c.controlIndex));
+            if (sheet && pos && sheet[0] > pos.page)
+              controlHtml = controlHtml.replace(/^<table\b/, `<table data-hwp-scan-sheet="${sheet.join(' ')}"`);
           }
           append(controlHtml);
           inlineTail = undefined;
@@ -3771,7 +3796,12 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
             width, pitches.get('lines:' + wrapKey) ?? 0));
         } else if (measureFlow && !hasColumns && !noteStory && content.includes('<img') && paragraphControls.length === 1) {
           const pos = controlPosition(section, para, paragraphControls[0].controlIndex);
-          if (pos) open = open.replace(/^<p\b/, '<p' + guide(pos.page, pos.y, pos.h, pos.w, -1));
+          if (pos && wrapPage !== undefined && wrapPage === pos.page + 1 && wrapY !== undefined && content.includes('data-image-floating=') &&
+              pitches.get('lines:' + wrapKey) === 1 && !pitches.has('cross-page:' + wrapKey)) {
+            const width = (pitches.get('ink-right:' + wrapKey) ?? 0) - (pitches.get('ink-left:' + wrapKey) ?? 0);
+            open = open.replace(/^<p\b/, '<p' + guide(wrapPage, wrapY, pitches.get('height:' + wrapKey) ?? 0, width, 1) +
+              ' data-hwp-prior-picture="true"');
+          } else if (pos) open = open.replace(/^<p\b/, '<p' + guide(pos.page, pos.y, pos.h, pos.w, -1));
         }
         append(open + content + '</p>', before);
       }
