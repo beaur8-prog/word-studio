@@ -95,9 +95,20 @@ import {
   importFile,
   validateDocument,
   sanitizeImportedHtml,
-  DOCX_EXPORT_NOTICE,
   documentFileLimit,
 } from "./document-io";
+
+// Only show a short, actionable explanation. Electron can include IPC
+// method names, local paths and system diagnostics in error.message.
+function fileProblem(error: unknown, fallback: string) {
+  const message = error instanceof Error ? error.message : String(error);
+  if (/ENOENT/.test(message)) return '파일 위치를 확인해 주세요.';
+  if (/EACCES|EPERM/.test(message)) return '파일 접근 권한을 확인해 주세요.';
+  if (/ENOSPC|disk full/i.test(message)) return '저장 공간을 확보해 주세요.';
+  if (/EBUSY/.test(message)) return '다른 앱에서 파일을 닫고 다시 시도하세요.';
+  const reason = message.replace(/^Error invoking remote method '[^']+': /, '').replace(/^(?:Type)?Error: /, '');
+  return reason.length <= 65 && /[가-힣]/.test(reason) && !/[\\/\r\n]/.test(reason) ? reason : fallback;
+}
 
 const blank = (title = "문서1", html = "<p></p>"): StudioDocument => ({
   id: crypto.randomUUID(),
@@ -407,6 +418,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
   const [printPreview, setPrintPreview] = useState<PrintLayout | null>(null);
   const [previewPreparing, setPreviewPreparing] = useState(false);
   const [hwpFile, setHwpFile] = useState<File | null>(null);
+  const [importNotes, setImportNotes] = useState<string[]>([]);
   const [hwpOriginal, setHwpOriginal] = useState<{ file: File; comparison: string; warnings: string[] } | null>(null);
   const [hwpOperation, setHwpOperation] = useState<HwpOperation>();
   const fileActionPending = useRef(false);
@@ -417,9 +429,9 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     nativeFileOperation.current = operation; setFileOperation(operation);
   }), []);
   const [openRequestVersion, setOpenRequestVersion] = useState(0);
-  const [requestedFile, setRequestedFile] = useState<DesktopRequest | null>(null);
-  const takingRequestedFile = useRef(false);
-  const openingRequestedFile = useRef(false);
+  const pendingFile = useRef<DesktopRequest | null>(null);
+  const handlingRequest = useRef(false);
+  const requestArrived = useRef(false);
   const [failedTransition, setFailedTransition] = useState<StudioDocument | null>(null);
   const transitioning = useRef(false);
   const outputLayout = useRef<PrintLayout | null>(null);
@@ -726,7 +738,8 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     setPages(1);
     setCurrentPage(1);
     workspaceRef.current?.scrollTo({ top: 0 });
-    notify("문서를 열었습니다");
+    setImportNotes([]);
+    setToast("");
   };
   const loadDoc = async (doc: StudioDocument, html?: string, unsaved = false, filename = '') => {
     if (!editor || transitioning.current) return false;
@@ -759,7 +772,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       await window.wordDesktop.openEditor({
         serialized: JSON.stringify(doc), recent: kind === 'recent', dirty: kind !== 'blank',
       });
-    } catch (error) { notify(String(error)); }
+    } catch (error) { notify(fileProblem(error, '문서를 열 수 없습니다. 다시 시도하세요.')); }
   };
   const readFile = async (file: File, filename = '') => {
     let success = false;
@@ -785,13 +798,13 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
         const imported = disk.active ? { ...result.document, id: crypto.randomUUID() } : result.document;
         const loaded = await loadDoc(imported, result.html, false, filename);
         success = loaded;
-        if (loaded) { setHwpFile(null); setHwpOriginal(null); }
-        if (loaded && result.warnings.length) notify(result.warnings.join(" "));
+        if (loaded) {
+          setHwpFile(null);
+          setImportNotes(result.warnings.filter(note => /[가-힣]/.test(note) && !/^Unrecognised /.test(note)));
+        }
       });
     } catch (e) {
-      notify(
-        `파일을 열지 못했습니다: ${e instanceof Error ? e.message : String(e)}`,
-      );
+      notify('파일을 열지 못했습니다: ' + fileProblem(e, '파일 형식이나 손상 여부를 확인하세요.'));
     } finally {
       setBusy(false);
     }
@@ -815,7 +828,6 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
   };
   const showHwpResult = (file: File, comparison: string, warnings: string[]) => {
     setHwpOriginal({ file, comparison, warnings });
-    notify(`한글 편집본을 열었습니다. ${comparison} · 파일 메뉴에서 변환 결과를 확인하세요.`);
   };
   const editHwp = async (source: EditableHwp, signal?: AbortSignal) => {
     if (!hwpFile) return;
@@ -842,7 +854,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     } catch (error) {
       if (signal?.aborted) return;
       if (window.wordDesktop?.openHwpCopy && !unusedStartupDocument(currentRef.current)) throw error;
-      notify(`편집 변환 실패: ${error instanceof Error ? error.message : String(error)}`);
+      notify(fileProblem(error, '한글 문서를 변환할 수 없습니다. 원본을 확인하세요.'));
     }
     finally { setBusy(false); setHwpOperation(undefined); }
   };
@@ -856,27 +868,38 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
         const f = await window.wordDesktop.openFile();
         if (f) await receiveFile(f);
       } catch (e) {
-        notify(String(e));
+        notify(fileProblem(e, '파일을 열 수 없습니다. 다시 시도하세요.'));
       } finally { fileActionPending.current = false; }
     } else fileInput.current?.click();
   };
   useEffect(() => window.wordDesktop?.onOpenRequested?.(() => {
     failedFileRequest.current = false;
+    requestArrived.current = true;
     setOpenRequestVersion(version => version + 1);
   }), []);
   useEffect(() => {
-    if (!editor || editor.isDestroyed || busy || modal || updates.open || command || failedTransition || (hwpFile && !disk.active) || hwpOperation ||
-        requestedFile || takingRequestedFile.current || failedFileRequest.current || nativeFileOperation.current || !window.wordDesktop?.takeRequestedFile) return;
-    takingRequestedFile.current = true;
-    void window.wordDesktop.takeRequestedFile().then(setRequestedFile).catch(error => {
-      failedFileRequest.current = true;
-      notify(`파일을 열지 못했습니다: ${error instanceof Error ? error.message : String(error)}. 파일 메뉴에서 다시 열어 주세요.`);
-    }).finally(() => { takingRequestedFile.current = false; });
-  }, [editor, busy, modal, updates.open, command, failedTransition, hwpFile, hwpOperation, requestedFile, openRequestVersion, fileOperation]);
-  useEffect(() => {
-    if (!requestedFile || !editor || editor.isDestroyed || busy || modal || updates.open || command || failedTransition || (hwpFile && !disk.active) ||
-        hwpOperation || openingRequestedFile.current) return;
-    openingRequestedFile.current = true;
+    if (!editor || editor.isDestroyed || busy || modal || updates.open || command || failedTransition || (hwpFile && !disk.active) ||
+        hwpOperation || handlingRequest.current || failedFileRequest.current || nativeFileOperation.current || !window.wordDesktop?.takeRequestedFile) return;
+    handlingRequest.current = true;
+    const requestedFile = pendingFile.current;
+    if (!requestedFile) {
+      requestArrived.current = false;
+      void window.wordDesktop.takeRequestedFile().then(file => {
+        pendingFile.current = file;
+      }).catch(error => {
+        failedFileRequest.current = !requestArrived.current;
+        notify(fileProblem(error, '파일을 열 수 없습니다. 다시 시도하세요.'));
+      }).finally(() => {
+        handlingRequest.current = false;
+        // Recheck dialogs and edits after I/O. An OS request can arrive
+        // while a previous poll is returning an empty queue.
+        if (pendingFile.current || requestArrived.current) setOpenRequestVersion(version => version + 1);
+      });
+      return;
+    }
+    // Consume the ticket synchronously. A render triggered by the editor
+    // can run before React commits a queued state reset.
+    pendingFile.current = null;
     // Reuse import, HWP original view and recovery-failure protection. Check
     // current state after disk I/O, including edits made while bytes were read.
     const accept = async () => {
@@ -899,12 +922,13 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
         if (transfer || requestedFile.child) await window.wordDesktop?.windowReady?.(loaded);
       }
     };
-    void accept().catch(() => notify('새 창에서 문서를 열지 못했습니다.')).finally(() => {
-      openingRequestedFile.current = false;
-      setRequestedFile(null);
+    void accept().catch(error => {
+      notify(fileProblem(error, '문서를 열 수 없습니다. 다시 시도하세요.'));
+    }).finally(() => {
+      handlingRequest.current = false;
       setOpenRequestVersion(version => version + 1);
     });
-  }, [requestedFile, editor, busy, modal, updates.open, command, failedTransition, hwpFile, hwpOperation]);
+  }, [editor, busy, modal, updates.open, command, failedTransition, hwpFile, hwpOperation, openRequestVersion, fileOperation, disk.active]);
   const toggleFileMenu = () => {
     setFileMenu((open) => !open);
     if (fileMenu) editor?.commands.focus();
@@ -945,10 +969,10 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
         startupTouched.current = true;
         setRevision(value => value + 1);
       }
-      notify("DOCX 파일을 저장했습니다" + (comments.length ? ' · ' + DOCX_EXPORT_NOTICE : ''));
+      notify("DOCX 파일을 저장했습니다");
       return true;
     } catch (e) {
-      notify(`저장 실패: ${e instanceof Error ? e.message : String(e)}`);
+      notify('저장 실패: ' + fileProblem(e, '다른 이름으로 저장해 주세요.'));
       return false;
     } finally {
       fileActionPending.current = false;
@@ -1035,7 +1059,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
         } else await window.wordDesktop.print();
       } else window.print();
     } catch (e) {
-      notify(`출력 실패: ${String(e)}`);
+      notify('출력 실패: ' + fileProblem(e, '출력 설정을 확인해 주세요.'));
     } finally { fileActionPending.current = false; }
   };
   const addComment = () => {
@@ -1064,7 +1088,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     { name: "다른 이름으로 저장", hint: "Ctrl+Shift+S", action: () => save("saveAs") },
     { name: "Word 문서로 내보내기", hint: "DOCX", action: () => save("export") },
     { name: "PDF로 내보내기", hint: "PDF", action: () => print(true) },
-    { name: '인쇄 미리보기', hint: '페이지 확인', action: () => { void preview().catch(e => notify(String(e))); } },
+    { name: '인쇄 미리보기', hint: '페이지 확인', action: () => { void preview().catch(e => notify(fileProblem(e, '인쇄 미리보기를 열 수 없습니다.'))); } },
     { name: "인쇄", hint: "Ctrl+P", action: () => print() },
     {
       name: "찾기 및 바꾸기",
@@ -2120,7 +2144,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
           )}
           {tab === "보기" && (
             <>
-              <Group label="출력"><Tool label="인쇄 미리보기" icon={<Printer />} onClick={() => { void preview().catch(e => notify(String(e))); }} /></Group>
+              <Group label="출력"><Tool label="인쇄 미리보기" icon={<Printer />} onClick={() => { void preview().catch(e => notify(fileProblem(e, '인쇄 미리보기를 열 수 없습니다.'))); }} /></Group>
               <Group label="표시">
                 <Tool
                   label="탐색 창"
@@ -2451,6 +2475,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                 </div>
               )}
               <div
+                data-hwp-comparison={hwpOriginal?.comparison}
                 className={`document-stack ${marks ? "show-marks" : ""}`}
                 lang={wordContentLanguage(wordDefaultLanguage)}
                 data-page-height={pageHeight}
@@ -2626,6 +2651,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
           <span />
           오프라인 · 로컬 문서
         </span>
+        {busy && !hwpOperation && !fileOperation && <span role="status" className="busy-indicator inline-progress">문서 처리 중…</span>}
         <UpdateStatus updates={updates} />
         <div className="status-spacer" />
         <IconButton
@@ -2729,6 +2755,10 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
               <span className="eyebrow">YOUR LOCAL WORKSPACE</span>
               <h1>문서에 담는 새로운 생각.</h1>
               <p>작성 중인 문서는 현재 PC에 자동으로 저장됩니다.</p>
+              {importNotes.length > 0 && <details className="import-notes">
+                <summary>문서 가져오기 정보</summary>
+                <ul>{importNotes.map((note, i) => <li key={i}>{note}</li>)}</ul>
+              </details>}
               {hwpOriginal && <section aria-label="한글 편집 변환 안내">
                 <details>
                   <summary>한글 변환 결과 · {hwpOriginal.comparison}</summary>
@@ -3134,12 +3164,12 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       {previewPreparing && <div className="busy-indicator" role="status">
         인쇄 미리보기를 준비하는 중… <button onClick={closePreview}>미리보기 준비 취소</button>
       </div>}
-      {(busy || hwpOperation || fileOperation) && <div role="status" className={`busy-indicator ${hwpOperation && !fileOperation ? 'hwp-progress-floating' : ''}`}>
+      {(hwpOperation || fileOperation) && <div role="status" className={`busy-indicator ${hwpOperation && !fileOperation ? 'hwp-progress-floating' : ''}`}>
         {fileOperation ? <span className="file-operation-wait"><span className="file-operation-spinner" aria-hidden="true" />
-          {fileOperation === 'open' ? '파일 선택창을 기다리는 중… 파일을 선택하거나 취소해 주세요.'
-            : fileOperation === 'print' ? '인쇄창을 기다리는 중… 인쇄하거나 취소해 주세요.'
-            : '저장 위치 선택창을 기다리는 중… 저장하거나 취소해 주세요.'}</span>
-          : hwpOperation ? <HwpProgressPanel operation={hwpOperation} /> : '문서를 처리하고 있습니다…'}
+          {fileOperation === 'open' ? '파일 선택창을 기다리는 중…'
+            : fileOperation === 'print' ? '인쇄창을 기다리는 중…'
+            : '저장 위치 선택창을 기다리는 중…'}</span>
+          : hwpOperation ? <HwpProgressPanel operation={hwpOperation} /> : null}
       </div>}
     </div>
   );

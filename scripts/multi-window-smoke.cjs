@@ -19,7 +19,7 @@ async function run() {
   const env = {...process.env};
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.WORD_STUDIO_DEV;
-  const app = await _electron.launch({executablePath:exe, args:[...(exe ? [] : [process.cwd()]), '--user-data-dir='+profile], env, timeout:50000});
+  const app = await _electron.launch({executablePath:exe, args:[...(exe ? [] : [process.cwd()]), '--user-data-dir='+profile, file('A.docx')], env, timeout:50000});
   const cleanup = await require('./native-smoke-lifetime.cjs')(app, 'multiple documents', 160000);
   try {
     const w = await app.firstWindow();
@@ -63,8 +63,10 @@ async function run() {
       await handle.dispose();
     };
     const docText = async name => (await mammoth.extractRawText({path:file(name)})).value.trim();
-    await open(w,file('A.docx'));
+    // The first file is passed as a shell argument, just like a double-click.
     await expect(body(w)).toHaveText('A original');
+    await expect.poll(async()=> (await windows()).find(x=>x.title==='A')?.format).toBe('docx');
+    await expect(w.locator('.toast')).toHaveCount(0);
     await body(w).fill('A unsaved');
     const b=await child(()=>open(w,file('B.docx')));
     await expect(body(b)).toHaveText('B original');
@@ -152,6 +154,9 @@ async function run() {
     await expect(body(b)).toHaveText('B edited');
     assert.equal(app.windows().length,5);
     assert.deepEqual(errors,[]);
+    for (const page of app.windows()) {
+      if ((await page.title()).startsWith('shell-')) await expect(page.locator('.toast')).toHaveCount(0);
+    }
     console.log('PASS two OS requests and a duplicate with five open windows');
   } catch(error) {
     console.log('failed',dir,await Promise.all(app.windows().map(async p=>[await p.title(),(await p.locator('body').innerText({timeout:1000})).slice(-225)])));

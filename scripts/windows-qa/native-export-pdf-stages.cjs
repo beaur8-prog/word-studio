@@ -498,7 +498,7 @@ async function main() {
         rendererStarted = await page.evaluate(() => performance.now());
         stage = 'convert-editor-view';
         await reader.waitFor({ state: 'hidden', timeout: 360000 });
-        const comparison = await page.locator('.toast').filter({ hasText: 'Word 인쇄' }).textContent({ timeout: 10000 });
+        const comparison = await page.locator('.document-stack[data-hwp-comparison]').getAttribute('data-hwp-comparison', { timeout: 10000 });
         const previewEstimate = comparison?.match(/Word 인쇄 (\d+)쪽/);
         console.log('WINDOWS_NATIVE_ESTIMATE ' + item.id + ' ' + (previewEstimate?.[1] ?? 'unavailable'));
         console.log('WINDOWS_NATIVE_CONVERT ' + item.id + ' ' + (Date.now() - conversionStarted));

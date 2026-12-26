@@ -47,7 +47,7 @@ test('Save As cancel and error clear waiting state and allow a later save withou
   await page.keyboard.press('ControlOrMeta+s');
   await expect.poll(() => page.evaluate(() => (window as any).panels.saves)).toBe(2);
   await page.evaluate(() => (window as any).panels.fail());
-  await expect(page.getByRole('status').filter({ hasText: 'native panel failed' })).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: '다른 이름으로 저장해 주세요.' })).toBeVisible();
   await expect(page.locator('.busy-indicator')).toHaveCount(0);
   await page.keyboard.press('ControlOrMeta+s');
   await expect.poll(() => page.evaluate(() => (window as any).panels.saves)).toBe(3);

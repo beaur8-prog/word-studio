@@ -2,13 +2,13 @@ import { test, expect, type Page } from '@playwright/test';
 import fs from 'node:fs/promises';
 import { Document, Paragraph, Packer } from 'docx';
 
-type RequestedFile = { name: string; data: number[] };
+type RequestedFile = { openId?: string; name: string; data: number[] };
 const textFile = (name: string, text: string): RequestedFile => ({ name, data: [...Buffer.from(text)] });
 const editor = (page: Page) => page.locator('.document-stack .tiptap');
 async function desktop(page: Page, startup: RequestedFile[] = [], delayStartup = false) {
   await page.addInitScript(({ startup, delayStartup }) => {
     const state = {
-      queue: startup, writes: [] as string[], fail: false, holdRead: false, takeError: false, takeCalls: 0,
+      queue: startup, writes: [] as string[], resolutions: [] as string[], fail: false, holdRead: false, takeError: false, takeCalls: 0,
       releaseRead: null as null | (() => void), releaseStartup: null as null | (() => void),
       notify: null as null | (() => void),
     };
@@ -24,12 +24,16 @@ async function desktop(page: Page, startup: RequestedFile[] = [], delayStartup =
         state.writes.push(serialized); return true;
       },
       onOpenRequested: (notify: () => void) => { state.notify = notify; return () => { state.notify = null; }; },
+      resolveOpen: async (id: string, action: string) => {
+        state.resolutions.push(id + '/' + action);
+        await new Promise(resolve => setTimeout(resolve, 0));
+      },
       takeRequestedFile: async () => {
         state.takeCalls++;
         if (state.takeError) throw new Error('file request unavailable');
         const file = state.queue.shift();
         if (file && state.holdRead) await new Promise<void>(resolve => { state.releaseRead = resolve; });
-        return file ? { name: file.name, data: new Uint8Array(file.data) } : null;
+        return file ? { ...file, data: new Uint8Array(file.data) } : null;
       },
     } as any;
   }, { startup, delayStartup });
@@ -42,12 +46,26 @@ async function request(page: Page, ...files: RequestedFile[]) {
 
 test('startup DOCX is opened after recovery initialization even when its notification predates the renderer', async ({ page }) => {
   const docx = await Packer.toBuffer(new Document({ sections: [{ children: [new Paragraph('더블클릭한 Word 문서 본문')] }] }));
-  await desktop(page, [{ name: '한글 공백.DOCX', data: [...docx] }], true);
+  await desktop(page, [{ openId: 'startup', name: '한글 공백.DOCX', data: [...docx] }], true);
   await expect(editor(page)).toHaveCount(0);
   await page.evaluate(() => (window as any).osFiles.releaseStartup());
   await expect(editor(page)).toHaveText('더블클릭한 Word 문서 본문');
   await expect(page.getByRole('textbox', { name: '문서 제목' })).toHaveValue('한글 공백');
   await expect(page.getByText('이 PC에 저장됨', { exact: true })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => (window as any).osFiles.takeCalls)).toBeGreaterThan(1);
+  expect(await page.evaluate(() => (window as any).osFiles.resolutions)).toEqual(['startup/accept']);
+  await expect(page.locator('.toast')).toHaveCount(0);
+  await page.getByRole('button', { name: '파일', exact: true }).click();
+  const notes = page.locator('.import-notes');
+  await expect(notes.locator('ul')).not.toBeVisible();
+  await notes.locator('summary').click();
+  await expect(notes).toContainText('DOCX');
+  await page.getByRole('button', { name: '← 문서로 돌아가기' }).click();
+  await request(page, textFile('next.txt', 'NEXT REQUEST'));
+  await expect(editor(page)).toHaveText('NEXT REQUEST');
+  await expect(page.locator('.toast')).toHaveCount(0);
+  await page.getByRole('button', { name: '파일', exact: true }).click();
+  await expect(notes).toHaveCount(0);
 });
 
 test('several OS requests open in order and each previous document is preserved in recovery', async ({ page }) => {
@@ -145,7 +163,7 @@ test('failed OS file requests stop retrying until a new explicit request arrives
   await editor(page).fill('KEEP AFTER FAILED REQUEST');
   await page.evaluate(() => { (window as any).osFiles.takeError = true; });
   await request(page, textFile('재시도.txt', 'AFTER EXPLICIT RETRY'));
-  await expect(page.getByRole('status').filter({ hasText: 'file request unavailable' })).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: '파일을 열 수 없습니다. 다시 시도하세요.' })).toBeVisible();
   const calls = await page.evaluate(() => (window as any).osFiles.takeCalls);
   await page.waitForTimeout(500);
   await page.keyboard.press('ControlOrMeta+n'); await page.keyboard.press('Escape');

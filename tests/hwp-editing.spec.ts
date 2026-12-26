@@ -71,6 +71,7 @@ for (const format of ['hwp', 'hwpx'] as const) {
     await expect(page.getByTestId('hwp-page')).toBeVisible();
     await page.getByRole('button', { name: 'HWP 읽기 닫기' }).click();
     expect(await editor.innerText()).toBe(before);
+    await expect(page.locator('.toast')).toHaveCount(0);
     const docxDownload = page.waitForEvent('download');
     await page.keyboard.press('ControlOrMeta+s');
     const docx = await docxDownload, docxPath = testInfo.outputPath('converted.docx'); await docx.saveAs(docxPath);
@@ -195,7 +196,7 @@ test('native Word save cancellation and failure retain the edited document', asy
     await page.evaluate(mode => { (window as any).saveMode = mode; }, mode);
     await page.keyboard.press('ControlOrMeta+s');
     await expect.poll(() => page.evaluate(() => (window as any).writes.length)).toBe(['cancel', 'fail', 'save'].indexOf(mode) + 1);
-    if (mode === 'fail') await expect(page.getByRole('status').filter({ hasText: 'disk full' })).toBeVisible();
+    if (mode === 'fail') await expect(page.getByRole('status').filter({ hasText: '저장 공간을 확보해 주세요.' })).toBeVisible();
     await expect.poll(layoutSuspended).toBe(false);
     await expect(page.locator('.tiptap')).toHaveText('NATIVE 한글 SAVE');
   }

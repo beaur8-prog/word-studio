@@ -134,8 +134,6 @@ export interface ImportResult {
   html?: string;
   warnings: string[];
 }
-export const DOCX_EXPORT_NOTICE =
-  "DOCX에는 본문 서식, 표, 그림, 구역 설정과 검토 메모를 저장합니다.";
 const MAX_FILE_BYTES = documentLimits.documentFileBytes;
 const MAX_INFLATED_BYTES = documentLimits.documentInflatedBytes;
 export function documentFileLimit(extension: string | undefined): number {

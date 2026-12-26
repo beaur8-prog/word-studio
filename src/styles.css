@@ -1972,7 +1972,10 @@ table[data-hwp-grid-origin-active] { translate: var(--hwp-grid-origin-shift) 0; 
   align-items: center;
   padding: 4px;
 }
-.busy-indicator {
+.import-notes { margin: 12px 0; }
+.import-notes summary { cursor: pointer; }
+.import-notes li { margin-top: 6px; }
+.busy-indicator:not(.inline-progress) {
   position: fixed;
   top: 180px;
   left: 50%;
