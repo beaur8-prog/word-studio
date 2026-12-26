@@ -1,3 +1,4 @@
+import { saveWordAndReadModel } from './word-save';
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -60,7 +61,6 @@ for (const format of ['hwp', 'hwpx']) test(`${format}: merged and deeply nested 
   await deep.fill('EDITED VALUE'); await page.keyboard.press('ControlOrMeta+z'); await expect(deep).toHaveText('DEEP VALUE');
   await page.keyboard.press('ControlOrMeta+Shift+z'); await expect(editor.locator('p').filter({ hasText: /^EDITED VALUE$/ })).toHaveText('EDITED VALUE');
   await page.keyboard.press('ControlOrMeta+z');
-  const download = page.waitForEvent('download'); await page.keyboard.press('ControlOrMeta+s');
-  const saved = JSON.parse(await fs.readFile((await (await download).path())!, 'utf8'));
+  const saved = await saveWordAndReadModel(page);
   expect(saved.content).toEqual(result.original.content);
 });

@@ -39,7 +39,7 @@ declare global {
       saveFile(payload: {
         mode?: 'save' | 'saveAs' | 'export';
         name: string;
-        extension: "wordstudio" | "docx" | "html" | "txt" | "hwp" | "hwpx";
+        extension: "docx";
         data: Uint8Array;
       }): Promise<boolean | { name: string }>;
       openFile(): Promise<DesktopFile | null>;

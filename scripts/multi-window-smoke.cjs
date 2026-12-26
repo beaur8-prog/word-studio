@@ -11,7 +11,6 @@ const profile = path.join(dir, 'profile');
 const file = name => path.join(dir, name);
 const body = w => w.locator('.document-stack .tiptap').first();
 const read = f => fs.readFileSync(file(f));
-const content = f => JSON.stringify(JSON.parse(read(f)).content);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function run() {
@@ -89,13 +88,12 @@ async function run() {
     await save(w);
     await expect(w.getByText(/원본 파일이 변경/)).toBeVisible();
     assert.equal(await docText('A.docx'),'C original');
-    await app.evaluate((_,p)=>{global.out=p;},file('A-copy.wordstudio'));
+    await app.evaluate((_,p)=>{global.out=p;},file('A-copy.docx'));
     await w.keyboard.press('ControlOrMeta+Shift+s');
-    await w.getByRole('button',{name:/편집본 다른 이름으로 저장/}).click();
-    await expect.poll(()=>fs.existsSync(file('A-copy.wordstudio'))).toBe(true);
+    await expect.poll(()=>fs.existsSync(file('A-copy.docx'))).toBe(true);
     await body(w).fill('A copy edit');
     await save(w);
-    await expect.poll(()=>content('A-copy.wordstudio')).toContain('A copy edit');
+    await expect.poll(()=>docText('A-copy.docx')).toContain('A copy edit');
     assert.equal(await docText('A.docx'),'C original');
     console.log('PASS duplicate focus, external change blocked, save as rebinding');
     const blank=await child(async()=>{
@@ -106,10 +104,10 @@ async function run() {
     await sleep(1100);
     await requestClose(blank,2); await sleep(300);
     assert(!blank.isClosed()); assert.equal(await app.evaluate(()=>global.closes.length),1);
-    await app.evaluate((_,p)=>{global.out=p;},file('new.wordstudio'));
+    await app.evaluate((_,p)=>{global.out=p;},file('new.docx'));
     await requestClose(blank,0);
     await expect.poll(()=>blank.isClosed(),{timeout:8000}).toBe(true);
-    assert(content('new.wordstudio').includes('New independent'));
+    assert((await docText('new.docx')).includes('New independent'));
     await expect(body(b)).toHaveText('B edited');
     console.log('PASS new document, recovery is not save, cancel close, save on close');
     const h=await child(()=>open(b,path.resolve('tests/fixtures/hwp/reader.hwp')));
@@ -118,14 +116,14 @@ async function run() {
     await expect(convert).toBeHidden({timeout:20000});
     await expect(body(h)).toContainText('테이블 속 한글');
     await body(h).fill('HWP copy');
-    await save(h,'converted.wordstudio');
-    await expect.poll(()=>fs.existsSync(file('converted.wordstudio'))).toBe(true);
-    assert(content('converted.wordstudio').includes('HWP copy'));
+    await save(h,'converted.docx');
+    await expect.poll(()=>fs.existsSync(file('converted.docx'))).toBe(true);
+    assert((await docText('converted.docx')).includes('HWP copy'));
     await requestClose(h,2);
     await expect.poll(()=>h.isClosed()).toBe(true);
     console.log('PASS independent HWP copy, saved clean close');
-    fs.copyFileSync(file('A-copy.wordstudio'),file('twin.wordstudio'));
-    await open(w,file('twin.wordstudio'),file('C.docx'));
+    fs.copyFileSync(file('A-copy.docx'),file('twin.docx'));
+    await open(w,file('twin.docx'),file('C.docx'));
     await expect.poll(()=>app.windows().length,{timeout:18000}).toBe(4);
     await expect.poll(async()=> (await windows()).some(x=>x.title==='C'),{timeout:15000}).toBe(true);
     const twin=app.windows().find(p=>p!==w && p!==b && !p.isClosed());
@@ -140,7 +138,7 @@ async function run() {
     console.log('PASS multi-select and independent recovery IDs even for copied files');
     await requestClose(twin,1);
     await expect.poll(()=>twin.isClosed()).toBe(true);
-    assert(!content('twin.wordstudio').includes('Twin edited'));
+    assert(!(await docText('twin.docx')).includes('Twin edited'));
     await expect(body(w)).toHaveText('A again');
     assert.deepEqual(errors,[]);
     console.log('PASS discard and other windows preserved');

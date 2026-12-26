@@ -1,5 +1,5 @@
+import { saveWordAndReadModel } from './word-save';
 import { test, expect } from '@playwright/test';
-import fs from 'node:fs/promises';
 
 for (const [kind, font] of [['paragraph', 'inherit'], ['paragraph', 'Studio Text'], ['row', 'inherit'], ['merge', 'inherit'],
   ['inline-start', 'inherit'], ['inline-middle', 'inherit'], ['inline-end', 'inherit'],
@@ -61,7 +61,6 @@ for (const [kind, font] of [['paragraph', 'inherit'], ['paragraph', 'Studio Text
   await editor.locator(':scope > p').first().click({ position: { x: 8, y: 8 } }); await page.keyboard.press('Home');
   await page.keyboard.type('EDIT'); await expect(editor).toContainText('EDIT');
   await page.keyboard.press('ControlOrMeta+z'); await expect(editor).not.toContainText('EDIT');
-  const download = page.waitForEvent('download'); await page.keyboard.press('ControlOrMeta+s');
-  const saved = JSON.parse(await fs.readFile((await (await download).path())!, 'utf8'));
+  const saved = await saveWordAndReadModel(page);
   expect(saved.content).toEqual(state.doc.content);
 });

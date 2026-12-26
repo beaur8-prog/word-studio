@@ -1,3 +1,4 @@
+import { saveWordAndReadModel } from './word-save';
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -159,6 +160,5 @@ test(`${format} ${mode} ${kind}: terminal cell budget survives page fragments, e
   }
   const paragraphs = editor.locator('p'), index = await paragraphs.evaluateAll(ps => ps.findIndex(p => p.textContent!.includes('ITEM'))), target = paragraphs.nth(index);
   await target.fill('EDITED'); await page.keyboard.press('ControlOrMeta+z'); await expect(target).toContainText('ITEM000');
-  const download = page.waitForEvent('download'); await page.keyboard.press('ControlOrMeta+s');
-  const saved = JSON.parse(await fs.readFile((await (await download).path())!, 'utf8')); expect(saved.content).toEqual(result.original.content);
+  const saved = await saveWordAndReadModel(page); expect(saved.content).toEqual(result.original.content);
 });

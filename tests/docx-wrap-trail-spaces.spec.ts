@@ -1,3 +1,4 @@
+import { saveWordAndReadModel } from './word-save';
 import { test, expect, type Page } from '@playwright/test';
 import { Document, Packer, Paragraph, Tab, TextRun } from 'docx';
 import JSZip from 'jszip';
@@ -90,10 +91,7 @@ for (const { name, value, exported } of cases) {
     await open(page, title + '.docx', await fixture(value));
 
     const fileMenu = page.getByRole('button', { name: '파일', exact: true });
-    await fileMenu.click();
-    const editingCopy = page.waitForEvent('download');
-    await page.locator('.backstage-nav').getByRole('button', { name: '편집본 저장 .wordstudio', exact: true }).click();
-    const nativeBytes = await readFile((await (await editingCopy).path())!);
+    const nativeBytes = Buffer.from(JSON.stringify(await saveWordAndReadModel(page)));
     const native = JSON.parse(nativeBytes.toString());
     if (value === undefined) expect(native).not.toHaveProperty('wordWrapTrailSpaces');
     else expect(native.wordWrapTrailSpaces).toBe(value);

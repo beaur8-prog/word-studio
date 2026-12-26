@@ -1,5 +1,5 @@
+import { saveWordAndReadModel } from './word-save';
 import { test, expect } from '@playwright/test';
-import fs from 'node:fs/promises';
 
 for (const alignment of ['top', 'middle', 'bottom']) for (const kind of ['paragraphs', 'wrapped', 'four-pages', 'margins', 'long-paragraph']) test(`${alignment} ${kind}: rich vertical merge keeps paragraphs and pictures on the same pages in editor and print`, async ({ page }) => {
   await page.goto('/');
@@ -80,7 +80,6 @@ for (const alignment of ['top', 'middle', 'bottom']) for (const kind of ['paragr
   await editor.locator(':scope > p').first().click({ position: { x: 8, y: 8 } }); await page.keyboard.press('Home');
   await page.keyboard.type('EDIT'); await expect(editor).toContainText('EDIT');
   await page.keyboard.press('ControlOrMeta+z'); await expect(editor).not.toContainText('EDIT');
-  const download = page.waitForEvent('download'); await page.keyboard.press('ControlOrMeta+s');
-  const saved = JSON.parse(await fs.readFile((await (await download).path())!, 'utf8'));
+  const saved = await saveWordAndReadModel(page);
   expect(saved.content).toEqual(state.doc.content);
 });

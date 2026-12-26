@@ -1,3 +1,4 @@
+import { saveWordAndReadModel } from './word-save';
 import {test,expect} from '@playwright/test';
 import fs from 'node:fs/promises';
 import {Document,Packer,Paragraph,TextRun,LevelFormat} from 'docx';
@@ -90,7 +91,7 @@ test('standard DOCX list spacing and counters survive editing and two saves',asy
  await page.keyboard.press('ControlOrMeta+Shift+z');await expect.poll(()=>editor.locator('li').evaluateAll(items=>items.map(li=>li.getAttribute('data-list-label')))).toEqual(['4.','4.1.','4.1.1.','5.']);
  await page.waitForTimeout(550);await page.keyboard.press('Shift+Tab');await expect.poll(()=>editor.locator('li').evaluateAll(items=>items.map(li=>li.getAttribute('data-list-label')))).toEqual(['4.','5.','5.1.','6.']);
  await expect.poll(()=>editor.locator('p').filter({hasText:'SECOND-EDIT'}).evaluate(p=>getComputedStyle(p).marginLeft)).toBe('48px');
- const download=page.waitForEvent('download');await page.keyboard.press('ControlOrMeta+s');const importedModel=JSON.parse(await fs.readFile((await(await download).path())!,'utf8'));
+ const importedModel = await saveWordAndReadModel(page);
  const result=await page.evaluate(async model=>{
   const{importFile,exportDocx}=await import('/src/document-io.ts'),{parseDocumentHtml,editorExtensions}=await import('/src/extensions.ts'),{generateHTML}=await import('/node_modules/.vite/deps/@tiptap_react.js'),{createPrintLayout}=await import('/src/print-layout.ts');
   const saves=[],stages=[];

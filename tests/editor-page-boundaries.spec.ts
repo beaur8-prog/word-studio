@@ -1,3 +1,4 @@
+import { saveWordAndReadModel } from './word-save';
 import { test, expect } from '@playwright/test';
 
 test('table headers stay editable with the first body group across a page boundary and save without view gaps', async ({ page }) => {
@@ -27,8 +28,7 @@ test('table headers stay editable with the first body group across a page bounda
   await body.fill('BODY EDIT '.repeat(40));
   await expect.poll(positions).toEqual([2, 2, 2, 2]);
   await page.keyboard.press('ControlOrMeta+z'); await expect(body).toHaveText('BODY RIGHT ONE');
-  const download = page.waitForEvent('download'); await page.keyboard.press('ControlOrMeta+s');
-  const saved = JSON.parse(await (await import('node:fs/promises')).readFile((await (await download).path())!, 'utf8'));
+  const saved = await saveWordAndReadModel(page);
   expect(JSON.stringify(saved.content)).not.toContain('pagination-gap');
   expect(saved.content.content.find((n: any) => n.type === 'table').content).toHaveLength(4);
   await page.getByRole('button', { name: '보기', exact: true }).click();
@@ -116,8 +116,7 @@ test('continuing editable table cells keep ink out of page margins at every zoom
   }
   const last = editor.locator('td p').filter({ hasText: /^LEFT 99 / });
   await last.fill('EDITED LAST CELL'); await page.keyboard.press('ControlOrMeta+z'); await expect(last).toContainText('LEFT 99');
-  const download = page.waitForEvent('download'); await page.keyboard.press('ControlOrMeta+s');
-  const saved = JSON.parse(await (await import('node:fs/promises')).readFile((await (await download).path())!, 'utf8'));
+  const saved = await saveWordAndReadModel(page);
   expect(JSON.stringify(saved.content)).not.toContain('pagination-cell-gap');
   const table = saved.content.content.find((n: any) => n.type === 'table'); expect(table.content).toHaveLength(2);
   expect(table.content[1].content.map((c: any) => c.content.length)).toEqual([100, 66]);
@@ -167,8 +166,7 @@ test('editable page gutters preserve a continuing row minimum height and saved m
     }
     return visible;
   })).toBeGreaterThanOrEqual(1099.5);
-  const download = page.waitForEvent('download'); await page.keyboard.press('ControlOrMeta+s');
-  const saved = JSON.parse(await (await import('node:fs/promises')).readFile((await (await download).path())!, 'utf8'));
+  const saved = await saveWordAndReadModel(page);
   expect(saved.content.content[0].content[0].attrs.rowHeight).toBe(1100);
   expect(JSON.stringify(saved.content)).not.toContain('pagination-row-height');
 });
@@ -192,8 +190,7 @@ test('continuing vertical merges keep their grid editable and ink inside pages',
     }, zoom)).toBeLessThan(1);
   }
   const last = page.locator('.tiptap p').filter({ hasText: /^ROW 5$/ }); await last.fill('EDITED'); await page.keyboard.press('ControlOrMeta+z'); await expect(last).toHaveText('ROW 5');
-  const download = page.waitForEvent('download'); await page.keyboard.press('ControlOrMeta+s');
-  const saved = JSON.parse(await (await import('node:fs/promises')).readFile((await (await download).path())!, 'utf8'));
+  const saved = await saveWordAndReadModel(page);
   const table = saved.content.content[0]; expect(table.content).toHaveLength(6); expect(table.content[0].content[0].attrs).toMatchObject({ rowspan: 6, cellSplit: 'allow', verticalAlign: 'middle' });
   expect(table.content.map((r: any) => r.attrs.rowHeight)).toEqual(Array(6).fill(200));
   expect(JSON.stringify(saved.content)).not.toContain('pagination-merge');

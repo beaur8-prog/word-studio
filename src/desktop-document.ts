@@ -3,7 +3,6 @@ import type { Editor } from '@tiptap/core';
 import type { Node } from '@tiptap/pm/model';
 import type { StudioDocument } from './types';
 
-type Format = 'wordstudio' | 'docx';
 type Snapshot = { body: Node; metadata: string };
 
 function metadata(doc: StudioDocument) {
@@ -17,7 +16,6 @@ export function useDesktopDocument(editor: Editor | null, current: { current: St
   const desktop = window.wordDesktop;
   const active = !!desktop?.updateDocument;
   const baseline = useRef<Snapshot | null | undefined>(undefined);
-  const [format, setFormat] = useState<Format>('wordstudio');
   const [name, setName] = useState('');
   const [, refresh] = useState(0);
   const capture = (doc: StudioDocument): Snapshot => ({ body: editor!.state.doc, metadata: metadata(doc) });
@@ -37,13 +35,11 @@ export function useDesktopDocument(editor: Editor | null, current: { current: St
     if (!active) return;
     baseline.current = unsaved ? null : capture(doc);
     setName(filename);
-    setFormat(/\.docx$/i.test(filename) ? 'docx' : 'wordstudio');
   }
-  function saved(snapshot: Snapshot, filename: string, extension: Format) {
+  function saved(snapshot: Snapshot, filename: string) {
     baseline.current = snapshot;
     setName(filename);
-    setFormat(extension);
     refresh(n => n + 1);
   }
-  return { active, dirty, isDirty, capture, adopt, saved, format, name };
+  return { active, dirty, isDirty, capture, adopt, saved, name };
 }

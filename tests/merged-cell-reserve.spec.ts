@@ -1,5 +1,5 @@
+import { saveWordAndReadModel } from './word-save';
 import { test, expect } from '@playwright/test';
-import fs from 'node:fs/promises';
 
 for (const nested of [false, true]) for (const alignment of ['top', 'middle', 'bottom']) test(`${alignment}${nested ? ' nested' : ''}: crossing merges grow a short continuation row for repeated padding without changing saved minimum heights`, async ({ page }) => {
   await page.goto('/');
@@ -45,7 +45,6 @@ for (const nested of [false, true]) for (const alignment of ['top', 'middle', 'b
     }, zoom)).toEqual(result.states[0]);
   }
   await editor.locator(':scope > p').first().fill('EDIT'); await page.keyboard.press('ControlOrMeta+z'); await expect(editor.locator(':scope > p').first()).toHaveText('LEAD');
-  const download = page.waitForEvent('download'); await page.keyboard.press('ControlOrMeta+s');
-  const saved = JSON.parse(await fs.readFile((await (await download).path())!, 'utf8'));
+  const saved = await saveWordAndReadModel(page);
   expect(saved.content).toEqual(result.first.content);
 });

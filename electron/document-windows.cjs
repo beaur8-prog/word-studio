@@ -6,7 +6,7 @@ const { createHash, randomUUID } = require('node:crypto');
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const key = filename => process.platform === 'win32' ? filename.toLowerCase() : filename;
-const directFormats = new Set(['wordstudio', 'docx']);
+const directFormats = new Set(['docx']);
 
 async function canonical(filename) {
   try { return await fs.realpath(filename); }

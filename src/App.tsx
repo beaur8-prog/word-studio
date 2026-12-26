@@ -80,8 +80,7 @@ import { editorExtensions, parseDocumentHtml } from "./extensions";
 import { UpdateCenter, UpdateStatus, useStudioUpdates } from './UpdateCenter';
 import { TableContextMenu } from './TableContextMenu';
 import { HwpReader } from './hwp/HwpReader';
-import { importEditableHwp, exportEditableHwp } from './hwp/editing';
-import { HwpExportDialog, type HwpExportFile } from './hwp/ExportDialog';
+import { importEditableHwp } from './hwp/editing';
 import { HwpProgressPanel } from './hwp/ProgressPanel';
 import { paintHwpProgress, type HwpOperation, type HwpProgressReporter } from './hwp/progress';
 import type { EditableHwp } from './hwp/conversion';
@@ -409,8 +408,6 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
   const [previewPreparing, setPreviewPreparing] = useState(false);
   const [hwpFile, setHwpFile] = useState<File | null>(null);
   const [hwpOriginal, setHwpOriginal] = useState<{ file: File; comparison: string; warnings: string[] } | null>(null);
-  const [hwpExport, setHwpExport] = useState<(HwpExportFile & { resumeLayout(): void }) | null>(null);
-  useEffect(() => () => hwpExport?.resumeLayout(), [hwpExport]);
   const [hwpOperation, setHwpOperation] = useState<HwpOperation>();
   const fileActionPending = useRef(false);
   const [fileOperation, setFileOperation] = useState<import('./desktop').NativeFileOperation | null>(null);
@@ -868,16 +865,16 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     setOpenRequestVersion(version => version + 1);
   }), []);
   useEffect(() => {
-    if (!editor || editor.isDestroyed || busy || modal || updates.open || command || failedTransition || (hwpFile && !disk.active) || hwpExport || hwpOperation ||
+    if (!editor || editor.isDestroyed || busy || modal || updates.open || command || failedTransition || (hwpFile && !disk.active) || hwpOperation ||
         requestedFile || takingRequestedFile.current || failedFileRequest.current || nativeFileOperation.current || !window.wordDesktop?.takeRequestedFile) return;
     takingRequestedFile.current = true;
     void window.wordDesktop.takeRequestedFile().then(setRequestedFile).catch(error => {
       failedFileRequest.current = true;
       notify(`파일을 열지 못했습니다: ${error instanceof Error ? error.message : String(error)}. 파일 메뉴에서 다시 열어 주세요.`);
     }).finally(() => { takingRequestedFile.current = false; });
-  }, [editor, busy, modal, updates.open, command, failedTransition, hwpFile, hwpExport, hwpOperation, requestedFile, openRequestVersion, fileOperation]);
+  }, [editor, busy, modal, updates.open, command, failedTransition, hwpFile, hwpOperation, requestedFile, openRequestVersion, fileOperation]);
   useEffect(() => {
-    if (!requestedFile || !editor || editor.isDestroyed || busy || modal || updates.open || command || failedTransition || (hwpFile && !disk.active) || hwpExport ||
+    if (!requestedFile || !editor || editor.isDestroyed || busy || modal || updates.open || command || failedTransition || (hwpFile && !disk.active) ||
         hwpOperation || openingRequestedFile.current) return;
     openingRequestedFile.current = true;
     // Reuse import, HWP original view and recovery-failure protection. Check
@@ -907,16 +904,14 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       setRequestedFile(null);
       setOpenRequestVersion(version => version + 1);
     });
-  }, [requestedFile, editor, busy, modal, updates.open, command, failedTransition, hwpFile, hwpExport, hwpOperation]);
+  }, [requestedFile, editor, busy, modal, updates.open, command, failedTransition, hwpFile, hwpOperation]);
   const toggleFileMenu = () => {
     setFileMenu((open) => !open);
     if (fileMenu) editor?.commands.focus();
   };
-  const save = async (
-    extension: "wordstudio" | "docx" | "html" | "txt" | "hwp" | "hwpx" = androidSession ? "docx" : disk.format,
-    mode: "save" | "saveAs" | "export" = "save",
-  ): Promise<boolean> => {
-    if (!editor || hwpExport || fileActionPending.current || nativeFileOperation.current) return false;
+  const save = async (mode: "save" | "saveAs" | "export" = "save"): Promise<boolean> => {
+    const extension = "docx";
+    if (!editor || fileActionPending.current || nativeFileOperation.current) return false;
     if (mode === 'save' && disk.active && !disk.isDirty() && disk.name.toLowerCase().endsWith('.' + extension)) {
       setFileMenu(false);
       notify('이미 저장된 문서입니다.');
@@ -924,44 +919,12 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     }
     fileActionPending.current = true;
     session.current?.onBusy?.(true);
-    const startedAt = Date.now();
-    const report: HwpProgressReporter = progress => setHwpOperation({ progress, startedAt });
     setBusy(true);
     setFileMenu(false);
     try {
-      if (extension === 'hwp' || extension === 'hwpx') {
-        report({ label: '저장할 편집본을 준비하는 중…' }); await paintHwpProgress();
-      }
       const doc = structuredClone(currentRef.current);
       const snapshot = disk.capture(doc);
-      if (extension === 'hwp' || extension === 'hwpx') {
-        const resumeLayout = suspendEditorReflow();
-        try {
-          const result = await exportEditableHwp(doc, extension, report);
-          setHwpExport({ ...result, resumeLayout, extension, name: `${doc.title.replace(/[<>:"/\\|?*]/g, '-') || '문서'}.${extension}` });
-          return false; // The review releases the editor after saving or closing.
-        } catch (error) {
-          resumeLayout();
-          throw error;
-        }
-      }
-      const blob =
-        extension === "docx"
-          ? await withoutEditorReflow(() => exportDocx(doc, { interactive: true }))
-          : extension === "wordstudio"
-            ? new Blob([JSON.stringify(doc, null, 2)], {
-                type: "application/json",
-              })
-            : extension === "txt"
-              ? new Blob([editor.getText()], {
-                  type: "text/plain;charset=utf-8",
-                })
-              : new Blob(
-                  [
-                    `<!doctype html><html lang="ko"><meta charset="utf-8"><title>${title.replace(/[<>&]/g, "")}</title><body>${editor.getHTML()}</body></html>`,
-                  ],
-                  { type: "text/html;charset=utf-8" },
-                );
+      const blob = await withoutEditorReflow(() => exportDocx(doc, { interactive: true }));
       const limit = documentFileLimit(extension);
       if (blob.size > limit) throw new Error(`${extension.toUpperCase()} 파일이 ${limit / 1024 / 1024} MiB를 넘습니다. 그림을 줄이거나 문서를 나눠 주세요.`);
       const name = `${title.replace(/[<>:"/\\|?*]/g, "-") || "문서"}.${extension}`;
@@ -970,8 +933,8 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
           name, extension, mode, data: new Uint8Array(await blob.arrayBuffer()),
         });
         if (!result) return false;
-        if (mode !== 'export' && (extension === 'wordstudio' || extension === 'docx'))
-          disk.saved(snapshot, typeof result === 'object' ? result.name : name, extension);
+        if (mode !== 'export')
+          disk.saved(snapshot, typeof result === 'object' ? result.name : name);
       } else if (session.current) {
         const { saveAndroidFile } = await import('./android/platform');
         const result = await saveAndroidFile(new File([blob], name, { type: blob.type }));
@@ -982,12 +945,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
         startupTouched.current = true;
         setRevision(value => value + 1);
       }
-      notify(
-        (extension === 'wordstudio' ? '편집본 (.wordstudio)을 저장했습니다' : `${extension.toUpperCase()} 파일을 저장했습니다`) +
-          (extension === "docx" && comments.length
-            ? ` · ${DOCX_EXPORT_NOTICE}`
-            : ""),
-      );
+      notify("DOCX 파일을 저장했습니다" + (comments.length ? ' · ' + DOCX_EXPORT_NOTICE : ''));
       return true;
     } catch (e) {
       notify(`저장 실패: ${e instanceof Error ? e.message : String(e)}`);
@@ -995,7 +953,6 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     } finally {
       fileActionPending.current = false;
       session.current?.onBusy?.(false);
-      if (extension === 'hwp' || extension === 'hwpx') setHwpOperation(undefined);
       setBusy(false);
     }
   };
@@ -1103,8 +1060,9 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
   const actions = [
     { name: "새 문서", hint: "Ctrl+N", action: () => setModal("new") },
     { name: "파일 열기", hint: "Ctrl+O", action: open },
-    { name: disk.active ? "저장" : "편집본 저장", hint: "." + disk.format, action: () => save() },
-    { name: "Word 문서로 내보내기", hint: "DOCX", action: () => save("docx", "export") },
+    { name: "저장", hint: ".docx", action: () => save() },
+    { name: "다른 이름으로 저장", hint: "Ctrl+Shift+S", action: () => save("saveAs") },
+    { name: "Word 문서로 내보내기", hint: "DOCX", action: () => save("export") },
     { name: "PDF로 내보내기", hint: "PDF", action: () => print(true) },
     { name: '인쇄 미리보기', hint: '페이지 확인', action: () => { void preview().catch(e => notify(String(e))); } },
     { name: "인쇄", hint: "Ctrl+P", action: () => print() },
@@ -1115,8 +1073,6 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     },
     { name: "새 메모", hint: "검토", action: addComment },
     { name: "단어 개수", hint: "통계", action: () => setModal("stats") },
-    { name: '한글 문서로 내보내기', hint: 'HWP', action: () => save('hwp') },
-    { name: '한글 표준 문서로 내보내기', hint: 'HWPX', action: () => save('hwpx') },
     {
       name: "화면 테마 전환",
       hint: theme === "dark" ? "밝게" : "어둡게",
@@ -1131,7 +1087,6 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       if (e.isComposing || e.keyCode === 229) return;
       if (document.querySelector('.update-dialog[open]')) return;
       if (document.querySelector('.hwp-reader[open]')) return;
-      if (document.querySelector('.hwp-conversion-dialog[open]')) return;
       if (document.querySelector('.save-failure-dialog[open]')) return;
       if (e.key === "Escape") {
         if ((outputLayout.current || pendingPreview.current) && !fileActionPending.current && !overlays.current.modal && !overlays.current.command) {
@@ -1151,13 +1106,8 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
         if (['s', 'n', 'o', 'f', 'k'].includes(e.key.toLowerCase())) e.preventDefault();
         return;
       }
-      if (e.key.toLowerCase() === 's' && e.shiftKey) {
-        e.preventDefault();
-        setFileMenu(true);
-        return;
-      }
       const map: Record<string, string> = {
-        s: disk.active ? "저장" : "편집본 저장",
+        s: e.shiftKey ? "다른 이름으로 저장" : "저장",
         o: "파일 열기",
         n: "새 문서",
         p: "인쇄",
@@ -1179,17 +1129,14 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       if (a === 'updates' || a === 'updates-check') { showUpdates.current(a === 'updates-check'); return; }
       if (document.querySelector('.update-dialog[open]')) return;
       if (document.querySelector('.hwp-reader[open]')) return;
-      if (document.querySelector('.hwp-conversion-dialog[open]')) return;
       if (document.querySelector('.save-failure-dialog[open]')) return;
       if ((outputLayout.current || pendingPreview.current) && a !== 'print' && a !== 'export-pdf') return;
-      if (a === 'save-as') { setFileMenu(true); return; }
       const map: Record<string, string> = {
         new: "새 문서",
         open: "파일 열기",
-        save: disk.active ? "저장" : "편집본 저장",
+        save: "저장",
+        "save-as": "다른 이름으로 저장",
         "export-docx": "Word 문서로 내보내기",
-        "export-hwp": "한글 문서로 내보내기",
-        "export-hwpx": "한글 표준 문서로 내보내기",
         "export-pdf": "PDF로 내보내기",
         print: "인쇄",
       };
@@ -1352,7 +1299,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
           </span>
         </div>
         <div className="quick-actions">
-          <IconButton label={androidSession ? "Word 문서 사본 저장 (.docx)" : disk.active ? `저장 (.${disk.format}, Ctrl+S)` : "편집본 저장 (.wordstudio, Ctrl+S)"} onClick={() => save()}>
+          <IconButton label={androidSession ? "Word 문서 사본 저장 (.docx)" : "저장 (.docx, Ctrl+S)"} onClick={() => save()}>
             <Save size={16} />
           </IconButton>
           <IconButton
@@ -2754,7 +2701,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                 ← 문서로 돌아가기
               </button>
               <h2>Word Studio</h2>
-              {actions.slice(0, 6).map((a) => (
+              {actions.slice(0, 7).map((a) => (
                 <button
                   key={a.name}
                   onClick={() => {
@@ -2766,12 +2713,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                   <small>{a.hint}</small>
                 </button>
               ))}
-              {disk.active && <button onClick={() => save('wordstudio', 'saveAs')}>편집본 다른 이름으로 저장 <small>.wordstudio</small></button>}
-              <button onClick={() => save('hwp')}>한글 문서로 내보내기 <small>HWP</small></button>
-              <button onClick={() => save('hwpx')}>한글 표준 문서로 내보내기 <small>HWPX</small></button>
               {hwpOriginal && <button onClick={() => { setFileMenu(false); setHwpFile(hwpOriginal.file); }}>한글 원본 보기</button>}
-              <button onClick={() => save("html", "export")}>HTML로 내보내기</button>
-              <button onClick={() => save("txt", "export")}>텍스트로 내보내기</button>
               <button onClick={() => { setFileMenu(false); updates.show(true); }}>업데이트 확인</button>
               <button onClick={() => { setFileMenu(false); updates.show(); }}>수동 업데이트·설정</button>
               <button
@@ -2795,26 +2737,18 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                 </details>
               </section>}
               <section className="save-formats" aria-label="다른 형식으로 저장">
-                <h3>{disk.active ? "다른 이름으로 저장" : "다른 형식으로 저장"}</h3>
+                <h3>다른 이름으로 저장 및 PDF 내보내기</h3>
                 <div className="format-cards">
-                  <button onClick={() => save('docx', 'saveAs')}>
+                  <button onClick={() => save('saveAs')}>
                     <strong>Word 문서 (.docx)</strong>
                     <span>Microsoft Word에서 열고 편집</span>
-                  </button>
-                  <button onClick={() => save('hwp')}>
-                    <strong>한글 문서 (.hwp)</strong>
-                    <span>한글에서 열고 편집 · 변환 결과 확인</span>
-                  </button>
-                  <button onClick={() => save('hwpx')}>
-                    <strong>한글 표준 문서 (.hwpx)</strong>
-                    <span>한글 표준 형식 · 변환 결과 확인</span>
                   </button>
                   <button onClick={() => print(true)}>
                     <strong>PDF 문서 (.pdf)</strong>
                     <span>페이지 배치를 유지해 공유·인쇄</span>
                   </button>
                 </div>
-                <p>편집본 (.wordstudio)은 메모와 편집 상태를 보관하는 전용 형식입니다. Word와 주고받으려면 Word 문서 (.docx)를 선택하세요.</p>
+                <p>문서는 Word 형식(.docx)으로 저장됩니다. 다른 형식으로 열었던 원본은 그대로 유지됩니다.</p>
               </section>
               <div className="file-cards">
                 <button
@@ -3188,18 +3122,6 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
           return true;
         }} />}
       {hwpFile && <HwpReader key={`${hwpFile.name}-${hwpFile.lastModified}`} file={hwpFile} onClose={() => setHwpFile(null)} onOpen={() => void open()} onEdit={editHwp} />}
-      {hwpExport && <HwpExportDialog file={hwpExport} onClose={() => setHwpExport(null)} onSave={async () => {
-        const file = hwpExport;
-        if (window.wordDesktop) {
-          const saved = await window.wordDesktop.saveFile({ name: file.name, extension: file.extension, data: new Uint8Array(await file.blob.arrayBuffer()) });
-          if (!saved) return false;
-        } else if (session.current) {
-          const { saveAndroidFile } = await import('./android/platform');
-          if (await saveAndroidFile(new File([file.blob], file.name, { type: file.blob.type })) !== 'completed') return false;
-        } else download(file.blob, file.name);
-        notify(`${file.extension.toUpperCase()} 파일을 저장했습니다.`);
-        return true;
-      }} />}
       {toast && (
         <div className="toast" role="status">
           <CheckCircle2 size={17} />

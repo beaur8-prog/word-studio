@@ -1,5 +1,5 @@
+import { saveWordAndReadModel } from './word-save';
 import { test, expect } from '@playwright/test';
-import fs from 'node:fs/promises';
 
 test('a short column continuation below a heading never receives a second outer page gap', async ({ page }) => {
   await page.goto('/');
@@ -31,8 +31,7 @@ test('a short column continuation below a heading never receives a second outer 
   }
   await editor.getByText('LINE 5', { exact: true }).fill('EDIT LAST');
   await page.keyboard.press('ControlOrMeta+z'); await expect(editor).toContainText('LINE 5');
-  const download = page.waitForEvent('download'); await page.keyboard.press('ControlOrMeta+s');
-  const saved = JSON.parse(await fs.readFile((await (await download).path())!, 'utf8'));
+  const saved = await saveWordAndReadModel(page);
   expect(saved.content).toEqual(state.doc.content);
 });
 
@@ -63,8 +62,7 @@ for (const leading of [600, 700]) test(`a table overflowing the last column star
   }
   const paragraph = editor.getByText('NEXT FORM', { exact: true }); await paragraph.fill('EDIT FORM');
   await page.keyboard.press('ControlOrMeta+z'); await expect(paragraph).toHaveText('NEXT FORM');
-  const download = page.waitForEvent('download'); await page.keyboard.press('ControlOrMeta+s');
-  const saved = JSON.parse(await fs.readFile((await (await download).path())!, 'utf8'));
+  const saved = await saveWordAndReadModel(page);
   expect(saved.content).toEqual(state.doc.content);
 });
 
@@ -151,8 +149,7 @@ for (const grouped of [false, true]) test(`a column break in ${grouped ? 'an exp
   }
   await editor.getByText('SECOND PAGE', { exact: true }).fill('EDITED');
   await page.keyboard.press('ControlOrMeta+z'); await expect(editor).toContainText('SECOND PAGE');
-  const download = page.waitForEvent('download'); await page.keyboard.press('ControlOrMeta+s');
-  const saved = JSON.parse(await fs.readFile((await (await download).path())!, 'utf8'));
+  const saved = await saveWordAndReadModel(page);
   expect(saved.content).toEqual(state.doc.content);
 });
 
@@ -182,8 +179,7 @@ for (const ending of ['automatic', 'page', 'column', 'rule']) test(`${ending} en
   await expect.poll(() => page.locator('.document-stack').getAttribute('data-pages')).toBe('2');
   await page.keyboard.press('ControlOrMeta+z'); await expect(editor.locator('p').last()).toBeEmpty();
   await expect.poll(() => page.locator('.document-stack').getAttribute('data-pages')).toBe(String(expected));
-  const download = page.waitForEvent('download'); await page.keyboard.press('ControlOrMeta+s');
-  const saved = JSON.parse(await fs.readFile((await (await download).path())!, 'utf8'));
+  const saved = await saveWordAndReadModel(page);
   expect(saved.content).toEqual(state.doc.content);
 });
 

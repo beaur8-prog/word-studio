@@ -1,5 +1,5 @@
+import { saveWordAndReadModel } from './word-save';
 import { test, expect } from '@playwright/test';
-import fs from 'node:fs/promises';
 
 for (const font of ['inherit', 'Studio Text']) for (const width of [150, 152]) test(`${font}, ${width} mm: a body paragraph continues at printed line boundaries across zoom, editing and undo without splitting the model`, async ({ page }) => {
   await page.goto('/');
@@ -43,7 +43,6 @@ for (const font of ['inherit', 'Studio Text']) for (const width of [150, 152]) t
   await editor.click(); await page.keyboard.press(process.platform === 'darwin' ? 'Meta+ArrowDown' : 'Control+End');
   await page.keyboard.type('EDIT'); await expect(editor).toContainText('EDIT');
   await page.keyboard.press('ControlOrMeta+z'); await expect(editor).not.toContainText('EDIT');
-  const download = page.waitForEvent('download'); await page.keyboard.press('ControlOrMeta+s');
-  const saved = JSON.parse(await fs.readFile((await (await download).path())!, 'utf8'));
+  const saved = await saveWordAndReadModel(page);
   expect(saved.content).toEqual(state.doc.content);
 });

@@ -1,5 +1,5 @@
+import { saveWordAndReadModel } from './word-save';
 import { test, expect } from '@playwright/test';
-import fs from 'node:fs/promises';
 
 for (const kind of ['ordinary', 'continuing', 'reserved', 'nested', 'nested-form', 'nested-reserve']) test(`repeated headers share page starts with print for ${kind} rows, without changing saved content`, async ({ page }) => {
   await page.goto('/');
@@ -53,7 +53,6 @@ for (const kind of ['ordinary', 'continuing', 'reserved', 'nested', 'nested-form
   const header = editor.locator('th p').first(); await header.fill('EDITED HEADER');
   await expect(page.locator('.pagination-headers').getByText('EDITED HEADER', { exact: true })).toHaveCount(state.pages - 1);
   await page.keyboard.press('ControlOrMeta+z'); await expect(header).toHaveText('REPEAT HEADER');
-  const downloaded = page.waitForEvent('download'); await page.keyboard.press('ControlOrMeta+s');
-  const saved = JSON.parse(await fs.readFile((await (await downloaded).path())!, 'utf8'));
+  const saved = await saveWordAndReadModel(page);
   expect(saved.content).toEqual(state.doc.content);
 });

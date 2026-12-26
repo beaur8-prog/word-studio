@@ -36,17 +36,17 @@ async function run() {
     const errors = []; window.on('pageerror', error => errors.push(error.message));
     await window.locator('.tiptap[role="textbox"]').fill('FORMAT SAVE ROUNDTRIP 형식 저장 확인');
     const docxCopy = path.join(directory, 'word-compatible.docx');
-    const editingCopy = path.join(directory, 'editing-copy.wordstudio');
+    const editingCopy = path.join(directory, 'editing-copy.docx');
     await app.evaluate(({ dialog }, paths) => {
       dialog.showSaveDialog = async (_window, options) => {
         globalThis.formatSaveOptions = options;
-        return { canceled: false, filePath: options.filters[0].extensions.includes('docx') ? paths.docxCopy : paths.editingCopy };
+        return { canceled: false, filePath: globalThis.saveAsCopy ? paths.editingCopy : paths.docxCopy };
       };
     }, { docxCopy, editingCopy });
-    await window.keyboard.press('ControlOrMeta+Shift+s');
+    await window.getByRole('button', { name: '내보내기', exact: true }).click();
     let formats = window.getByRole('region', { name: '다른 형식으로 저장', exact: true });
     await expect(formats).toBeVisible();
-    await expect(formats.getByRole('button')).toHaveCount(4);
+    await expect(formats.getByRole('button')).toHaveCount(2);
     await window.screenshot({ path: path.join(directory, 'save-formats.png') });
     await formats.getByRole('button', { name: /^Word 문서 \(\.docx\)/ }).click();
     await expect(window.getByText('DOCX 파일을 저장했습니다', { exact: true })).toBeVisible();
@@ -64,13 +64,13 @@ async function run() {
     await expect(window.getByRole('textbox', { name: '문서 제목' })).toHaveValue('reopened');
     assert.equal(await app.evaluate(() => globalThis.fileOpenOptions.defaultPath), directory);
     await expect(window.locator('.tiptap[role="textbox"]')).toHaveText('FORMAT SAVE ROUNDTRIP 형식 저장 확인');
+    await app.evaluate(() => { globalThis.saveAsCopy = true; });
     await window.keyboard.press('ControlOrMeta+Shift+s');
-    await window.getByRole('button', { name: /편집본 다른 이름으로 저장/ }).click();
-    await expect(window.getByText('편집본 (.wordstudio)을 저장했습니다', { exact: true })).toBeVisible();
+    await expect.poll(() => fsSync.existsSync(editingCopy)).toBe(true);
     const editingOptions = await app.evaluate(() => globalThis.formatSaveOptions);
-    assert.equal(editingOptions.defaultPath, path.join(directory, 'reopened.wordstudio'));
-    assert.deepEqual(editingOptions.filters, [{ name: '편집본 (.wordstudio)', extensions: ['wordstudio'] }]);
-    assert.ok(JSON.stringify(JSON.parse(await fs.readFile(editingCopy, 'utf8')).content).includes('FORMAT SAVE ROUNDTRIP'));
+    assert.equal(editingOptions.defaultPath, path.join(directory, 'reopened.docx'));
+    assert.deepEqual(editingOptions.filters, docxOptions.filters);
+    assert.match((await require('mammoth').extractRawText({ path: editingCopy })).value, /FORMAT SAVE ROUNDTRIP/);
     const fixture = path.join(directory, 'long-document.html');
     const pdf = path.join(directory, 'preview.pdf');
     const paragraph = '한글 PDF 페이지 배치 검증과 혼합 English 문장입니다. '.repeat(180);
@@ -143,7 +143,7 @@ async function run() {
     const recoveryDirectory = path.join(directory, 'profile', 'recovery');
     const recoveryBackup = path.join(directory, 'recovery-before-fault');
     const nextFixture = path.join(directory, 'next.txt');
-    const savedCopy = path.join(directory, 'preserved.wordstudio');
+    const savedCopy = path.join(directory, 'preserved.docx');
     await fs.writeFile(nextFixture, 'NEXT DOCUMENT');
     await fs.rename(recoveryDirectory, recoveryBackup);
     await fs.writeFile(recoveryDirectory, 'Deliberately block recovery writes in this test profile.');
@@ -167,8 +167,7 @@ async function run() {
       await unsaved.keyboard.press('ControlOrMeta+s');
       await expect.poll(() => fsSync.existsSync(savedCopy)).toBe(true);
       await window.bringToFront();
-      const copy = JSON.parse(await fs.readFile(savedCopy, 'utf8'));
-      assert.ok(JSON.stringify(copy.content).includes('UNSAVED DESKTOP EDIT'));
+      assert.match((await require('mammoth').extractRawText({ path: savedCopy })).value, /UNSAVED DESKTOP EDIT/);
       await expect(window.getByRole('button', { name: '실행 취소 (Ctrl+Z)', exact: true })).toBeDisabled();
     } finally {
       await fs.unlink(recoveryDirectory);

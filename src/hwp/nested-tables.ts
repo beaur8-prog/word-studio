@@ -169,16 +169,22 @@ export function nestedTableGeometry(doc: HwpDocument, section: number, paragraph
   })();
   // In a full-height side-by-side form, nested grids share a single
   // outer row. Allow for collapsed borders inside the authored insets.
-  const sharedRow = (() => {
+  // A single-column form can instead wrap its entire page in a header,
+  // body and footer. Defer its line measurements until the page boundaries
+  // are known. Other nested tables need no extra per-paragraph queries.
+  const form = (() => {
     if (path.length !== 2 || !table?.inline || !metrics.stored || metrics.controlCount !== 1 ||
         hostText?.trim() || metrics.lines?.length !== 1) return false;
     const outer = JSON.parse(doc.getTableCellBboxes(section, paragraph, path[0].controlIndex));
+    if (outer.length >= 3 && outer.every((box: SourceBox & { col: number; row: number }, index: number) =>
+      box.pageIndex === outer[0].pageIndex && box.col === 0 && box.row === index)) return 'page';
     if (outer.length !== 2 || outer[0].pageIndex !== outer[1].pageIndex ||
         outer[0].row !== outer[1].row || outer[0].h !== outer[1].h) return false;
     const page = JSON.parse(doc.getPageInfo(outer[0].pageIndex));
     const height = page.footerArea?.y - page.marginTop - page.marginHeader;
-    return page.columns?.length === 1 && height > 0 && outer[0].h >= height * .9 && outer[0].h <= height * 1.02;
+    return page.columns?.length === 1 && height > 0 && outer[0].h >= height * .9 && outer[0].h <= height * 1.02 ? 'shared' : false;
   })();
+  const sharedRow = form === 'shared';
   let depth = 0, cell = 0, cellParagraph = 0, row = 0;
   const style = (tag: string, css: string) => tag.includes('style="') ? tag.replace(/style="([^"]*)"/, (_, old) => `style="${old};${css}"`) : tag.replace(/>$/, ` style="${css}">`);
   return html.replace(/<\/?(?:table|tr|td|p)\b[^>]*>/g, (tag, offset: number) => {
@@ -225,13 +231,13 @@ export function nestedTableGeometry(doc: HwpDocument, section: number, paragraph
       const lines = pitches.get(`lines:${key}`) ?? (final && simple
         ? JSON.parse(doc.getParagraphLineMetrics(section, paragraph, currentJson)).lines.length : undefined);
       const css = cellParagraphCss(properties, char, { pitch: pitches.get(key), inkHeight: pitches.get(`height:${key}`), final, lines, simple });
-      if (sharedRow && simple && !properties.indent && !properties.marginLeft && !properties.marginRight &&
+      if ((sharedRow || form === 'page' && lines) && simple && !properties.indent && !properties.marginLeft && !properties.marginRight &&
           !c.textDirection && !/<(?:a|br|sup|sub)\b|\t/i.test(text)) {
         const native = JSON.parse(doc.getParagraphLineMetrics(section, paragraph, currentJson));
         const width = native.lines?.[0]?.width;
         if (native.stored && native.controlCount === 0 && width > 8 && width <= c.width / 75 &&
             native.lines.length === lines && native.lines.every((l: { width: number }) => l.width === width))
-          tag = tag.replace(/>$/, ` data-hwp-fit-line="${width} ${lines}">`);
+          tag = tag.replace(/>$/, ` data-hwp-${sharedRow ? 'fit-line' : 'nested-lines'}="${width} ${lines}">`);
       }
       const tableSpaces = tag.includes('data-hwp-inline-table-spaces="true"');
       return paragraphAutoSpace(style(tag, css + (tableSpaces ? 'line-height:0.1pt;' : '')), properties);

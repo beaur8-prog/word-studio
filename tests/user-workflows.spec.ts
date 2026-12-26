@@ -89,7 +89,7 @@ test('document-wide comments and header/page settings are undoable even without 
   await page.keyboard.press('ControlOrMeta+Shift+z');
   await expect(page.locator('.paper-header').first()).toHaveText('검수 보고서');
   const downloaded = page.waitForEvent('download'); await page.keyboard.press('ControlOrMeta+s');
-  const file = info.outputPath('metadata.wordstudio'); await (await downloaded).saveAs(file);
+  const file = info.outputPath('metadata.docx'); await (await downloaded).saveAs(file);
   await page.locator('input[type=file]').first().setInputFiles(file);
   await expect(page.locator('.paper-header').first()).toHaveText('검수 보고서');
   await expect(page.locator('.comment-card')).toContainText('문서 전체 메모');
@@ -145,7 +145,7 @@ test('keyboard edits, list structure, replace all and history branching survive 
   await page.getByRole('button', { name: '모두 바꾸기', exact: true }).click();
   await expect(edit(page)).toContainText('완료 항목과 완료 항목');
   const download = page.waitForEvent('download'); await page.keyboard.press('ControlOrMeta+s');
-  const file = info.outputPath('workflow.wordstudio'); await (await download).saveAs(file);
+  const file = info.outputPath('workflow.docx'); await (await download).saveAs(file);
   await undo(page).click(); await expect(edit(page)).toContainText('검토 대상과 검토 대상');
   await redo(page).click(); await expect(edit(page)).toContainText('완료 항목과 완료 항목');
   await undo(page).click();

@@ -1,3 +1,4 @@
+import { saveWordAndReadModel } from './word-save';
 import { test, expect } from '@playwright/test';
 
 // Browser font metrics are the oracle here, not fixed pixels tied to one OS.
@@ -97,10 +98,7 @@ test('editor remeasures after script edits, undo and late font loading without s
   });
   await expect.poll(error).toBeLessThan(.01);
   await expect.poll(() => paragraph.evaluate(p => getComputedStyle(p).lineHeight)).not.toBe(latin);
-  const pending = page.waitForEvent('download'); await page.keyboard.press('ControlOrMeta+s');
-  const file = await pending;
-  const fs = await import('node:fs/promises');
-  const saved = JSON.parse(await fs.readFile((await file.path())!, 'utf8'));
+  const saved = await saveWordAndReadModel(page);
   expect(saved.content.content[0].attrs.wordLineRule).toBe('auto');
   expect(saved.content.content[0].attrs.lineSpacing).toBe('1.15');
   expect(saved.content.content[0].content[0].text).toBe('Latin only');

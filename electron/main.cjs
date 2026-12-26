@@ -19,11 +19,8 @@ const IS_DEV = !app.isPackaged && process.env.WORD_STUDIO_DEV === '1';
 const DIST_PATH = path.resolve(__dirname, '..', 'dist');
 const INDEX_PATH = path.join(DIST_PATH, 'index.html');
 const MAX_FILE_BYTES = require('./document-limits.json').nativeFileBytes;
-const SAVE_EXTENSIONS = new Set(['wordstudio', 'docx', 'html', 'txt', 'hwp', 'hwpx']);
 const FORMAT_NAMES = {
   wordstudio: '편집본 (.wordstudio)', docx: 'Word 문서 (.docx)',
-  html: 'HTML 문서 (.html)', txt: '텍스트 문서 (.txt)',
-  hwp: '한글 문서 (.hwp)', hwpx: '한글 표준 문서 (.hwpx)',
 };
 const CHROME_THEMES = {
   dark: { color: '#151515', symbolColor: '#f2f2f2', height: 40 },
@@ -89,7 +86,7 @@ function safeFilename(input, extension) {
 
 function decodeFilePayload(payload) {
   if (!payload || typeof payload !== 'object' || typeof payload.name !== 'string' ||
-      !SAVE_EXTENSIONS.has(payload.extension)) throw new TypeError('Choose a supported document format.');
+      payload.extension !== 'docx') throw new TypeError('Choose a supported document format.');
   if (!(payload.data instanceof Uint8Array) || payload.data.byteLength > MAX_FILE_BYTES) {
     throw new TypeError(`Choose a document no larger than ${MAX_FILE_BYTES / 1024 / 1024} MiB.`);
   }
@@ -201,8 +198,6 @@ function installMenu() {
       { label: 'Save', accelerator: 'CmdOrCtrl+S', click: () => sendMenuAction('save') },
       { label: 'Save As…', accelerator: 'CmdOrCtrl+Shift+S', click: () => sendMenuAction('save-as') },
       { label: 'Export Word Document (.docx)…', accelerator: 'CmdOrCtrl+Shift+E', click: () => sendMenuAction('export-docx') },
-      { label: 'Export Hangul Document (HWP)…', click: () => sendMenuAction('export-hwp') },
-      { label: 'Export Hangul Document (HWPX)…', click: () => sendMenuAction('export-hwpx') },
       { label: 'Export PDF…', click: () => sendMenuAction('export-pdf') },
       { label: 'Print…', accelerator: 'CmdOrCtrl+P', click: () => sendMenuAction('print') },
       { type: 'separator' }, process.platform === 'darwin' ? { role: 'close' } : { role: 'quit' },
@@ -370,6 +365,8 @@ function installIPC() {
       });
       if (result.canceled || !result.filePath) return false;
       selectedPath = result.filePath;
+      if (path.extname(selectedPath).toLowerCase() !== '.docx')
+        throw new Error('Word 문서 확장자(.docx)로 저장하세요.');
     }
     const bind = payload.mode === 'save' || payload.mode === 'saveAs';
     const filename = await documents.write(window, file, selectedPath, bind, atomicWrite);

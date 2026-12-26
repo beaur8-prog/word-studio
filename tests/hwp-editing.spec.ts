@@ -53,15 +53,8 @@ async function editFile(page: Page, file: string, timeout = 15000) {
   await expect(reader).not.toBeVisible({ timeout });
   await expect(page.getByRole('textbox', { name: '문서 제목', exact: true })).toHaveValue(path.basename(file).replace(/\.(hwp|hwpx)$/i, ''), { timeout });
 }
-async function prepareExport(page: Page, format: 'hwp' | 'hwpx', timeout = 60000) {
-  await page.getByRole('button', { name: '파일', exact: true }).click();
-  await page.locator('.backstage-nav button').filter({ hasText: format === 'hwp' ? /^한글 문서로 내보내기/ : /^한글 표준 문서로 내보내기/ }).click();
-  const dialog = page.getByRole('dialog', { name: '한글 문서로 내보내기', exact: true });
-  await expect(dialog).toBeVisible({ timeout }); return dialog;
-}
-
 for (const format of ['hwp', 'hwpx'] as const) {
-  test(`${format}: edit in the existing Word UI, save as Hancom, reopen, convert to DOCX and back`, async ({ page }, testInfo) => {
+  test(`${format}: edit in the existing Word UI, save as Word and reopen`, async ({ page }, testInfo) => {
     const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
     await page.goto('/');
     await editFile(page, path.resolve(`tests/fixtures/hwp/reader.${format}`));
@@ -78,27 +71,14 @@ for (const format of ['hwp', 'hwpx'] as const) {
     await expect(page.getByTestId('hwp-page')).toBeVisible();
     await page.getByRole('button', { name: 'HWP 읽기 닫기' }).click();
     expect(await editor.innerText()).toBe(before);
-    const dialog = await prepareExport(page, format);
-    await expect(dialog).toContainText('표의 병합과 내용');
-    const downloaded = page.waitForEvent('download');
-    await dialog.getByRole('button', { name: `${format.toUpperCase()} 파일 저장`, exact: true }).click();
-    const download = await downloaded, output = testInfo.outputPath(`edited.${format}`);
-    await download.saveAs(output);
-    const bytes = await fs.readFile(output);
-    expect(bytes.subarray(0, format === 'hwp' ? 8 : 2).toString('hex')).toBe(format === 'hwp' ? 'd0cf11e0a1b11ae1' : '504b');
-    await editFile(page, output);
-    await expect(editor).toContainText('편집한 표 EDITED 2026');
-    await page.getByRole('button', { name: '파일', exact: true }).click();
     const docxDownload = page.waitForEvent('download');
-    await page.getByRole('button', { name: 'Word 문서로 내보내기 DOCX', exact: true }).click();
+    await page.keyboard.press('ControlOrMeta+s');
     const docx = await docxDownload, docxPath = testInfo.outputPath('converted.docx'); await docx.saveAs(docxPath);
     await page.locator('input[type=file]').first().setInputFiles(docxPath);
     await expect(page.getByRole('textbox', { name: '문서 제목', exact: true })).toHaveValue('converted');
     await expect(editor).toContainText('편집한 표 EDITED 2026');
     await expect(editor.locator('table')).toHaveCount(1);
-    const back = await prepareExport(page, format);
-    await back.getByRole('button', { name: '취소', exact: true }).click();
-    await expect(editor).toContainText('편집한 표 EDITED 2026');
+    expect(docx.suggestedFilename()).toBe('reader.docx');
     expect(errors).toEqual([]);
   });
 
@@ -115,17 +95,9 @@ for (const format of ['hwp', 'hwpx'] as const) {
     expect(await editorImageHashes(page)).toEqual(fixture.imageSHA256);
     await editor.locator('p').first().fill('EDITED LARGE DOCUMENT');
     const saved = page.waitForEvent('download'); await page.keyboard.press('ControlOrMeta+s');
-    const savedFile = testInfo.outputPath('large-edited.wordstudio'); await (await saved).saveAs(savedFile);
-    const backup = JSON.parse(await fs.readFile(savedFile, 'utf8'));
-    backup.title = 'REOPENED LARGE BACKUP'; await fs.writeFile(savedFile, JSON.stringify(backup));
-    await page.locator('input[type=file]').first().setInputFiles(savedFile);
-    await expect(page.getByRole('textbox', { name: '문서 제목', exact: true })).toHaveValue('REOPENED LARGE BACKUP');
-    await expect(editor).toContainText('EDITED LARGE DOCUMENT');
-    expect(await editorImageHashes(page)).toEqual(fixture.imageSHA256);
-    const dialog = await prepareExport(page, format);
-    const output = page.waitForEvent('download'); await dialog.getByRole('button', { name: `${format.toUpperCase()} 파일 저장`, exact: true }).click();
-    const outputFile = testInfo.outputPath('large-edited.' + format); await (await output).saveAs(outputFile);
-    await editFile(page, outputFile);
+    const outputFile = testInfo.outputPath('large-edited.docx'); await (await saved).saveAs(outputFile);
+    await page.locator('input[type=file]').first().setInputFiles(outputFile);
+    await expect(page.getByRole('textbox', { name: '문서 제목', exact: true })).toHaveValue('large-edited');
     await expect(editor).toContainText('EDITED LARGE DOCUMENT');
     expect(await editorImageHashes(page)).toEqual(fixture.imageSHA256);
     await page.screenshot({ path: testInfo.outputPath('large-edited.png') });
@@ -176,22 +148,16 @@ test('a source above 40 MiB expands past 100 MiB, edits and saves without droppi
   await expect(editor.locator('img:not(.ProseMirror-separator)')).toHaveCount(12);
   expect(await editorImageHashes(page)).toEqual(fixture.imageSHA256);
   await editor.locator('p').first().fill('EXPANDED DOCUMENT EDITED');
-  const backupDownload = page.waitForEvent('download'); await page.keyboard.press('ControlOrMeta+s');
-  const backup = testInfo.outputPath('expanded.wordstudio'); await (await backupDownload).saveAs(backup);
-  expect((await fs.stat(backup)).size).toBeGreaterThan(100 * 1024 * 1024);
-  const dialog = await prepareExport(page, 'hwp', 120000);
-  const downloaded = page.waitForEvent('download'); await dialog.getByRole('button', { name: 'HWP 파일 저장', exact: true }).click();
-  const output = testInfo.outputPath('expanded.hwp'); await (await downloaded).saveAs(output);
-  expect((await fs.stat(output)).size).toBeGreaterThan(40 * 1024 * 1024);
+  const downloaded = page.waitForEvent('download'); await page.keyboard.press('ControlOrMeta+s');
+  const output = testInfo.outputPath('expanded.docx'); await (await downloaded).saveAs(output);
   await page.locator('input[type=file]').first().setInputFiles(output);
-  const reader = page.getByRole('dialog', { name: 'HWP 읽기', exact: true });
-  await expect(reader.getByTestId('hwp-page-count')).toHaveText('/ 12');
-  await expect.poll(() => reader.getByTestId('hwp-page').textContent().then(text => text?.replace(/\s/g, ''))).toContain('EXPANDEDDOCUMENTEDITED');
-  await reader.getByLabel('HWP 쪽 번호').fill('12');
-  await expect.poll(() => reader.getByTestId('hwp-page').textContent().then(text => text?.replace(/\s/g, ''))).toContain('LARGE-IMAGE-12');
+  await expect(page.getByRole('textbox', { name: '문서 제목', exact: true })).toHaveValue('expanded', { timeout: 90000 });
+  await expect(editor).toContainText('EXPANDED DOCUMENT EDITED');
+  await expect(editor).toContainText('LARGE-IMAGE-12');
+  expect(await editorImageHashes(page)).toEqual(fixture.imageSHA256);
   await page.screenshot({ path: testInfo.outputPath('expanded-reader.png') });
   await fs.writeFile(testInfo.outputPath('expanded-result.json'), JSON.stringify({ sourceBytes: fixture.files.hwp.bytes, htmlBytes: fixture.htmlBytes,
-    backupBytes: (await fs.stat(backup)).size, outputBytes: (await fs.stat(output)).size, imageSHA256: fixture.imageSHA256, rendererErrors: errors }, null, 2));
+    outputBytes: (await fs.stat(output)).size, imageSHA256: fixture.imageSHA256, rendererErrors: errors }, null, 2));
   expect(errors).toEqual([]);
 });
 
@@ -215,7 +181,7 @@ test('one-click conversion still protects the current document when recovery fai
   await expect(page.locator('.tiptap')).toHaveText('KEEP EDITS BEFORE CONVERSION');
 });
 
-test('native Hancom save cancellation and failure keep the immutable export and edited document', async ({ page }) => {
+test('native Word save cancellation and failure retain the edited document', async ({ page }) => {
   await page.addInitScript(() => {
     (window as any).saveMode = 'cancel'; (window as any).writes = [];
     (window as any).wordDesktop = { platform: 'test', readRecovery: async () => [], setTheme: () => {}, onMenu: () => () => {}, saveRecovery: async () => true,
@@ -225,26 +191,18 @@ test('native Hancom save cancellation and failure keep the immutable export and 
   await page.goto('/'); await page.locator('.tiptap').fill('NATIVE 한글 SAVE');
   const layoutSuspended = () => page.evaluate(async () =>
     (await import('/src/editor-layout-task.ts')).editorLayoutSuspended());
-  const dialog = await prepareExport(page, 'hwp');
-  await expect.poll(layoutSuspended).toBe(true);
-  await dialog.getByRole('button', { name: 'HWP 파일 저장', exact: true }).click();
-  await expect(dialog).toBeVisible();
-  await page.evaluate(() => { (window as any).saveMode = 'fail'; });
-  await dialog.getByRole('button', { name: 'HWP 파일 저장', exact: true }).click();
-  await expect(dialog.getByRole('alert')).toContainText('disk full');
-  await expect.poll(layoutSuspended).toBe(true);
-  await page.evaluate(() => { (window as any).saveMode = 'save'; });
-  await dialog.getByRole('button', { name: 'HWP 파일 저장', exact: true }).click();
-  await expect(dialog).not.toBeVisible();
-  await expect.poll(layoutSuspended).toBe(false);
-  await expect(page.locator('.tiptap')).toHaveText('NATIVE 한글 SAVE');
-  const writes = await page.evaluate(() => (window as any).writes);
-  expect(writes).toHaveLength(3); expect(writes[0]).toEqual(writes[2]);
-  expect(writes[0].extension).toBe('hwp'); expect(writes[0].magic).toEqual([208,207,17,224,161,177,26,225]);
-  await prepareExport(page, 'hwpx');
-  await expect.poll(layoutSuspended).toBe(true);
-  await dialog.getByRole('button', { name: '취소', exact: true }).click();
-  await expect.poll(layoutSuspended).toBe(false);
+  for (const mode of ['cancel', 'fail', 'save']) {
+    await page.evaluate(mode => { (window as any).saveMode = mode; }, mode);
+    await page.keyboard.press('ControlOrMeta+s');
+    await expect.poll(() => page.evaluate(() => (window as any).writes.length)).toBe(['cancel', 'fail', 'save'].indexOf(mode) + 1);
+    if (mode === 'fail') await expect(page.getByRole('status').filter({ hasText: 'disk full' })).toBeVisible();
+    await expect.poll(layoutSuspended).toBe(false);
+    await expect(page.locator('.tiptap')).toHaveText('NATIVE 한글 SAVE');
+  }
+  for (const file of await page.evaluate(() => (window as any).writes)) {
+    expect(file.extension).toBe('docx');
+    expect(file.magic.slice(0, 4)).toEqual([80, 75, 3, 4]);
+  }
 });
 
 test('DOCX to Hancom bridge preserves heading appearance, image, merged cells, row sizes and explicit page break', async ({ page }) => {
@@ -276,7 +234,7 @@ test('DOCX to Hancom bridge preserves heading appearance, image, merged cells, r
   for (const file of result) {
     expect(file.pages).toBe(2);
     for (const text of ['서식 제목', '굵게 😀', 'BEFORE', 'AFTER', '병합 셀', '왼쪽', '오른쪽', '둘째 쪽']) expect(file.html).toContain(text);
-    expect(file.html).toMatch(/<strong>/); expect(file.html).toMatch(/font-size: 13pt/);
+    expect(file.html).toMatch(/<strong>/); expect(file.html).toMatch(/font-size: 16pt;[^>]*><strong>서식 제목<\/strong>/);
     expect(file.html).not.toContain('&amp;quot');
     expect(file.html).toMatch(/data:image\/png;base64/); expect(file.html).toMatch(/colspan="2"/);
     expect(file.html).toMatch(/colwidth="120,180"/); expect(file.html).toMatch(/height: (?:60|70)px/);
@@ -308,10 +266,9 @@ if (process.env.HWP_EDITING_PUBLIC_SAMPLES === '1') {
       const editor = page.locator('.tiptap');
       const count = { tables: await editor.locator('table').count(), images: await editor.locator('img:not(.ProseMirror-separator)').count(), text: (await editor.innerText()).length };
       await page.screenshot({ path: testInfo.outputPath(name + '.png') });
-      const exported = await prepareExport(page, 'hwp');
-      await page.screenshot({ path: testInfo.outputPath(name + '.export.png') });
-      reports.push({ name, notice, ...count, exportNotice: await exported.innerText() });
-      await exported.getByRole('button', { name: '취소', exact: true }).click();
+      const download = page.waitForEvent('download');
+      await page.keyboard.press('ControlOrMeta+s');
+      reports.push({ name, notice, ...count, output: (await download).suggestedFilename() });
     }
     await fs.writeFile(testInfo.outputPath('corpus-browser.json'), JSON.stringify(reports, null, 2));
   });

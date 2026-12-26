@@ -90,10 +90,10 @@ test("table editing, comments, page settings, and native file save roundtrip", a
   const wait = page.waitForEvent("download");
   await page.keyboard.press("Control+s");
   const d = await wait;
-  expect(d.suggestedFilename()).toBe("문서1.wordstudio");
-  const path = await d.path();
-  expect(path).toBeTruthy();
-  await page.locator("input[type=file]").first().setInputFiles(path!);
+  expect(d.suggestedFilename()).toBe("문서1.docx");
+  const path = test.info().outputPath('reopened.docx');
+  await d.saveAs(path);
+  await page.locator("input[type=file]").first().setInputFiles(path);
   await expect(page.locator(".tiptap table tr")).toHaveCount(3);
   await expect(page.locator(".comment-card")).toContainText("내용 확인 완료");
 });

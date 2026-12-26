@@ -1,5 +1,5 @@
+import { saveWordAndReadModel } from './word-save';
 import { test, expect } from '@playwright/test';
-import fs from 'node:fs/promises';
 
 for (const font of ['inherit', 'Studio Text']) test(`${font}: final glyphs fit while trailing leading stays in document flow through zoom, undo and two DOCX saves`, async ({ page }) => {
   await page.goto('/');
@@ -48,8 +48,7 @@ for (const font of ['inherit', 'Studio Text']) test(`${font}: final glyphs fit w
   const last = editor.locator('p').filter({ hasText: /^FINAL$/ });
   await last.fill('WRAP '.repeat(100)); await expect.poll(() => page.locator('.document-stack').getAttribute('data-pages')).not.toBe('1');
   await page.keyboard.press('ControlOrMeta+z'); await expect(last).toHaveText('FINAL'); await expect.poll(() => page.locator('.document-stack').getAttribute('data-pages')).toBe('1');
-  const download = page.waitForEvent('download'); await page.keyboard.press('ControlOrMeta+s');
-  const saved = JSON.parse(await fs.readFile((await (await download).path())!, 'utf8'));
+  const saved = await saveWordAndReadModel(page);
   expect(saved.content).toEqual(result.original.content);
 });
 

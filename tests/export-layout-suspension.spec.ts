@@ -64,33 +64,11 @@ test('two HWP table DOCX exports complete with the same live editor present and 
   await expect.poll(async () => Number(await page.locator('.document-stack').getAttribute('data-pages'))).toBeGreaterThan(1);
 });
 
-test('desktop Hangul saving holds live layout until the review closes', async ({ page }) => {
+test('only Word and PDF are offered for output', async ({ page }) => {
   await page.goto('/');
-  const editor = page.getByRole('textbox', { name: '문서 편집 영역', exact: true });
-  await editor.fill('Keep this editable during the native format review.');
-  await page.evaluate(async () => {
-    const { editorLayoutSuspended } = await import('/src/editor-layout-task.ts');
-    const layoutStates: boolean[] = [];
-    const observer = new MutationObserver(() => {
-      if (/쪽 배치|문서의 쪽 나누기/.test(document.querySelector('.hwp-progress-panel strong')?.textContent ?? ''))
-        layoutStates.push(editorLayoutSuspended());
-    });
-    const check = () => ({ layoutStates: layoutStates.slice(), suspended: editorLayoutSuspended() });
-    (window as any).readHwpLayoutLease = check;
-    observer.observe(document.body, { subtree: true, childList: true, characterData: true });
-  });
-  await page.getByRole('button', { name: '파일', exact: true }).click();
-  await page.getByRole('button', { name: '한글 표준 문서로 내보내기 HWPX', exact: true }).click();
-  const review = page.getByRole('dialog', { name: '한글 문서로 내보내기' });
-  await expect(review).toBeVisible();
-  const states = await page.evaluate(() => (window as any).readHwpLayoutLease());
-  expect(states.layoutStates.length).toBeGreaterThan(0);
-  expect(states.layoutStates.every(Boolean)).toBe(true);
-  expect(states.suspended).toBe(true);
-  await review.getByRole('button', { name: '취소', exact: true }).click();
-  await expect(review).toBeHidden();
-  await expect.poll(() => page.evaluate(() => (window as any).readHwpLayoutLease().suspended)).toBe(false);
-  await expect(editor).toHaveText('Keep this editable during the native format review.');
+  await page.getByRole('button', { name: '내보내기', exact: true }).click();
+  await expect(page.locator('.format-cards strong')).toHaveText(['Word 문서 (.docx)', 'PDF 문서 (.pdf)']);
+  await expect(page.locator('.backstage-nav')).not.toContainText(/wordstudio|HWP|HTML|텍스트로 내보내기/);
 });
 
 test('native save progress does not rescan the unchanged live document', async ({ page }) => {
@@ -106,13 +84,12 @@ test('native save progress does not rescan the unchanged live document', async (
     Object.assign(window, { summaryReads: () => reads });
   });
   await page.getByRole('button', { name: '파일', exact: true }).click();
-  await page.getByRole('button', { name: '한글 표준 문서로 내보내기 HWPX', exact: true }).click();
-  const review = page.getByRole('dialog', { name: '한글 문서로 내보내기' });
-  await expect(review).toBeVisible();
+  const download = page.waitForEvent('download');
+  await page.locator('.backstage-nav').getByRole('button', { name: '저장 .docx', exact: true }).click();
+  expect((await download).suggestedFilename()).toMatch(/\.docx$/);
   const reads = await page.evaluate(() =>
     (window as Window & typeof globalThis & { summaryReads: () => number }).summaryReads());
   expect(reads).toBe(0);
-  await review.getByRole('button', { name: '취소', exact: true }).click();
   await editor.fill('Four new words now');
   await expect(page.getByText('4개 단어', { exact: true })).toBeVisible();
 });

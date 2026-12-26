@@ -256,7 +256,8 @@ function fitPageTables(root: HTMLElement) {
   document.body.append(probe);
   try {
     for (const table of tables) {
-      const target = Number(table.dataset.hwpFitTable);
+      const [height, kind] = table.dataset.hwpFitTable!.split(' ');
+      const target = Number(height);
       delete table.dataset.hwpFitTable;
       if (!(target > 200 && target < 4000) || table.closest('td,th') || !table.style.width.endsWith('px')) continue;
       const copy = table.cloneNode(true) as HTMLTableElement;
@@ -273,7 +274,7 @@ function fitPageTables(root: HTMLElement) {
       }
       probe.style.width = copy.style.width;
       probe.replaceChildren(copy);
-      const nested = !!copy.querySelector('table');
+      const fitRows = kind === 'grid' || !!copy.querySelector('table');
       const lines = paragraphs.map(p => ({ p, line: parseFloat(p.style.lineHeight),
         font: parseFloat(getComputedStyle(p).fontSize) }));
       const images = [...copy.querySelectorAll('img:not([data-image-floating])')].map(img =>
@@ -290,7 +291,7 @@ function fitPageTables(root: HTMLElement) {
           img.setAttribute('width', String(width * factor));
           img.setAttribute('height', String(height * factor));
         }
-        if (nested) for (const {row, height} of rows) if (height > 0)
+        if (fitRows) for (const {row, height} of rows) if (height > 0)
           row.style.height = (height * (1 - Math.min(amount, .1))) + 'px';
         return copy.getBoundingClientRect().height;
       };

@@ -1,3 +1,4 @@
+import { saveWordAndReadModel } from './word-save';
 import {test,expect,type Page} from '@playwright/test';
 import fs from 'node:fs/promises';
 import {Document,Packer,Paragraph,LevelFormat} from 'docx';
@@ -47,7 +48,7 @@ test('a list continues at item boundaries instead of moving the whole list to th
   }
   const editor=page.getByRole('textbox',{name:'문서 편집 영역',exact:true});await editor.click();await page.keyboard.press(process.platform==='darwin'?'Meta+ArrowDown':'Control+End');await page.keyboard.type('EDIT');await expect(editor).toContainText('EDIT');await page.keyboard.press('ControlOrMeta+z');await expect(editor).not.toContainText('EDIT');
   await expect.poll(()=>editorPages(page)).toEqual(state.pages);
-  const download=page.waitForEvent('download');await page.keyboard.press('ControlOrMeta+s');const saved=JSON.parse(await fs.readFile((await(await download).path())!,'utf8'));expect(saved.content).toEqual(state.doc.content);
+  const saved = await saveWordAndReadModel(page);expect(saved.content).toEqual(state.doc.content);
 });
 
 for(const kind of ['long-paragraph','nested-items'] as const)test(`${kind}: an item taller than a sheet continues without shrinking text or repeating its parent number`,async({page})=>{
@@ -71,7 +72,7 @@ for(const kind of ['long-paragraph','nested-items'] as const)test(`${kind}: an i
     expect(nested.map(x=>x.text)).toEqual(Array.from({length:40},(_,i)=>`CHILD${String(i).padStart(2,'0')}`));
   }
   await page.getByRole('button',{name:'편집으로 돌아가기',exact:true}).click();
-  const download=page.waitForEvent('download');await page.keyboard.press('ControlOrMeta+s');const saved=JSON.parse(await fs.readFile((await(await download).path())!,'utf8'));expect(saved.content).toEqual(state.doc.content);
+  const saved = await saveWordAndReadModel(page);expect(saved.content).toEqual(state.doc.content);
   expect(await editor.textContent()).toBeTruthy();
 });
 
@@ -85,7 +86,7 @@ test('imported numbering updates immediately after Enter, prints the same labels
   expect(await page.locator('.print-content li').evaluateAll(items=>items.map(li=>li.getAttribute('data-list-label')))).toEqual(['4.','5.','6.']);
   await page.getByRole('button',{name:'편집으로 돌아가기',exact:true}).click();
   await page.keyboard.press('ControlOrMeta+z');await expect(editor).not.toContainText('INSERTED');
-  const download=page.waitForEvent('download');await page.keyboard.press('ControlOrMeta+s');const saved=JSON.parse(await fs.readFile((await(await download).path())!,'utf8'));expect(saved.content).toEqual(state.doc.content);
+  const saved = await saveWordAndReadModel(page);expect(saved.content).toEqual(state.doc.content);
 });
 
 
@@ -96,7 +97,7 @@ test('edited standard DOCX list keeps current numbering through two standard DOC
   await page.goto('/');await page.locator('input[type=file]').first().setInputFiles({name:'steps.docx',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',buffer:source});
   const editor=page.getByRole('textbox',{name:'문서 편집 영역',exact:true});await expect(editor).toContainText('FIRST');await editor.locator('p').first().click();await page.keyboard.press(process.platform==='darwin'?'Meta+ArrowRight':'End');await page.keyboard.press('Enter');await page.keyboard.type('INSERTED');
   await expect.poll(()=>editor.locator('li').evaluateAll(items=>items.map(li=>li.getAttribute('data-list-label')))).toEqual(['4.','5.','6.']);
-  const download=page.waitForEvent('download');await page.keyboard.press('ControlOrMeta+s');const model=JSON.parse(await fs.readFile((await(await download).path())!,'utf8'));
+  const model = await saveWordAndReadModel(page);
   const result=await page.evaluate(async model=>{
     const{exportDocx,importFile}=await import('/src/document-io.ts'),{parseDocumentHtml}=await import('/src/extensions.ts');const saves=[],stages=[];
     for(let i=0;i<2;i++){const bytes=[...new Uint8Array(await(await exportDocx(model)).arrayBuffer())];saves.push(bytes);const opened=await importFile(new File([new Uint8Array(bytes)],'steps.docx'));model={...opened.document,content:parseDocumentHtml(opened.html!)};
@@ -112,7 +113,7 @@ for(const kind of ['hard-breaks','mixed-height'] as const)test(`${kind}: list li
   const content=kind==='mixed-height'?`<p style="font-size:12px;line-height:1.5;margin:0;text-indent:12px">${body}</p>`:p(body);
   const state=await loadList(page,lead+'<ul><li>'+content+'</li><li>'+p('AFTER')+'</li></ul>'+p('END'));
   await expect.poll(()=>editorPages(page)).toEqual(state.pages);
-  const download=page.waitForEvent('download');await page.keyboard.press('ControlOrMeta+s');const saved=JSON.parse(await fs.readFile((await(await download).path())!,'utf8'));expect(saved.content).toEqual(state.doc.content);
+  const saved = await saveWordAndReadModel(page);expect(saved.content).toEqual(state.doc.content);
 });
 
 test('list continuation keeps input visible during composition and preserves split/join undo and redo',async({page})=>{
@@ -137,7 +138,7 @@ test('list continuation keeps input visible during composition and preserves spl
   await page.keyboard.press('ControlOrMeta+z');await expect(editor.locator('li')).toHaveCount(19);await expect(editor).toContainText('한글🙂');
   await page.keyboard.press('ControlOrMeta+z');await expect(editor).not.toContainText('한글🙂');await page.keyboard.press('ControlOrMeta+z');await expect(editor.locator('li')).toHaveCount(18);
   await expect.poll(()=>editorPages(page)).toEqual(state.pages);
-  const download=page.waitForEvent('download');await page.keyboard.press('ControlOrMeta+s');const saved=JSON.parse(await fs.readFile((await(await download).path())!,'utf8'));expect(saved.content).toEqual(state.doc.content);
+  const saved = await saveWordAndReadModel(page);expect(saved.content).toEqual(state.doc.content);
 });
 
 

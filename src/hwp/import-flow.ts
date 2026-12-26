@@ -203,6 +203,22 @@ export function applyHwpFlow(root: DocumentFragment) {
       } else if (scans.length >= 3 && !nested && !table.querySelector('img[data-image-floating]')) {
         for (const p of table.querySelectorAll('p')) alignArtwork(p, box.width - 16);
         table.dataset.hwpFitTable = String(box.height);
+      } else if (box.y >= box.top - 1 && box.y < box.top + 12 && box.y + box.height >= box.bottom - 1 &&
+          table.dataset.hwpInlineTableTop && !table.querySelector('img,[data-table-anchor]') &&
+          (!previous || previous.matches('[data-page-break],[data-section-page]')) &&
+          (!blocks[i + 1] || blocks[i + 1].matches('[data-page-break],[data-section-page]')) &&
+          table.rows.length >= 3 && [...table.rows].every(row => row.dataset.hwpGridRow && row.cells.length === 1) &&
+          [...table.rows].some(row => parseFloat(row.style.height) > bodyHeight * .85)) {
+        // A tall body row between a heading and footer may have no inner
+        // tables. Keep the whole grid on its authored sheet, reserving
+        // space for the inline offset and border/line rounding in DOCX.
+        table.dataset.hwpFitTable = (bodyHeight - 12) + ' grid';
+        for (const p of table.querySelectorAll<HTMLElement>('p[data-hwp-nested-lines]')) {
+          const [width, count] = p.dataset.hwpNestedLines!.split(' ').map(Number);
+          // A nested grid can narrow when Word constrains it to the parent
+          // cell and rounds column edges. Budget 1% and one border pixel.
+          p.dataset.hwpFitLine = (width * .99 - 1) + ' ' + count;
+        }
       } else if (nested >= 2 && box.y + box.height > box.bottom && box.y < box.top + 12) {
         table.dataset.hwpFitTable = String(bodyHeight - 5);
       }
@@ -229,6 +245,7 @@ export function applyHwpFlow(root: DocumentFragment) {
       i++;
     }
   }
+  for (const p of root.querySelectorAll<HTMLElement>('[data-hwp-nested-lines]')) delete p.dataset.hwpNestedLines;
   const cuts = new Map<HTMLElement, number>();
   for (const table of root.querySelectorAll<HTMLTableElement>('table[data-hwp-scan-sheet]'))
     separateScanSheet(table, cuts);

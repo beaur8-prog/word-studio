@@ -3,7 +3,7 @@ import { test, expect } from '@playwright/test';
 // Delay only the native boundary; exercise the actual editor commands and UI.
 async function desktop(page: import('@playwright/test').Page) {
   await page.addInitScript(() => {
-    const state = { opens: 0, saves: 0, writes: [] as string[], listener: null as any,
+    const state = { opens: 0, saves: 0, formats: [] as string[], writes: [] as string[], listener: null as any,
       finish: null as any, fail: null as any };
     (window as any).panels = state;
     const panel = (kind: string) => {
@@ -17,7 +17,7 @@ async function desktop(page: import('@playwright/test').Page) {
       readRecovery: async () => [], saveRecovery: async (raw: string) => { state.writes.push(raw); return true; },
       onFileOperation: (listener: any) => { state.listener = listener; listener(null); return () => { state.listener = null; }; },
       openFile: () => { state.opens++; return panel('open'); },
-      saveFile: () => { state.saves++; return panel('save'); } };
+      saveFile: (file: any) => { state.formats.push(file.extension + '/' + file.mode); state.saves++; return panel('save'); } };
   });
   await page.goto('/'); await expect(page.locator('.tiptap')).toBeVisible();
 }
@@ -39,7 +39,6 @@ test('open waits visibly, ignores duplicate commands, clears on cancel and permi
 test('Save As cancel and error clear waiting state and allow a later save without changing the document', async ({ page }) => {
   await desktop(page); await page.locator('.tiptap').fill('KEEP THROUGH SAVE PANELS');
   await page.keyboard.press('ControlOrMeta+Shift+s');
-  await page.getByRole('region', { name: '다른 형식으로 저장' }).getByRole('button', { name: /^Word 문서/ }).click();
   await expect(page.getByRole('status').filter({ hasText: '저장 위치 선택창을 기다리는 중' })).toBeVisible();
   await page.keyboard.press('ControlOrMeta+o'); await page.keyboard.press('ControlOrMeta+s');
   expect(await page.evaluate(() => ({ opens: (window as any).panels.opens, saves: (window as any).panels.saves }))).toEqual({ opens: 0, saves: 1 });
@@ -52,7 +51,32 @@ test('Save As cancel and error clear waiting state and allow a later save withou
   await expect(page.locator('.busy-indicator')).toHaveCount(0);
   await page.keyboard.press('ControlOrMeta+s');
   await expect.poll(() => page.evaluate(() => (window as any).panels.saves)).toBe(3);
+  expect(await page.evaluate(() => (window as any).panels.formats)).toEqual(['docx/saveAs', 'docx/save', 'docx/save']);
   await page.evaluate(() => (window as any).panels.finish(true));
   await expect(page.locator('.busy-indicator')).toHaveCount(0);
   await expect(page.locator('.tiptap')).toHaveText('KEEP THROUGH SAVE PANELS');
+});
+
+test('opening a legacy backup and saving creates only an editable Word file', async ({ page }) => {
+  await page.goto('/');
+  const legacy = await page.evaluate(async () => {
+    const { defaultPage } = await import('/src/types.ts');
+    return { format: 'word-studio', version: 1, title: 'legacy', page: defaultPage,
+      comments: [], updatedAt: new Date().toISOString(),
+      content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'legacy content' }] }] } };
+  });
+  await page.locator('input[type=file]').first().setInputFiles({
+    name: 'legacy.wordstudio', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(legacy)),
+  });
+  await expect(page.locator('.tiptap')).toHaveText('legacy content');
+  for (const key of ['ControlOrMeta+s', 'ControlOrMeta+Shift+s']) {
+    const download = page.waitForEvent('download');
+    await page.keyboard.press(key);
+    const file = await download;
+    expect(file.suggestedFilename()).toBe('legacy.docx');
+    const { default: JSZip } = await import('jszip');
+    const { readFile } = await import('node:fs/promises');
+    const zip = await JSZip.loadAsync(await readFile((await file.path())!));
+    expect(await zip.file('word/document.xml')!.async('string')).toContain('legacy content');
+  }
 });

@@ -22,7 +22,7 @@ test('find owns typing before and after navigating results', async ({ page }) =>
   await page.keyboard.press('ControlOrMeta+f');
   await page.keyboard.type('and');
   await expect(find).toHaveValue('and');
-  await page.keyboard.press('ControlOrMeta+Shift+s');
+  await page.getByRole('button', { name: '파일', exact: true }).click();
   await expect(page.locator('#file-menu-panel')).toBeFocused();
   await page.keyboard.press('ControlOrMeta+f');
   await expect(find).toBeFocused();
@@ -43,16 +43,12 @@ test('file and preview protect the document from typing and desktop shortcuts', 
   const editor = page.locator('.document-stack .tiptap');
   const file = page.locator('#file-menu-panel');
   await editor.fill('protected');
-  for (const native of [false, true]) {
-    await page.keyboard.press('ControlOrMeta+a');
-    if (native) await page.evaluate(() => (window as any).sendMenu('save-as'));
-    else await page.keyboard.press('ControlOrMeta+Shift+s');
-    await expect(file).toBeFocused();
-    await page.keyboard.type('2027');
-    await page.keyboard.press('Escape');
-    await expect(editor).toBeFocused();
-    await expect(editor).toHaveText('protected');
-  }
+  await page.getByRole('button', { name: '파일', exact: true }).click();
+  await expect(file).toBeFocused();
+  await page.keyboard.type('2027');
+  await page.keyboard.press('Escape');
+  await expect(editor).toBeFocused();
+  await expect(editor).toHaveText('protected');
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   await button('보기').click();
   await button('인쇄 미리보기').click();

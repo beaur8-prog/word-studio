@@ -38,7 +38,9 @@ test('horizontal dragging preserves selection, records one undo and persists to 
   await page.keyboard.press('ControlOrMeta+y');
   await expect(rows.first()).toHaveAttribute('style', style!);
   const download = page.waitForEvent('download'); await page.keyboard.press('ControlOrMeta+s');
-  await page.locator('input[type=file]').first().setInputFiles((await (await download).path())!);
+  const file = test.info().outputPath('row-height.docx');
+  await (await download).saveAs(file);
+  await page.locator('input[type=file]').first().setInputFiles(file);
   await expect(rows.first()).toHaveAttribute('style', style!);
   await expect(page.getByText('이 PC에 저장됨', { exact: true })).toBeVisible();
   await page.reload();

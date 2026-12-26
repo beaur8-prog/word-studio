@@ -35,3 +35,11 @@ flow into the final page. `landscape-pagination.hwp` was exported from this HWPX
 using the **unpatched** upstream 0.8.7 writer. Both produce three pages and clipped
 rows 15/16 with the upstream engine, four pages with all 48 numbered cells exactly
 once with the patched engine. These files contain only synthetic test text.
+
+## Rental forms
+
+These unfilled forms from 민간임대주택에 관한 특별법 시행규칙 are comparison inputs for
+`tests/hwp-rental-forms.spec.ts`. They are not shipped with the editor.
+
+- `standard-lease.hwp` — 별지 제24호서식 표준임대차계약서, 2025. 10. 31. revision, 6 pages.
+- `deposit-guarantee-consent.hwp` — 별지 제25호의2서식 임대보증금 보증 미가입에 대한 임차인 동의서, 2023. 11. 20. revision, 2 pages.

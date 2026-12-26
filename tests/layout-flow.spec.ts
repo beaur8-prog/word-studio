@@ -67,7 +67,7 @@ async function open(page: Page, content: unknown[]) {
 async function preview(page: Page) {
   await page.getByRole("button", { name: "보기", exact: true }).click();
   await page.getByRole("button", { name: "인쇄 미리보기", exact: true }).click();
-  await expect(page.locator(".print-page").first()).toBeVisible();
+  await expect(page.locator(".print-layout.preview .print-page").first()).toBeVisible();
 }
 for (const balance of [false, true])
   test(`long ${balance ? "balanced" : "unbalanced"} columns flow down paper pages, retain a partial first page, and remain editable`, async ({
@@ -300,15 +300,17 @@ test("centered wrapping spans later paragraphs, survives 200% zoom and saves wit
   const download = page.waitForEvent("download");
   await page.keyboard.press("ControlOrMeta+s");
   const file = await download;
-  const { readFile } = await import("node:fs/promises");
-  const saved = JSON.parse(await readFile((await file.path())!, "utf8"));
+  const saved = await page.locator('.document-stack .tiptap').evaluate((el: any) => ({ content: el.editor.getJSON() }));
+  const output = test.info().outputPath('layout.docx');
+  await file.saveAs(output);
   expect(JSON.stringify(saved)).not.toContain("flow-widget");
   expect(saved.content.content).toHaveLength(2);
   await page.getByRole("button", { name: "200%", exact: true }).click();
   await page
     .locator("input[type=file]")
     .first()
-    .setInputFiles((await file.path())!);
+    .setInputFiles(output);
+  await expect(page.getByRole("textbox", { name: "문서 제목" })).toHaveValue("layout");
   await expect
     .poll(async () => (await flowMetrics(page, ".document-stack .tiptap")).both)
     .toBeGreaterThan(2);

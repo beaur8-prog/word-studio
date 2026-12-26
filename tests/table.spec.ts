@@ -64,7 +64,8 @@ test('multi-cell context formatting preserves the range, undo, file roundtrip an
   await expect(cells.nth(1)).toHaveCSS('border-right-style', 'double');
   await expect(cells.nth(0)).toHaveCSS('background-color', 'rgb(255, 242, 204)');
   const download = page.waitForEvent('download'); await page.keyboard.press('ControlOrMeta+s');
-  const saved = await (await download).path();
+  const saved = test.info().outputPath('table.docx');
+  await (await download).saveAs(saved);
   await page.locator('input[type=file]').first().setInputFiles(saved!);
   await expect(cells.nth(0)).toHaveCSS('border-top-style', 'double');
   await expect(cells.nth(0)).toHaveCSS('background-color', 'rgb(255, 242, 204)');
@@ -166,7 +167,7 @@ test('DOCX preserves direct cell borders, fill, padding and run fonts through tw
   // Imported document defaults are now explicit; the neighbour must still
   // retain its own default font instead of inheriting the first cell's style.
   expect(cells[1].content[0].content[0].marks.find((m: { type: string }) => m.type === 'textStyle').attrs)
-    .toMatchObject({ fontSize: '11pt', color: 'rgb(0, 0, 0)' });
+    .toMatchObject({ fontSize: '11pt', color: 'rgb(36, 41, 50)' });
 });
 
 test('splitting ordinary cells preserves neighbours and empty-cell font defaults', async ({ page }) => {
