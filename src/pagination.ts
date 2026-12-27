@@ -5,7 +5,7 @@ import { canMeasureMergedFragments } from './editor-merged-fragments';
 import { canSplitProtectedMergedRows, protectedTablePlacement } from './table-fragments';
 import { editorLayoutResume, editorLayoutSuspended } from './editor-layout-task';
 import { wordFlowHasWrappingAnchors, wordKeepParagraph, wordKeepPrefixHeight } from './word-keep-policy';
-import { prefersIntactHwpMerge, prefersIntactCenteredRow, rowCanContinue, rowSplitPolicy } from './row-split-policy';
+import { deferHwpFrameStart, prefersIntactHwpMerge, prefersIntactCenteredRow, rowCanContinue, rowSplitPolicy } from './row-split-policy';
 import { matchesHwpIntactTopRow } from './hwp-intact-row';
 import { documentScale } from './document-scale';
 import { Extension } from '@tiptap/core';
@@ -449,7 +449,7 @@ export const Pagination = Extension.create({
                   }
                 }
                 if (piece.cellRow && y + piece.height > end + .5 &&
-                  !(piece.height <= usable && (prefersIntactCenteredRow(piece.cellRow) ||
+                  !(piece.height <= usable && (prefersIntactCenteredRow(piece.cellRow) || deferHwpFrameStart(piece.cellRow, end - y, scale) ||
                     piece.header && matchesHwpIntactTopRow(piece.cellRow, piece.height, scale) &&
                     view.state.doc.resolve(piece.pos).parent.attrs.hwpTableContinuation) &&
                     piece.height + measureRepeatAt(page + 1) + reserve(page + 1, []) <= usable + .5)) {

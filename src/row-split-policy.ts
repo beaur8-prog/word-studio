@@ -22,6 +22,29 @@ export function rowCanContinue(attrs: Record<string, unknown> | null | undefined
   return attrs?.wordRowRule !== 'exact' && (rowSplitPolicy(attrs) === 'allow' || height > bodyHeight + .5);
 }
 
+/** Older HWP conversions can have an outer, centred Word cell with
+ * measured paragraphs and a nested table, but no direct cantSplit flag.
+ * Do not strand one line of its opening paragraph above the page break.
+ * Only move the start. The rest of an oversized row may still split. */
+export function deferHwpFrameStart(row: HTMLTableRowElement, available: number, scale = 1): boolean {
+  if (row.dataset.rowSplit || row.dataset.wordRowSplit !== 'allow' || row.dataset.wordRowRule === 'exact' ||
+      row.cells.length !== 1 || !(parseFloat(row.style.height) > 0)) return false;
+  const cell = row.cells[0], table = row.closest('table');
+  if (!table || cell.tagName !== 'TD' || cell.rowSpan !== 1 || cell.colSpan !== 1 ||
+      table.parentElement?.closest('td,th') || [...table.rows].some(r => r !== row && !r.classList.contains('ProseMirror-widget')) ||
+      !cell.querySelector(':scope table p[data-hwp-cell-line]') ||
+      cell.querySelector('[data-note-reference],[data-document-textbox],img:not(.ProseMirror-separator)')) return false;
+  const first = cell.querySelector<HTMLElement>(':scope > :not(.ProseMirror-widget)');
+  if (!first?.matches('p[data-exact-line-height][data-word-paragraph-style]') || !first.textContent?.trim()) return false;
+  const style = getComputedStyle(cell), pitch = parseFloat(getComputedStyle(first).lineHeight);
+  // The editor temporarily paints split cells top-aligned while it measures
+  // continuations. Read the imported alignment, as for intact HWP rows.
+  if (cell.style.verticalAlign !== 'middle' || !(pitch > 0) || first.getBoundingClientRect().height / scale < 2 * pitch - .5) return false;
+  const edges = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom) +
+    parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
+  return available + .5 < 2 * pitch + edges;
+}
+
 /** An observed HWP placement only applies while the row still fits intact
  * on fresh paper. Standard split permission continues to apply otherwise. */
 export function prefersIntactCenteredRow(row: HTMLTableRowElement): boolean {

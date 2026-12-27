@@ -20,7 +20,7 @@ import { layoutWordCellSpacing } from './word-cell-spacing';
 import { layoutWordAutoFitTables } from './word-table-autofit';
 import { preparePrintFonts, type PrintFontRequest } from './print-fonts';
 import { wordKeepChains, wordKeepParagraph, wordKeepPrefixHeight, wordFlowHasWrappingAnchors, wordWidowSplitBounds } from './word-keep-policy';
-import { prefersIntactHwpMerge, prefersIntactCenteredRow, rowSplitPolicy } from './row-split-policy';
+import { deferHwpFrameStart, prefersIntactHwpMerge, prefersIntactCenteredRow, rowSplitPolicy } from './row-split-policy';
 import { matchesHwpIntactTopRow } from './hwp-intact-row';
 import { layoutTextBoxes } from './textbox-frame';
 import { keepShortWordParagraphTogether, paragraphLineOffsets, paragraphTextWalker, prepareParagraphEnds, splitText } from './paragraph-fragments';
@@ -759,7 +759,9 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
         const freshHeight = headerBottom - tableBox.top + headerGap + tableBox.bottom - rowTop;
         fitsIntactOnFreshPage = freshHeight <= content.getBoundingClientRect().height + .5;
       }
-      if (!groupFits && (group.length === 1 && rowSplitPolicy(group[0].dataset) === 'avoid' || fitsIntactOnFreshPage) &&
+      const deferStart = !groupFits && i === 0 && rows.length === 1 && group.length === 1 &&
+        deferHwpFrameStart(group[0], content.getBoundingClientRect().bottom - group[0].getBoundingClientRect().top);
+      if (!groupFits && (group.length === 1 && rowSplitPolicy(group[0].dataset) === 'avoid' || fitsIntactOnFreshPage || deferStart) &&
         (bodyRows > 0 || content.children.length > 1)) {
         group.forEach(row => row.remove());
         if (!bodyRows) part.table.remove();

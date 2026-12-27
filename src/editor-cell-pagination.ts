@@ -1,4 +1,4 @@
-import { rowCanContinue, rowSplitPolicy } from './row-split-policy';
+import { deferHwpFrameStart, rowCanContinue, rowSplitPolicy } from './row-split-policy';
 import type { EditorView } from '@tiptap/pm/view';
 import { DOMSerializer, type Node as ModelNode } from '@tiptap/pm/model';
 import { matchingHwpSplitRow, splitRowPartsForBody, splitRowTailHeight } from './hwp-split-row-minimum';
@@ -110,7 +110,13 @@ export function paginateCellRow(view: EditorView, row: HTMLTableRowElement, rowP
     const flowRow = (current: HTMLTableRowElement, pos: number, offset: number, outerBefore = 0, outerAfter = 0): number | null => {
       let prefix = 0;
       const bodyHeight = g.height - g.top - g.bottom;
-      if (rowSplitPolicy(current.dataset) === 'avoid' && current.getBoundingClientRect().height / g.scale > bodyHeight + .5) {
+      const bounds = current.getBoundingClientRect();
+      const naturalTop = naturalY(bounds.top);
+      const rowTop = naturalTop + g.extra + offset;
+      const rowPage = Math.max(0, Math.floor((rowTop - g.top + .5) / stride));
+      if (bounds.height / g.scale > bodyHeight + .5 &&
+          (rowSplitPolicy(current.dataset) === 'avoid' || current === row &&
+            deferHwpFrameStart(current, rowPage * stride + g.height - g.bottom - reserve(rowPage) - rowTop, g.scale))) {
         const table = current.closest('table')!;
         // A collapsed border puts the first row inside the table's outer edge.
         // Do not mistake that inset for preceding body content on an empty page.
@@ -120,7 +126,7 @@ export function paginateCellRow(view: EditorView, row: HTMLTableRowElement, rowP
         while (headerEnd < rows.length && rows[headerEnd].cells.length && [...rows[headerEnd].cells].every(cell => cell.tagName === 'TH')) headerEnd++;
         const headerHeight = headerEnd && rows.indexOf(current) >= headerEnd
           ? (rows[headerEnd - 1].getBoundingClientRect().bottom - rows[0].getBoundingClientRect().top) / g.scale : 0;
-        const top = naturalY(current.getBoundingClientRect().top) - inset + g.extra + offset;
+        const top = rowTop - inset;
         const page = Math.max(0, Math.floor((top - g.top + .5) / stride));
         const start = page * stride + g.top + Math.max(headerHeight, g.repeatAt?.(page) ?? 0) + outerBefore;
         if (top > start + .5) {
@@ -131,7 +137,6 @@ export function paginateCellRow(view: EditorView, row: HTMLTableRowElement, rowP
           offset += prefix;
         }
       }
-      const naturalTop = naturalY(current.getBoundingClientRect().top);
       const startPage = Math.max(0, Math.floor((naturalTop + g.extra + offset - g.top + .5) / stride));
       const minHeight = cssPixels(current.style.height) ?? 0;
       const sourceCells = [...current.cells];
