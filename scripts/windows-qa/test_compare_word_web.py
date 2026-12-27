@@ -38,6 +38,20 @@ class Anchors(unittest.TestCase):
             "wordLineStarts": 1, "beforeSharedLineStarts": 0, "afterSharedLineStarts": 1,
         })
 
+    def test_each_conversion_has_its_own_word_reference(self):
+        old = line("12345") + line("678901", 5, 11)
+        new = line("12345678901", 20)
+        moved = line("abcdefghijk")
+        repeated = line("zyxwvutsrqp")
+        report = tools["common_anchors"](
+            [new, moved, repeated], [old, line("abcdefghijk", 10), repeated],
+            [new, moved, repeated], [old, moved, repeated, repeated])
+        self.assertEqual(report, {
+            "anchors": 2, "beforeWithin3pt": 1, "afterWithin3pt": 2, "gained": 1, "lost": 0,
+            "beforeWordLineStarts": 1, "wordLineStarts": 0,
+            "beforeSharedLineStarts": 1, "afterSharedLineStarts": 0,
+        })
+
 
 if __name__ == "__main__":
     unittest.main()

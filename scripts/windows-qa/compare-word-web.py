@@ -48,22 +48,32 @@ def within_tolerance(u, v):
     return u[0] == v[0] and abs(u[1] - v[1]) <= 3 and abs(u[2] - v[2]) <= 3
 
 
-def common_anchors(reference, before, after):
-    """Keep a fixed denominator even when words move across a page boundary."""
+def common_anchors(reference, before, after, previous_reference=None):
+    """Compare a fixed set of tokens, optionally using two generations of DOCX.
+
+    A new HWP conversion also changes what Word prints. Compare each Studio
+    output against its own Word export, counting only tokens unique in every
+    output. The Word line starts in that intersection can still differ.
+    """
     a, b, c = index(reference), index(before), index(after)
-    shared = [(p, b[key], c[key]) for key, p in a.items() if p and b.get(key) and c.get(key)]
-    hits = [(within_tolerance(p, old), within_tolerance(p, new)) for p, old, new in shared]
-    starts = [(old[3], new[3]) for p, old, new in shared if p[3]]
-    return {
+    prior = a if previous_reference is None else index(previous_reference)
+    shared = [(prior[key], b[key], p, c[key]) for key, p in a.items()
+              if p and b.get(key) and c.get(key) and prior.get(key)]
+    hits = [(within_tolerance(r0, old), within_tolerance(r1, new))
+            for r0, old, r1, new in shared]
+    result = {
         "anchors": len(shared),
         "beforeWithin3pt": sum(old for old, _ in hits),
         "afterWithin3pt": sum(new for _, new in hits),
         "gained": sum(new and not old for old, new in hits),
         "lost": sum(old and not new for old, new in hits),
-        "wordLineStarts": len(starts),
-        "beforeSharedLineStarts": sum(old for old, _ in starts),
-        "afterSharedLineStarts": sum(new for _, new in starts),
+        "wordLineStarts": sum(r1[3] for _, _, r1, _ in shared),
+        "beforeSharedLineStarts": sum(r0[3] and old[3] for r0, old, _, _ in shared),
+        "afterSharedLineStarts": sum(r1[3] and new[3] for _, _, r1, new in shared),
     }
+    if previous_reference is not None:
+        result["beforeWordLineStarts"] = sum(r0[3] for r0, _, _, _ in shared)
+    return result
 
 
 def compare(reference, studio):
@@ -101,7 +111,11 @@ def main():
     parser.add_argument("studio", type=Path, help="Directory of <id>.pdf Studio exports")
     parser.add_argument("ids", nargs="*", help="Optional basenames without extension")
     parser.add_argument("--before", type=Path, help="Optional previous Studio exports for a three-way comparison")
+    parser.add_argument("--before-word", type=Path,
+                        help="Word exports of the previous DOCX files when the conversion also changed")
     args = parser.parse_args()
+    if args.before_word is not None and args.before is None:
+        parser.error("--before-word requires --before")
     manifest = Path(__file__).with_name("public-sources.json")
     ids = args.ids or [item["id"] for item in json.loads(manifest.read_text("utf-8"))["word"]]
     result = {}
@@ -112,7 +126,8 @@ def main():
         reference, current = read_pdf(args.word / name), read_pdf(args.studio / name)
         result[key] = compare(reference, current)
         if args.before is not None:
-            result[key]["common"] = common_anchors(reference, read_pdf(args.before / name), current)
+            prior = read_pdf(args.before_word / name) if args.before_word is not None else None
+            result[key]["common"] = common_anchors(reference, read_pdf(args.before / name), current, prior)
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
