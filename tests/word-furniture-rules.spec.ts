@@ -122,3 +122,51 @@ test('invalid drawing coordinates and colours cannot enter story styling', async
   });
   expect(rejected.every(Boolean)).toBe(true);
 });
+
+// A forced renderer scale exercises Blink's fractional inline widths. Merely
+// changing devicePixelRatio through viewport emulation leaves them unchanged.
+test('a right tab keeps both page fields on one line at 150% density', async ({ playwright, baseURL, channel }) => {
+  const browser = await playwright.chromium.launch({ channel, args: ['--force-device-scale-factor=1.5'] });
+  try {
+    const page = await browser.newPage({ baseURL, viewport: null });
+    await page.goto('/');
+    const result = await page.evaluate(async () => {
+      const { layoutStoryTabs } = await import('/src/furniture-layout.ts');
+      const story = document.body.appendChild(document.createElement('div'));
+      story.className = 'document-furniture print-header';
+      story.style.cssText = 'position:absolute;inset:0 auto auto 0;width:672px';
+      story.innerHTML = `<p data-word-paragraph-style="Header" data-tab-stops='[{"position":672,"type":"right"}]'
+        style="width:672px;margin:0;font:10pt/16.276px Candara;text-align:center"><span>     </span>` +
+        '<span data-docx-tab="true">\t</span><span>Page </span><span data-page-number="PAGE">2</span>' +
+        '<span> of </span><span data-page-number="NUMPAGES">2</span></p>';
+      try {
+        const p = story.querySelector('p')!, original = p.dataset.tabStops;
+        const [start, end] = p.querySelectorAll<HTMLElement>('[data-page-number]');
+        const measure = () => {
+          layoutStoryTabs(story);
+          const a = start.getBoundingClientRect(), b = end.getBoundingClientRect();
+          return { dy: b.top - a.top, right: p.getBoundingClientRect().right - b.right,
+            height: p.getBoundingClientRect().height, width: p.querySelector<HTMLElement>('[data-docx-tab]')!.style.width };
+        };
+        await document.fonts.ready;
+        const first = measure(), repeated = measure();
+        start.textContent = '17';
+        end.textContent = '23';
+        const updated = measure();
+        end.previousElementSibling!.textContent = ' of a very long running title'.repeat(15);
+        const overflow = measure();
+        return { first, repeated, updated, overflow, preserved: p.dataset.tabStops === original && p.style.textAlign === 'center',
+          scale: devicePixelRatio };
+      } finally { story.remove(); }
+    });
+    if (process.platform === 'win32') expect(result.scale).toBeCloseTo(1.5, 3);
+    for (const row of [result.first, result.updated]) {
+      expect(Math.abs(row.dy)).toBeLessThan(.1);
+      expect(Math.abs(row.right)).toBeLessThan(.1);
+    }
+    expect(result.repeated).toEqual(result.first);
+    expect(result.overflow.height).toBeGreaterThan(result.first.height * 2);
+    expect(result.overflow.width).toBe('0px');
+    expect(result.preserved).toBe(true);
+  } finally { await browser.close(); }
+});

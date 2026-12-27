@@ -109,6 +109,22 @@ export function layoutStoryTabs(story: HTMLElement) {
   p.style.textAlign = 'left';
   try { layoutTabs(story); }
   finally { p.style.textAlign = alignment; }
+  // A fractional display scale can round the isolated run down and its
+  // inline boxes up. Only shorten a margin tab if one Word twip is enough
+  // to reunite the page fields. Never force the story to stay on one line.
+  const tab = tabs[tabs.length - 1];
+  const fields = p.querySelectorAll<HTMLElement>('[data-page-number]');
+  if (fields.length < 2 || !(tab.compareDocumentPosition(fields[0]) & Node.DOCUMENT_POSITION_FOLLOWING)) return;
+  const width = tab.style.width, twip = 1 / 15;
+  if (!(parseFloat(width) > twip)) return;
+  const sameLine = () => {
+    const a = fields[0].getBoundingClientRect(), b = fields[fields.length - 1].getBoundingClientRect();
+    return Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > Math.min(a.height, b.height) / 2;
+  };
+  if (!sameLine()) {
+    tab.style.width = (parseFloat(width) - twip) + 'px';
+    if (!sameLine()) tab.style.width = width;
+  }
 }
 
 /** Materialize an unambiguous source grid before table-layout:fixed runs.

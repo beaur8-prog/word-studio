@@ -53,5 +53,33 @@ class Anchors(unittest.TestCase):
         })
 
 
+class PrintScales(unittest.TestCase):
+    def test_detects_the_final_digit_even_in_a_repeated_short_header(self):
+        header = line("page2of2")
+        wrapped = header[:-1] + line("2", x=1, y=12)
+        report = tools["compare_scale"]([header, header], [header, wrapped])
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["comparedChars"], 16)
+        self.assertEqual(report["changedLineStarts"], 1)
+        self.assertEqual(report["firstChangedLine"], {"page": 2, "character": 8})
+        self.assertEqual(report["outside3pt"], 1)
+
+    def test_changed_content_and_empty_samples_cannot_pass(self):
+        compare = tools["compare_scale"]
+        self.assertFalse(compare([[]], [[]])["ok"])
+        report = compare([line("abc"), line("two")], [line("bac")])
+        self.assertEqual(report["differentTextPages"], [1, 2])
+        self.assertEqual(report["comparedChars"], 0)
+        self.assertFalse(report["ok"])
+
+    def test_each_line_transition_matters_even_inside_coordinate_tolerance(self):
+        a = line("ab")
+        b = line("a", y=-2.5) + line("b", x=1, y=2.5)
+        compare = tools["compare_scale"]
+        self.assertTrue(compare([a, a], [line("ab", x=3), line("ab", y=3)])["ok"])
+        self.assertFalse(compare([a], [line("ab", x=3.01)])["ok"])
+        self.assertFalse(compare([a], [b])["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()

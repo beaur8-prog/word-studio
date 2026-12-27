@@ -104,16 +104,55 @@ def compare(reference, studio):
     }
 
 
+def compare_scale(first, second):
+    """Compare two Studio runs, including short and repeated page fields.
+
+    Ordinal comparison is only meaningful when the drawing order is the
+    same. Flag changed pages instead of aligning unrelated characters.
+    """
+    changed, breaks, outliers, count = [], 0, 0, 0
+    first_break = None
+    max_x = max_y = 0
+    for page in range(max(len(first), len(second))):
+        if page >= min(len(first), len(second)):
+            changed.append(page + 1)
+            continue
+        a, b = first[page], second[page]
+        if [x[0] for x in a] != [x[0] for x in b]:
+            changed.append(page + 1)
+            continue
+        count += len(a)
+        for i, (u, v) in enumerate(zip(a, b)):
+            dx, dy = abs(u[1] - v[1]), abs(u[2] - v[2])
+            max_x, max_y = max(dx, max_x), max(dy, max_y)
+            if max(dx, dy) > 3:
+                outliers += 1
+            if i and (abs(u[2] - a[i - 1][2]) > 4) != (abs(v[2] - b[i - 1][2]) > 4):
+                breaks += 1
+                if first_break is None:
+                    first_break = {"page": page + 1, "character": i + 1}
+    return {
+        "pages": [len(first), len(second)], "differentTextPages": changed,
+        "comparedChars": count, "changedLineStarts": breaks, "firstChangedLine": first_break,
+        "outside3pt": outliers, "maxXpt": round(max_x, 3), "maxYpt": round(max_y, 3),
+        "ok": bool(count) and not (changed or breaks or outliers),
+    }
+
+
 def main():
     logging.getLogger("pdfminer").setLevel(logging.ERROR)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("word", type=Path, help="Directory of <id>.pdf Word exports")
+    parser.add_argument("word", type=Path, help="Directory of Word exports or first Studio scale with --check-scale")
     parser.add_argument("studio", type=Path, help="Directory of <id>.pdf Studio exports")
     parser.add_argument("ids", nargs="*", help="Optional basenames without extension")
     parser.add_argument("--before", type=Path, help="Optional previous Studio exports for a three-way comparison")
     parser.add_argument("--before-word", type=Path,
                         help="Word exports of the previous DOCX files when the conversion also changed")
+    parser.add_argument("--check-scale", action="store_true",
+                        help="Check all extracted letters and digits across two Studio print scales")
     args = parser.parse_args()
+    if args.check_scale and args.before is not None:
+        parser.error("--check-scale takes only the two Studio outputs")
     if args.before_word is not None and args.before is None:
         parser.error("--before-word requires --before")
     manifest = Path(__file__).with_name("public-sources.json")
@@ -124,11 +163,16 @@ def main():
             parser.error("Expected PDF basenames only")
         name = key + ".pdf"
         reference, current = read_pdf(args.word / name), read_pdf(args.studio / name)
+        if args.check_scale:
+            result[key] = compare_scale(reference, current)
+            continue
         result[key] = compare(reference, current)
         if args.before is not None:
             prior = read_pdf(args.before_word / name) if args.before_word is not None else None
             result[key]["common"] = common_anchors(reference, read_pdf(args.before / name), current, prior)
     print(json.dumps(result, ensure_ascii=False, indent=2))
+    if args.check_scale and not all(item["ok"] for item in result.values()):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
