@@ -32,11 +32,12 @@ type Run = NonNullable<ReturnType<typeof readRun>>;
 function readCell(p: Element) {
   if (p.getAttributeNS(hwpSourceSpacesNamespace, 'fixed') !== '1') return;
   const source = parseHwpSourceWrap(p.getAttributeNS(hwpSourceSpacesNamespace, 'wrap'));
-  const measure = source?.cellWidth;
+  const measure = source?.cellWidth ?? source?.nestedMeasure;
   if (!measure || !source || source.ends.length < 2 || source.ends.length > 16 ||
       source.splitCell || source.columnCellHeight || source.expandedRowHeight) return;
   const cell = p.parentElement, table = cell?.parentElement?.parentElement;
   if (cell?.localName !== 'tc' || table?.localName !== 'tbl' ||
+      (source.nestedMeasure && table.parentElement?.localName !== 'tc') ||
       val(child(child(table, 'tblPr'), 'tblLayout'), 'type') !== 'fixed') return;
   const tc = child(cell, 'tcPr'), width = child(tc, 'tcW'), margins = child(tc, 'tcMar');
   const props = child(p, 'pPr'), indent = child(props, 'ind');

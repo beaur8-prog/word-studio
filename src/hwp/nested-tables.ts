@@ -4,7 +4,7 @@ import { hwpTableGrid } from './table-grid';
 import { cellParagraphCss, cellParagraphKey, physicalLineHeight, paragraphAutoSpace, sourceCellBoundsTolerance } from './paragraph-layout';
 import { hwpCellBorders, hwpCompoundBorderAttributes, hwpExplicitWhiteFill } from './cell-borders';
 import { characterScaleProperty } from '../character-scale';
-import { hwpSourceWrapAttribute } from '../hwp-text-advances';
+import { hwpSourceWrapAttribute, parseHwpSourceWrap, hwpWrapFingerprint } from '../hwp-text-advances';
 import { sourceNestedHangingScale } from './source-nested-hanging';
 const escapeAttribute = (value: string) => value.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
 
@@ -261,16 +261,42 @@ export function nestedTableGeometry(doc: HwpDocument, section: number, paragraph
       const measured = windowsMetrics && c.rowSpan === 1 && !!lines && lines <= 4 &&
         pitches.get('lines:' + key) === lines && !pitches.has('cross-page:' + key);
       const narrow = measured && c.width / 75 <= 140 && !properties.indent &&
-        (lines === 1 && /text-align:\s*center/.test(tag) && /letter-spacing:\s*-/.test(text) ||
+        (lines === 1 && /text-align:\s*center/.test(tag) && (/letter-spacing:\s*-/.test(text) || char.fontFamily === '돋움체') ||
           form === 'page' && lines > 1);
-      const hanging = measured && form === 'page' && properties.indent < 0;
-      if ((sharedRow || narrow || form === 'page' && lines) && simple && (!properties.indent || hanging) && !properties.marginLeft && !properties.marginRight &&
+      const hanging = measured && (form === 'page' ||
+        char.fontFamily === '돋움체' && c.colSpan === 1 && tag.includes(hwpSourceWrapAttribute)) && properties.indent < 0;
+      if ((sharedRow || narrow || hanging || form === 'page' && lines) && simple && (!properties.indent || hanging) && !properties.marginLeft && !properties.marginRight &&
           !c.textDirection && !/<(?:a|br|sup|sub)\b|\t/i.test(text)) {
         const native = JSON.parse(doc.getParagraphLineMetrics(section, paragraph, currentJson));
         const width = native.lines?.[0]?.width;
         if (native.stored && native.controlCount === 0 && width > 8 && width <= c.width / 75 &&
             native.lines.length === lines && native.lines.every((l: { width: number }) => l.width === width))
           tag = tag.replace(/>$/, ` data-hwp-${sharedRow || hanging || narrow ? 'fit-line' : 'nested-lines'}="${hanging ? width + properties.indent : width} ${lines}">`);
+      }
+      // The source stores the first line width before a hanging indent.
+      // Project it onto the actual rounded grid used by the nested table.
+      // Keep it separate from top-level and floating-cell measurements.
+      if (path.length === 2 && simple && !c.textDirection && !cellPosition && !c.diagonalSlash && !c.diagonalBackSlash &&
+          (char.fontFamily === '돋움체' || char.fontFamily === '맑은 고딕' && properties.indent < 0) &&
+          properties.koreanBreakUnit === 1 && properties.indent <= 0 &&
+          !/<(?:a|br|sup|sub)\b|\t/i.test(text) && !text.includes(characterScaleProperty)) {
+        const found = tag.match(/ data-hwp-source-wrap="([^"]+)"/);
+        const proof = found && parseHwpSourceWrap(found[1].replace(/&quot;/g, '"'));
+        if (found && proof && Object.keys(proof).length === 2 && proof.ends.length >= 2 && proof.ends.length <= 16) {
+          try {
+            const original = doc.getTextInCellByPath(section, paragraph, currentJson, 0, 0xffffffff);
+            const native = JSON.parse(doc.getParagraphLineMetrics(section, paragraph, currentJson));
+            const width = native.lines?.[0]?.width;
+            const rounded = columns.slice(c.col, c.col + c.colSpan).reduce((sum, n) => sum + Math.max(1, Math.round(n)), 0);
+            const body = width + properties.indent + rounded - c.width / 75;
+            if (hwpWrapFingerprint(original) === proof.fingerprint && native.stored && native.controlCount === 0 && width > 0 &&
+                native.lines.length === proof.ends.length && native.lines.every((l: { width: number }) => l.width === width) &&
+                Math.abs(rounded - c.width / 75) <= .5 * c.colSpan + .1 && body >= 12 && body <= rounded && rounded <= 10000) {
+              proof.nestedMeasure = { outer: rounded, text: Math.round(body * 1000) / 1000 };
+              tag = tag.replace(found[0], ' ' + hwpSourceWrapAttribute + '="' + escapeAttribute(JSON.stringify(proof)) + '"');
+            }
+          } catch { /* Absent source metrics leave the existing wrap untouched. */ }
+        }
       }
       const tableSpaces = tag.includes('data-hwp-inline-table-spaces="true"');
       return paragraphAutoSpace(style(tag, css + (tableSpaces ? 'line-height:0.1pt;' : '')), properties);

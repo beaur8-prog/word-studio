@@ -645,15 +645,24 @@ function tryMixedColumnPair(paragraph: HTMLElement, text: string, cut: number, p
 // fixed columns to pixels, and conversion.ts can reclaim .75 px per side
 // in a compact form. Neither allowance permits a resized paragraph.
 function measuredWindowsCell(p: HTMLElement, cell: HTMLTableCellElement, width: NonNullable<HwpSourceWrap['cellWidth']>,
-  cellBox: DOMRect, box: DOMRect) {
+  cellBox: DOMRect, box: DOMRect, nested = false) {
   const table = cell.closest('table');
-  if (!table || !fixedSingleLineTable(table) || !useWindowsHwpMetrics() ||
-      cell.rowSpan !== 1 || cell.tagName !== 'TD' || (cell.colSpan > 1 && cell.parentElement?.children.length !== 1) ||
-      getComputedStyle(table).borderCollapse !== 'collapse' || p.hasAttribute('data-print-soft-end') ||
+  if (!table || !useWindowsHwpMetrics() || cell.tagName !== 'TD') return;
+  if (nested) {
+    const owner = table.parentElement?.closest('table');
+    if (!owner || !fixedSingleLineTable(owner) || table.dataset.wordTableLayout === 'autofit' ||
+        table.dataset.wordTableWidthAuto === 'true' || getComputedStyle(table).tableLayout !== 'fixed' ||
+        !table.querySelector(':scope > colgroup > col')) return;
+  } else if (!fixedSingleLineTable(table) || cell.rowSpan !== 1 ||
+      (cell.colSpan > 1 && cell.parentElement?.children.length !== 1)) return;
+  if (getComputedStyle(table).borderCollapse !== 'collapse' || p.hasAttribute('data-print-soft-end') ||
       p.querySelector('[data-hwp-source-advance-run]') || !p.hasAttribute('data-exact-line-height')) return;
   const css = getComputedStyle(p);
-  if (!/^(?:돋움체|DotumChe)$/i.test(css.fontFamily.split(',')[0].replace(/["']/g, '').trim()) ||
-      !['left', 'justify'].includes(css.textAlign) || css.direction !== 'ltr' ||
+  const family = css.fontFamily.split(',')[0].replace(/["']/g, '').trim();
+  const hanging = nested && /^(?:맑은 고딕|Malgun Gothic)$/i.test(family) && parseFloat(css.textIndent) < 0 &&
+    p.dataset.hwpCellTerminal === 'true' && css.textAlign === 'justify' && cell.colSpan === 1 && cell.rowSpan === 1;
+  if ((!hanging && !/^(?:돋움체|DotumChe)$/i.test(family)) ||
+      (!['left', 'justify'].includes(css.textAlign) && !(nested && css.textAlign === 'center')) || css.direction !== 'ltr' ||
       css.writingMode !== 'horizontal-tb' || css.transform !== 'none') return;
   const precision = .05 + 1 / 15 + 2 / 64;
   const c = getComputedStyle(cell);
@@ -674,6 +683,9 @@ function measuredWindowsCell(p: HTMLElement, cell: HTMLTableCellElement, width: 
   const size = parseFloat(visible.fontSize);
   const ctx = document.createElement('canvas').getContext('2d');
   if (!ctx || !Number.isFinite(size) || size <= 0) return;
+  // The proportional face can use an earlier, witnessed break if it
+  // fits at its normal advances. Never apply bitmap tracking to it.
+  if (hanging) return { nested, preserveAdvances: true as const };
   const font = visible.fontSize + ' ' + css.fontFamily;
   ctx.font = font;
   const em = ctx.measureText('가').width, space = ctx.measureText(' ').width;
@@ -692,18 +704,18 @@ function measuredWindowsCell(p: HTMLElement, cell: HTMLTableCellElement, width: 
     ctx.font = '700 ' + font;
     return ctx.measureText(value).width - regular === value.length;
   };
-  return { width: box.width, indent: Math.min(0, parseFloat(css.textIndent) || 0), size, family: css.fontFamily,
-    rounding: Math.max(0, em - size), boldAddsPixel };
+  return { width: box.width, indent: Math.min(0, parseFloat(css.textIndent) || 0), size, family: css.fontFamily, nested,
+    rounding: Math.max(0, em - size), boldAddsPixel, preserveAdvances: false as const };
 }
 
 // Only take back excess advance on an overflowing stored line, bounded by
 // the measured bitmap rounding and a single spacing twip. Explicit original
 // run styling is retained. tryWrap validates every offset, cell, row and ink
 // box afterwards, or discards the complete trial.
-function fitWindowsCellLines(lines: HTMLElement[], measure: NonNullable<ReturnType<typeof measuredWindowsCell>>) {
+function fitWindowsCellLines(lines: HTMLElement[], measure: Extract<ReturnType<typeof measuredWindowsCell>, { preserveAdvances: false }>) {
   // Each line is a separate no-wrap box. Reading their widths together
   // avoids laying the whole table out again after each run is wrapped.
-  const changes: { node: Text; spacing: number; gap: number }[] = [];
+  const changes: { node: Text; spacing: number; gap: number; tail?: number }[] = [];
   for (const [index, line] of lines.entries()) {
     const room = measure.width - (index ? 0 : measure.indent);
     const excess = line.getBoundingClientRect().width - room;
@@ -734,18 +746,29 @@ function fitWindowsCellLines(lines: HTMLElement[], measure: NonNullable<ReturnTy
     const rest = Math.max(0, needed - delta * count);
     const spaces = runs.reduce((n, run) => n + (run.node.data.match(/ /g)?.length ?? 0), 0);
     if (rest > 1 / 64 && !spaces) return false;
-    const gap = rest > 1 / 64 ? rest / spaces : 0;
+    // A single trailing space at a break may hang outside the ink. Use
+    // only its measured spare width before tightening any internal spaces.
+    const last = runs.at(-1);
+    const tail = measure.nested && index + 1 < lines.length && last && last.node.data.endsWith(' ') &&
+      rest > 1 / 64 && rest <= measure.size / 8 && measure.size / 2 + last.base - delta - rest > 0 ? rest : 0;
+    const gap = !tail && rest > 1 / 64 ? rest / spaces : 0;
     if (gap && (gap > measure.size / 8 || runs.some(({ node, base }) =>
         node.data.includes(' ') && measure.size / 2 + base - delta - gap < measure.size / 4))) return false;
     for (const { node, base, bold } of runs)
-      changes.push({ node, spacing: base - delta - (bold ? boldDelta : 0), gap });
+      changes.push({ node, spacing: base - delta - (bold ? boldDelta : 0), gap, tail: node === last?.node ? tail : 0 });
   }
-  for (const { node, spacing, gap } of changes) {
+  for (const { node, spacing, gap, tail } of changes) {
     const span = document.createElement('span');
     span.style.letterSpacing = `${spacing}px`;
     if (gap) span.style.wordSpacing = `${-gap}px`;
     node.replaceWith(span);
     span.append(node);
+    if (tail) {
+      const end = document.createElement('span');
+      end.style.wordSpacing = `${-tail}px`;
+      end.append(node.splitText(node.length - 1));
+      span.append(end);
+    }
   }
   return true;
 }
@@ -778,6 +801,8 @@ function restoreColumnEndSpacing(paragraph: HTMLElement) {
 
 function tryWrap(paragraph: HTMLElement, reference: HwpSourceWrap, sourceBreaks: number[], range: Range,
   { fragment = false, explicit = false, preserveMatchingBreaks = false, transparentBody = false } = {}) {
+  if (reference.nestedMeasure && !fragment && !explicit && useWindowsHwpMetrics())
+    reference = { ...reference, cellWidth: reference.nestedMeasure };
   const terminal = !fragment && !!reference.cellWidth && paragraph.dataset.hwpCellTerminal === 'true';
   const column = reference.columnWidth !== undefined;
   const columnCell = reference.columnCellHeight !== undefined;
@@ -797,7 +822,8 @@ function tryWrap(paragraph: HTMLElement, reference: HwpSourceWrap, sourceBreaks:
   let roundedCellMeasure = false;
   const bitmap = !fragment && !explicit && !columnCell && !column && reference.cellWidth &&
     parent instanceof HTMLTableCellElement && !preserveMatchingBreaks
-    ? measuredWindowsCell(paragraph, parent, reference.cellWidth, parentBox, paragraphBox) : undefined;
+    ? measuredWindowsCell(paragraph, parent, reference.cellWidth, parentBox, paragraphBox, !!reference.nestedMeasure) : undefined;
+  if (reference.nestedMeasure && !bitmap) return false;
   const mergedTerminal = terminal && !explicit && !column && !columnCell && reference.cellWidth &&
     parent instanceof HTMLTableCellElement && fullRowTerminal(parent, reference.cellWidth, parentBox, paragraphBox);
   if (bitmap || mergedTerminal) {
@@ -893,7 +919,10 @@ function tryWrap(paragraph: HTMLElement, reference: HwpSourceWrap, sourceBreaks:
     if (!oldRects.length) return false;
     terminalBounds = {
       left: Math.max(parentBox.left - .5, Math.min(...oldRects.map(rect => rect.left))),
-      right: Math.min(parentBox.right + .5, Math.max(...oldRects.map(rect => rect.right))),
+      // A shorter previous word is not the edge of a measured nested
+      // cell. The final test below checks every glyph inside both edges.
+      right: bitmap?.nested ? Math.min(parentBox.right, paragraphBox.right) :
+        Math.min(parentBox.right + .5, Math.max(...oldRects.map(rect => rect.right))),
       top: Math.max(parentBox.top - .5, Math.min(...oldRects.map(rect => rect.top))),
       bottom: Math.min(parentBox.bottom + .5, Math.max(...oldRects.map(rect => rect.bottom))),
     };
@@ -944,7 +973,7 @@ function tryWrap(paragraph: HTMLElement, reference: HwpSourceWrap, sourceBreaks:
       if (line instanceof HTMLSpanElement) line.style.display = 'contents';
   }
   paragraph.replaceChildren(projectedLines);
-  if (bitmap && !fitWindowsCellLines([...paragraph.querySelectorAll<HTMLElement>(':scope > span')], bitmap)) {
+  if (bitmap && !bitmap.preserveAdvances && !fitWindowsCellLines([...paragraph.querySelectorAll<HTMLElement>(':scope > span')], bitmap)) {
     restore(); return false;
   }
   if (terminalMetrics) {
@@ -983,6 +1012,9 @@ function tryWrap(paragraph: HTMLElement, reference: HwpSourceWrap, sourceBreaks:
   }
   const envelope = terminalBounds ?? columnBounds ?? { left: parentBox.left - .5, right: parentBox.right + .5,
     top, bottom: paragraphBox.bottom + .5 };
+  if (bitmap?.nested && !terminalMetrics && !horizontalInkFits(paragraph, range, parentBox)) {
+    restore(); return false;
+  }
   const crossesEnvelope = boxes.some(rect => rect.left < envelope.left || rect.right > envelope.right ||
     rect.top < envelope.top || rect.bottom > envelope.bottom) ||
     (terminalMetrics ? !horizontalInkFits(paragraph, range, { left: terminalMetrics.inkLeft, right: Math.min(parentBox.right, paragraphBox.right) })
