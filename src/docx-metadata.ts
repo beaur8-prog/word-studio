@@ -35,6 +35,7 @@ import { encodeHwpCellRasterFill, hwpCellRasterFillAttribute, hwpCellRasterSourc
 import { tableAnchor, tableWrapFits, paragraphTableNamespace } from './table-anchor';
 import { hwpInlineTableBottom, hwpInlineTableBottomAttribute, hwpInlineTableTop, hwpInlineTableTopAttribute, hwpKeptTablePage, hwpTableTopGap } from './table-anchor-data';
 import { cssPixels, encodeHwpCellLine, hwpCellLineNamespace, parseHwpCellLine } from './hwp-cell-line';
+import { restoreHwpWordTracking } from './hwp-word-cell-tracking';
 import { hwpSourceSpacesAttribute, hwpSourceSpacesNamespace, hwpSourceWrapAttribute, parseHwpSourceWrap } from './hwp-text-advances';
 import { encodeHwpBodyLine, hwpBodyLineNamespace, parseHwpBodyLine } from './hwp-body-line';
 const parse = (text: string) => new DOMParser().parseFromString(text, 'application/xml');
@@ -101,6 +102,7 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
   // carrier is not an authored blank line. Keep it if an external editor has
   // added content, a bookmark, section settings or changed its geometry.
   for (const p of all(body, 'p')) {
+    restoreHwpWordTracking(p);
     const props = child(p, 'pPr'), run = child(props, 'rPr');
     if (val(child(props, 'pStyle')) !== TABLE_END_STYLE || p.parentElement?.localName !== 'body' ||
       p.previousElementSibling?.localName !== 'tbl' || p.nextElementSibling && p.nextElementSibling.localName !== 'sectPr' ||

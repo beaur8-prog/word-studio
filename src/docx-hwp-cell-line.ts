@@ -8,10 +8,17 @@ import { wordReflectionXmlAttributes } from './word-reflection';
 /** Standard spacing carries the current measured single/multi-line geometry.
  * Ignorable metadata retains the original live HWP spacing policy locally. */
 export class HwpCellParagraph extends Paragraph {
-  constructor(options: IParagraphOptions, private readonly policy?: string, private readonly bodyPolicy?: string,
+  private readonly keepWords: boolean;
+  constructor(options: IParagraphOptions & { wordBreak?: unknown }, private readonly policy?: string, private readonly bodyPolicy?: string,
     private readonly autoSpacing?: { de?: unknown; dn?: unknown }, private readonly textAlignment?: unknown,
     private readonly paragraphReflection?: unknown, private readonly sourceSpaces = false, private readonly sourceWrap?: unknown,
-    private readonly inlineTableSpaces = false) { super(options); }
+    private readonly inlineTableSpaces = false) {
+    // docx 9.x emits w:wordWrap=0 for its true option and omits false.
+    // Word uses 0 for Korean character breaks, 1 for word boundaries.
+    const { wordBreak, ...rest } = options;
+    super(wordBreak === 'normal' || wordBreak === 'keep-all' ? { ...rest, wordWrap: true } : rest);
+    this.keepWords = wordBreak === 'keep-all';
+  }
   prepForXml(context: Parameters<Paragraph['prepForXml']>[0]) {
     const result = super.prepForXml(context), children = result?.['w:p'];
     // docx 9.x emits wordWrap before tabs. CT_PPr requires tabs first;
@@ -20,6 +27,7 @@ export class HwpCellParagraph extends Paragraph {
     if (Array.isArray(properties)) {
       const wrap = properties.findIndex((entry: any) => entry && 'w:wordWrap' in entry);
       const tabs = properties.findIndex((entry: any) => entry && 'w:tabs' in entry);
+      if (wrap >= 0 && this.keepWords) properties[wrap]['w:wordWrap'] = [{ _attr: { 'w:val': '1' } }];
       if (wrap >= 0 && tabs > wrap) properties.splice(wrap, 0, properties.splice(tabs, 1)[0]);
     }
     const automatic = [['w:autoSpaceDE', this.autoSpacing?.de], ['w:autoSpaceDN', this.autoSpacing?.dn]]

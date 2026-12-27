@@ -27,7 +27,8 @@ for (const context of ['body', 'ordinary', 'nested']) for (const unit of [0, 1])
         finally { session.close(); }
       };
       let doc = await read(new File([new Uint8Array(bytes)], 'wrap.' + format));
-      const original = doc, states = [];
+      const original = doc, states = [], policies: (string | null)[] = [];
+      const { default: JSZip } = await import('/node_modules/.vite/deps/jszip.js');
       for (let save = 0; save < (unit === 0 ? 5 : 3); save++) {
         const html = generateHTML(doc.content, editorExtensions), layout = await createPrintLayout(html, doc.page);
         try {
@@ -49,17 +50,26 @@ for (const context of ['body', 'ordinary', 'nested']) for (const unit of [0, 1])
             lines: lines.map(l => l.text), breaks: p.querySelectorAll('br').length });
         } finally { layout.dispose(); }
         if (save < 2) {
-          const loaded = await importFile(new File([await exportDocx(doc)], 'again.docx'));
+          const saved = await exportDocx(doc);
+          const zip = await JSZip.loadAsync(await saved.arrayBuffer());
+          const xml = await zip.file('word/document.xml')!.async('string');
+          const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+          const main = new DOMParser().parseFromString(xml, 'application/xml');
+          const target = [...main.getElementsByTagNameNS(W, 'p')].find(p => p.textContent === text)!;
+          policies.push(target.getElementsByTagNameNS(W, 'wordWrap')[0]?.getAttributeNS(W, 'val') ?? null);
+          const loaded = await importFile(new File([saved], 'again.docx'));
           doc = { ...loaded.document, content: parseDocumentHtml(loaded.html!) };
         } else if (save < 4 && unit === 0) {
           const exported = await exportEditableHwp(doc, format);
           doc = await read(new File([exported.blob], 'again.' + format));
         }
       }
-      return { original, states };
+      return { original, states, policies };
     }, { bytes: [...await fs.readFile(fixture.file)], text: fixture.text, unit, format });
     await test.info().attach('wrap-states', { body: Buffer.from(JSON.stringify(result.states, null, 2)), contentType: 'application/json' });
     await fs.writeFile(test.info().outputPath('wrap-states.json'), JSON.stringify(result.states, null, 2));
+    // A symmetric reader/writer error is invisible in a Studio-only round trip.
+    expect(result.policies).toEqual(Array(2).fill(unit === 0 ? '1' : '0'));
     for (const state of result.states) {
       expect(state.text).toBe(fixture.text); expect(state.breaks).toBe(0);
       expect(state.wordBreak).toBe(unit === 0 ? 'keep-all' : 'normal');
@@ -97,7 +107,7 @@ test('DOCX word-wrap booleans inherit through styles and a direct edit overrides
     const xml = await originalZip.file('word/document.xml')!.async('string');
     const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
     const originalDom = new DOMParser().parseFromString(xml, 'application/xml');
-    const off = [...originalDom.getElementsByTagNameNS(W, 'wordWrap')].map(e => e.getAttributeNS(W, 'val'));
+    const keep = [...originalDom.getElementsByTagNameNS(W, 'wordWrap')].map(e => e.getAttributeNS(W, 'val'));
     const propertyOrder = [...originalDom.getElementsByTagNameNS(W, 'pPr')[0].children].map(e => e.localName);
     const variants = [];
     for (const value of ['0', 'false', 'off']) {
@@ -118,12 +128,12 @@ test('DOCX word-wrap booleans inherit through styles and a direct edit overrides
       const root = document.createElement('div'); root.innerHTML = loaded.html!;
       variants.push({ value, styles: [...root.querySelectorAll('p')].map(p => p.style.wordBreak) });
     }
-    return { off, variants, propertyOrder };
+    return { keep, variants, propertyOrder };
   });
-  expect(result.off).toEqual(['0', '0']);
+  expect(result.keep).toEqual(['1', '1']);
   expect(result.propertyOrder.indexOf('tabs')).toBeGreaterThanOrEqual(0);
   expect(result.propertyOrder.indexOf('tabs')).toBeLessThan(result.propertyOrder.indexOf('wordWrap'));
-  for (const variant of result.variants) expect(variant.styles).toEqual(['keep-all', 'normal']);
+  for (const variant of result.variants) expect(variant.styles).toEqual(['normal', 'keep-all']);
 });
 
 for (const format of ['hwp', 'hwpx']) test(`${format}: word wrapping, tabs and bookmarks survive the same paragraph restoration`, async ({ page }) => {

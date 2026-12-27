@@ -36,6 +36,7 @@ import { sanitizeImportedHtml, validImage, safeLink, RASTER_DATA } from "./docum
 import { activeHwpCellLine, cssPixels, encodeHwpCellLine, hwpCellFont, parseHwpCellLine } from './hwp-cell-line';
 import { HwpCellParagraph } from './docx-hwp-cell-line';
 import { measureHwpExportLayout } from './hwp-cell-line-export';
+import { projectHwpWordTracking } from './hwp-word-cell-tracking';
 import { columnEndRuns } from './hwp-column-runs';
 import { hwpWrapFingerprint, parseHwpSourceWrap } from './hwp-text-advances';
 import { parseHwpCellRasterFill } from './hwp-cell-raster-fill';
@@ -1193,9 +1194,6 @@ function paragraphOptions(node: JSONContent, defaultAfter = 150, measuredCellLin
       .map(m => cssPoints(m.attrs?.fontSize) ?? 0))) * 1.65 * 20);
   return {
     alignment: alignment(node.attrs?.textAlign),
-    // docx 9.x's true option emits w:wordWrap w:val="0" (disable breaking
-    // inside words); passing false omits the XML element entirely.
-    ...(node.attrs?.wordBreak === 'keep-all' ? { wordWrap: true } : {}),
     tabStops: parseTabStops(node.attrs?.tabStops).map(stop => ({ position: Math.round(stop.position * 15), type: stop.type,
       ...(['dot', 'hyphen', 'underscore'].includes(stop.leader || '') ? { leader: stop.leader } : {}) })),
     indent: {
@@ -1420,7 +1418,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
     bookmarkNames.add(alias); bookmarkAliases.set(name, alias); return alias;
   };
   const opened = new Set<string>();
-  let wroteUnanchored = false;
+  let wroteUnanchored = false, hasMeasuredWrap = false;
   const inline = async (nodes: JSONContent[], width: number, defaults: IRunOptions = {}): Promise<ParagraphChild[]> => {
     const runs: ParagraphChild[] = [];
     if (!wroteUnanchored) {
@@ -1547,6 +1545,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
         ];
         const sourceBodyLine = hwpBodyTextLine(node) ?? (context.list ? null : hwpBodyEmptyLine(node));
         const bodyLine = sourceBodyLine && Boolean(sourceBodyLine.cell) === Boolean(context.cellRun) ? sourceBodyLine : null;
+        if (node.attrs?.hwpSourceSpaces && node.attrs?.hwpSourceWrap) hasMeasuredWrap = true;
         let paragraph = paragraphOptions(node, context.list ? 75 : context.cellRun ? 0 : 150, cellLineHeights.get(node), bodyLine);
         // Word normally allocates a full interline advance to the final line.
         // The HWP reader used just the glyph height before this explicit break.
@@ -1627,6 +1626,8 @@ export async function exportDocx(document: StudioDocument, { interactive = false
         output.push(
           new HwpCellParagraph({
             ...paragraph,
+            wordBreak: node.attrs?.wordBreak ??
+              (node.content?.some(r => r.type === 'text' && /[가-힣]/u.test(r.text ?? '')) ? 'normal' : undefined),
             children: runs,
             ...(context.cellRun ? { run: { ...context.cellRun, ...paragraph.run } } : {}),
             ...(node.type === "heading"
@@ -2160,7 +2161,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
   ]));
   const hasExactMargins = exactMargins.some(Boolean);
   if (!bookmarkNames.size && !document.comments.length && !geometries.size && !textBoxes.length &&
-      groups.length === 1 && !page.wordBackground && !explicitNoWrapTrailSpaces && !hasExactPaper && !hasExactMargins && !hwpFootnoteLayouts.size) return blob;
+      groups.length === 1 && !page.wordBackground && !explicitNoWrapTrailSpaces && !hasExactPaper && !hasExactMargins && !hasMeasuredWrap && !hwpFootnoteLayouts.size) return blob;
   // docx 9.12 emits resolution metadata only for replies. Standalone comments
   // need the same standard OOXML part; use its generated paragraph IDs.
   const zip = await JSZip.loadAsync(await blob.arrayBuffer());
@@ -2213,8 +2214,9 @@ export async function exportDocx(document: StudioDocument, { interactive = false
       if (changed) zip.file(name, new XMLSerializer().serializeToString(part));
     }
   }
-  if (groups.length > 1 || hasExactPaper || hasExactMargins) {
+  if (groups.length > 1 || hasExactPaper || hasExactMargins || hasMeasuredWrap) {
     const body = xml(await zip.file('word/document.xml')!.async('string'));
+    if (hasMeasuredWrap) projectHwpWordTracking(body);
     if (hasExactPaper) {
       const sectionProperties = elements(body, 'sectPr');
       if (sectionProperties.length === exactPaper.length) sectionProperties.forEach((section, index) => {

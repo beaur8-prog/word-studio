@@ -74,6 +74,10 @@ export async function docxFormat(zip: JSZip) {
   const file = zip.file('word/styles.xml');
   const styles = new DOMParser().parseFromString(file ? await file.async('string') : '<styles/>', 'application/xml');
   const byId = new Map(all(styles, 'style').map(s => [val(s, 'styleId'), s]));
+  // Older Studio packages omitted wordWrap when a paragraph already
+  // allowed Korean character breaks. Their table carrier styles predate
+  // the explicit flag and must not change existing HWP pagination.
+  const studioDefaults = byId.has('WordStudioTableGap') && byId.has('WordStudioTableAnchor');
   const normal = all(styles, 'style').find(s => val(s, 'type') === 'paragraph' && ['1', 'true', 'on'].includes(val(s, 'default')));
   const normalTable = all(styles, 'style').filter(s => val(s, 'type') === 'table' && ['1', 'true', 'on'].includes(val(s, 'default'))).at(-1);
   const defaults = all(styles, 'docDefaults')[0];
@@ -591,13 +595,15 @@ export async function docxFormat(zip: JSZip) {
         }
       }
       style.marginTop = '0px'; style.marginBottom = '0px'; style.lineHeight = 'normal';
-      // OOXML defaults to enabled; an inherited false and a direct override
-      // must both survive the same property-by-property style resolution.
+      // In the absence of w:wordWrap Word keeps Korean words together.
+      // Leave Latin and other East Asian line-breaking policies untouched.
+      const korean = !empty && /[가-힣]/u.test(p.textContent ?? '');
+      if (korean && !studioDefaults) style.wordBreak = 'keep-all';
       style.widows = '2'; style.orphans = '2';
       for (const props of paragraphProperties(p)) {
         if (!props) continue;
         const wrap = child(props, 'wordWrap');
-        if (wrap) style.wordBreak = on(wrap) ? 'normal' : 'keep-all';
+        if (wrap?.namespaceURI === W) style.wordBreak = on(wrap) ? 'keep-all' : 'normal';
         const widow = child(props, 'widowControl');
         if (widow) { style.widows = on(widow) ? '2' : '1'; style.orphans = style.widows; }
         const alignment = val(child(props, 'jc'));
