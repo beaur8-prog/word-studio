@@ -24,10 +24,10 @@ const setup = (async () => {
     return module.exports;
   };
   return { HwpDocument, ...load(sourceFile), ...load(path.join(path.dirname(sourceFile), 'paragraph-layout.ts')),
+    ...load(path.join(path.dirname(sourceFile), 'header-stories.ts')),
     ...load(path.join(path.dirname(sourceFile), 'table-position.ts')),
     ...load(path.join(path.dirname(sourceFile), 'export-grid-rows.ts')),
     ...load(path.join(path.dirname(sourceFile), 'source-table-continuation.ts')),
-    ...load(path.join(path.dirname(sourceFile), 'table-position.ts')),
     ...load(path.join(path.dirname(sourceFile), 'script-fonts.ts')),
     ...load(path.join(path.dirname(sourceFile), '../hwp-text-advances.ts')) };
 })();
@@ -1554,6 +1554,23 @@ test('one native object line preserves two complete disjoint grids with an edita
   assert.equal(anchor({}, [positions[0], { ...positions[1], page: 2 }]), undefined);
   assert.equal(anchor({getParagraphLineMetrics: () => JSON.stringify({ stored: true, controlCount: 2, lines: [{width: 345}, {width: 345}] })}), undefined);
   assert.equal(anchor({getTableProperties: () => JSON.stringify({ ...properties, hasCaption: true })}), undefined);
+  // Some readers report half the advance between two tables. Use it
+  // only if both adjacent pairs independently prove the missing gap.
+  const half = [positions[0], { ...positions[1], x: 127.5 }];
+  const template = {
+    getTextRange: () => '   ',
+    getParagraphLineMetrics: () => JSON.stringify({ stored: true, controlCount: 2, lines: [{ width: 345 }],
+      tables: [{ inline: true }, { inline: true }] }),
+    getPageControlLayout: page => JSON.stringify({ controls: positions.map((pos, controlIdx) => ({
+      ...pos, controlIdx, paraIdx: page, secIdx: 0,
+    })) }),
+    getTableCellBboxes: (_s, _p, c) => JSON.stringify(grids[c].map(b => ({ ...b, x: b.x - (c ? 85.5 : 0) }))),
+  };
+  assert.deepEqual(anchor(template, half), anchor());
+  assert.equal(anchor({ ...template, getTextRange: (_s, p) => p === 2 ? '    ' : '   ' }, half), undefined);
+  assert.equal(anchor({ ...template, getPageControlLayout: p => p ? '{"controls":[]}' : template.getPageControlLayout(p) }, half), undefined);
+  assert.equal(anchor({ ...template, getTableProperties: () => JSON.stringify({ ...properties, allowOverlap: true }) }, half), undefined);
+  assert.equal(anchor(template, [positions[0], { ...positions[1], x: 132 }]), undefined);
   const spilled = grids[1].map((b, i) => i === 3 ? { ...b, pageIndex: 2 } : b);
   assert.equal(anchor({getTableCellBboxes: (_s, _p, i) => JSON.stringify(i === 1 ? spilled : grids[0])}), undefined);
 });
@@ -1581,4 +1598,112 @@ test('bottom-wrapped column table requires matching native bounds and clear text
   assert.equal(anchor({...style,allowOverlap:true}), undefined);
   runs=[ink,{...ink,parentParaIdx:4}];assert.equal(anchor(),undefined);
   runs=[ink];controls=[owner,{...owner,controlIdx:1}];assert.equal(anchor(),undefined);
+});
+
+
+test('compact form labels recover only before-spacing verified by the complete painted cell', async () => {
+  const { sourceCompactLabelGaps } = await setup;
+  const doc = {
+    getCellParagraphCount: () => 3,
+    getCellCharPropertiesAt: () => '{"fontSize":1050}',
+    getCellParaPropertiesAt: (_s, _p, _t, _c, i) => JSON.stringify({ lineSpacingType: 'Percent',
+      lineSpacing: i ? 80 : 100, spacingBefore: i ? 14 : 0, spacingAfter: 0, headType: 'None' }),
+    getParagraphLineMetrics: (_s, _p, path) => {
+      const i = JSON.parse(path)[0].cellParaIndex;
+      return JSON.stringify({ stored: true, controlCount: 0, lines: [{ height: 14, spacing: i ? -2.8 : 0,
+        textStart: 0, textHeight: 14, verticalPosition: [0, 21, 39.2][i] }] });
+    },
+  };
+  const pitches = new Map();
+  for (const [i, y] of [53, 74, 92.2].entries()) {
+    for (const [key, value] of Object.entries({ page: 0, top: y, lines: 1, height: 14 }))
+      pitches.set(key + ':0:0:0:0:' + i, value);
+  }
+  const verify = (h, changes = {}) => sourceCompactLabelGaps({ ...doc, ...changes }, [0, 0, 0, 0], pitches,
+    { pageIndex: 0, y: 50, h }, 2, 2);
+  assert.deepEqual(verify(60), [0, 7, 7]);
+  assert.equal(verify(55), undefined);
+  assert.equal(verify(60, { getParagraphLineMetrics: () => '{"stored":false}' }), undefined);
+  pitches.set('top:0:0:0:0:2', 87);
+  assert.equal(verify(60), undefined);
+});
+
+test('a terminal HWP blank can follow a different text pitch only at a verified soft boundary', async () => {
+  const { sourceTerminalEmptyLine } = await setup;
+  const line = (position, height = 20) => ({
+    textStart: 0, height, textHeight: height, spacing: height * .6, verticalPosition: position, width: 500,
+  });
+  const measure = change => {
+    const lines = [[line(80), { ...line(112), textStart: 17 }], [line(144, 15)], [line(0)]];
+    const records = lines.map(lines => ({ stored: true, controlCount: 0, lines }));
+    const paper = { height: 240, marginTop: 40, marginBottom: 40, marginHeader: 0, marginFooter: 0, columns: [{}] };
+    const next = { pageBreakBefore: false, spacingBefore: 0 };
+    const pitches = new Map([['page:0:0', 0], ['page:0:1', 0], ['page:0:2', 1],
+      ['top:0:0', 120], ['top:0:1', 184], ['top:0:2', 40]]);
+    change?.({ records, lines, paper, next, pitches });
+    const doc = {
+      getParagraphLength: (_, i) => [30, 0, 12][i],
+      getParagraphLineMetrics: (_, i) => JSON.stringify(records[i]),
+      getPageInfo: () => JSON.stringify(paper),
+      getParaPropertiesAt: () => JSON.stringify(next),
+    };
+    return sourceTerminalEmptyLine(doc, 0, 1, pitches, 15, 24, 160);
+  };
+  assert.deepEqual(measure(), { percent: 160, font: 15, base: 24, empty: true });
+  for (const change of [
+    ({ records }) => records[0].controlCount++,
+    ({ records }) => records[2].stored = false,
+    ({ lines }) => lines[0][1].spacing++,
+    ({ lines }) => lines[1][0].height++,
+    ({ lines }) => lines[2][0].verticalPosition++,
+    ({ paper }) => paper.height -= 3,
+    ({ paper }) => paper.height += 20,
+    ({ next }) => next.pageBreakBefore = true,
+    ({ pitches }) => pitches.set('cross-page:0:0', 1),
+    ({ pitches }) => pitches.set('top:0:2', 43),
+  ]) assert.equal(measure(change), null);
+});
+
+test('a section heading stays above a continued floating table only at its measured offset', async () => {
+  const { sourceHostBeforeFloatingTable } = await setup;
+  const props = { vertRelTo: 'Para', vertAlign: 'Top', textWrap: 'TopAndBottom', horzRelTo: 'Column',
+    vertOffset: 2686, treatAsChar: false, hasCaption: false };
+  const metrics = { stored: true, controlCount: 3, lines: [{ baseline: 20.4, height: 24, spacing: 14.4, verticalPosition: 0 }],
+    tables: [{ index: 2, inline: false, outerTop: 1.88 }] };
+  const pitches = new Map([['page:0:0', 0], ['top:0:0', 94.5], ['lines:0:0', 1]]);
+  const check = ({ properties = props, native = metrics, count = 2, top = 130.3, columns = 1 } = {}) =>
+    sourceHostBeforeFloatingTable({
+      getTableProperties: () => JSON.stringify(properties),
+      getParagraphLineMetrics: () => JSON.stringify(native),
+      getTableCellBboxes: () => JSON.stringify([{ pageIndex: 0, y: top }, { pageIndex: 1, y: 94.5 }]),
+      getPageInfo: () => JSON.stringify({ marginTop: 56.7, marginHeader: 37.8, columns: Array(columns).fill({}) }),
+    }, 0, 0, 2, pitches, count);
+  assert.equal(check(), true);
+  assert.equal(check({ count: 1 }), false);
+  assert.equal(check({ native: { ...metrics, tables: [{ index: 1, inline: false }] } }), false);
+  assert.equal(check({ native: { ...metrics, stored: false } }), false);
+  assert.equal(check({ properties: { ...props, hasCaption: true } }), false);
+  assert.equal(check({ properties: { ...props, vertOffset: 5000 }, top: 161.17 }), false);
+  assert.equal(check({ top: 128 }), false);
+  assert.equal(check({ columns: 2 }), false);
+});
+
+test('a single page folio only gives up leading witnessed below the HWP footer band', async () => {
+  const { fitPageNumberFooter } = await setup;
+  const line = '<p style="font-size:8pt;line-height:16px">- <span data-page-number="PAGE">1</span> / 11 -</p>';
+  const footer = line + '<p style="line-height:16px"></p>';
+  const source = '<hp:lineseg vertpos="0" textheight="800" spacing="400"/>' +
+    '<hp:lineseg vertpos="1200" textheight="800" spacing="400"/>';
+  const fitted = fitPageNumberFooter(footer, source, 15.1);
+  assert.equal(fitted, line.replace('16px', '13px'));
+  assert.equal(fitPageNumberFooter(footer, source, 11.2), line);
+  assert.equal(fitPageNumberFooter(footer, source, 19), line);
+  assert.equal(fitPageNumberFooter(line, source, 15.1), line);
+  assert.equal(fitPageNumberFooter(footer, source.replace('1200', '1400'), 15.1), line);
+  assert.equal(fitPageNumberFooter(footer, '', 15.1), line);
+  for (const label of ['문서', '<img>', '<br>', '<span data-page-number="PAGE">2</span>']) {
+    assert.equal(fitPageNumberFooter(footer.replace('11', label), source, 15.1), line.replace('11', label));
+  }
+  const protectedLine = line + '<p id="end"></p>';
+  assert.equal(fitPageNumberFooter(protectedLine, source, 15.1), protectedLine);
 });

@@ -34,3 +34,25 @@ export function clippedShadowGroup(layer: Layer, width: number, height: number) 
   };
   return contained(layer) && hasPicture && hasClippedShadow;
 }
+
+// A text box can retain its old outline after the author adds a line,
+// even as the native clip expands. Keep the text at its original size.
+// Only grow an unrotated frame on a cloned, isolated shape when the
+// next body line independently confirms that there is room below it.
+export function restoreTextFrame(layer: Layer, top: number, bottom: number, next: number) {
+  if (layer.kind !== 'group' || layer.children?.length !== 2 ||
+      !(top >= 0 && bottom >= 0) || !Number.isFinite(next)) return;
+  const [frame, content] = layer.children, b = layer.bounds;
+  const rect = frame.ops?.length === 1 ? frame.ops[0] : undefined;
+  const lines = content.child?.children, clip = content.clip;
+  if (frame.kind !== 'leaf' || rect?.type !== 'rectangle' || rect.transform?.rotation ||
+      content.kind !== 'clipRect' || content.child?.groupKind?.kind !== 'textBox' ||
+      !clip || !lines || lines.length < 2 || lines.some(l => l.groupKind?.kind !== 'textLine') ||
+      Math.abs(b.y - rect.bbox.y) > .1 || Math.abs(b.height - rect.bbox.height) > .1 ||
+      Math.abs(b.width - rect.bbox.width) > .1 || Math.abs(clip.y - b.y - top) > .1) return;
+  const last = lines.at(-1)!.bounds;
+  const height = clip.y - b.y + clip.height + bottom;
+  if (height > b.height + 1 && height <= b.height * 1.25 && b.y + height <= next &&
+      Math.abs(last.y + last.height - clip.y - clip.height) < .1)
+    b.height = frame.bounds.height = rect.bbox.height = height;
+}

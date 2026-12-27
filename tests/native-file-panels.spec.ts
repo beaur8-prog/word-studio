@@ -80,3 +80,35 @@ test('opening a legacy backup and saving creates only an editable Word file', as
     expect(await zip.file('word/document.xml')!.async('string')).toContain('legacy content');
   }
 });
+
+test('an immediate save captures the new document and its name together', async ({ page }) => {
+  await page.goto('/');
+  const model = await page.locator('.document-stack .ProseMirror').evaluate(async root => {
+    const { defaultPage } = await import('/src/types.ts');
+    const observer = new MutationObserver(() => {
+      if (!root.textContent?.includes('newly opened')) return;
+      observer.disconnect();
+      // A key can arrive after the editor content changed but before
+      // the next React render installs the new title in the toolbar.
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, cancelable: true }));
+    });
+    observer.observe(root, { childList: true, subtree: true, characterData: true });
+    return { format: 'word-studio', version: 1, title: 'next document', page: defaultPage,
+      comments: [], updatedAt: new Date().toISOString(),
+      content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'newly opened' }] }] } };
+  });
+  const saved = page.waitForEvent('download');
+  await page.locator('input[type=file]').first().setInputFiles({
+    name: 'next document.wordstudio', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(model)),
+  });
+  const file = await saved;
+  try {
+    expect(file.suggestedFilename()).toBe('next document.docx');
+    const { default: JSZip } = await import('jszip');
+    const { readFile } = await import('node:fs/promises');
+    const zip = await JSZip.loadAsync(await readFile((await file.path())!));
+    expect(await zip.file('word/document.xml')!.async('string')).toContain('newly opened');
+  } finally {
+    await file.delete();
+  }
+});

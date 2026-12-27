@@ -10,7 +10,11 @@ const inkMeasureScale = 16;
 // Obtain the already laid-out text of each visual line. Keep the original
 // whole-run bound when a cluster crosses boxes or the order is ambiguous.
 function visualLineText(node: Text, rects: readonly DOMRect[]) {
-  if (rects.length < 2) return;
+  // Word spacing and a view-only page gap can split the very same
+  // HWP line into separate text nodes. Keep its subpixel ink descent
+  // independent of that boundary or the last line alternates pages.
+  if (rects.length === 1) return [node.data];
+  if (!rects.length) return;
   const ranges = rects.map(() => ({ start: -1, end: 0 }));
   const range = document.createRange();
   let line = 0;
@@ -100,7 +104,10 @@ export function paragraphFitBottom(paragraph: HTMLElement, suppressBottomSpacing
         context.font = `${style.fontStyle} ${style.fontWeight} ${fontSize * inkMeasureScale}px ${style.fontFamily}`;
         const measured = context.measureText(transform(line)).actualBoundingBoxDescent;
         context.font = font;
-        if (Number.isFinite(measured)) runDescent = Math.min(runDescent, (measured + 1) / inkMeasureScale);
+        if (Number.isFinite(measured)) {
+          const actual = rects.length === 1 ? runDescent : context.measureText(transform(line)).actualBoundingBoxDescent;
+          runDescent = Math.min(actual, (measured + 1) / inkMeasureScale);
+        }
       }
       const descent = Math.max(runDescent, decoration);
       // DOM and canvas round font box edges differently. At a verified HWP

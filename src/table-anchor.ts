@@ -57,9 +57,13 @@ export function layoutTableAnchors(root: HTMLElement) {
       // An enlarged label must become ordinary flow rather than paint beyond
       // the paper or trap the following text in an unusably narrow strip.
       const following = tableFollowingParagraph(target);
-      if (!following || !tableWrapFits(anchor, table.getBoundingClientRect().width / scale, width) || table.getBoundingClientRect().height / scale > paper.height / scale) continue;
+      const column = anchor.horizontal === 'column';
+      if (column && parent.dataset.columnCount !== '2') continue;
+      const available = column ? (width - (parseFloat(padding.columnGap) || 0)) / 2 : width;
+      if (!following || !tableWrapFits(anchor, table.getBoundingClientRect().width / scale, available) ||
+          table.getBoundingClientRect().height / scale + anchor.y > paper.height / scale) continue;
       target.classList.add('table-wrap-frame');
-      target.style.setProperty('--table-wrap-top', `${Math.max(0, parseFloat(getComputedStyle(following).marginTop) || 0)}px`);
+      target.style.setProperty('--table-wrap-top', `${anchor.y + Math.max(0, parseFloat(getComputedStyle(following).marginTop) || 0)}px`);
       target.style.setProperty('--table-wrap-left', `${anchor.x}px`);
       target.style.setProperty('--table-wrap-right', `${anchor.right}px`);
       target.style.setProperty('--table-wrap-bottom', `${anchor.bottom}px`);

@@ -172,7 +172,7 @@ export function HwpReader({ file, onClose, onOpen, onEdit, android = false, onIm
       const key = event.key.toLowerCase();
       if (['s', 'o', 'n', 'p', 'f'].includes(key)) {
         event.preventDefault(); event.stopPropagation();
-        if (exporting) return;
+        if (exportingRef.current) return;
         if (key === 'f') { if (android) androidSearch.current?.(); else searchInput.current?.focus(); }
         else if (key === 'o') onOpen();
         else if (key === 'p') void print(false);

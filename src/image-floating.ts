@@ -91,7 +91,9 @@ export async function restoreImageGeometry(zip: JSZip, records: Map<string, Imag
           : record.geometry.hwpCellRasterFill && anchor
             ? { ns: hwpCellRasterFillNamespace, prefix: 'wscf', name: 'fill', value: cellRasterSignature(anchor) }
             : record.geometry.hwpRasterPictureBrightness
-              ? { ns: hwpCellRasterFillNamespace, prefix: 'wscf', name: 'picture', value: true } : undefined;
+              ? { ns: hwpCellRasterFillNamespace, prefix: 'wscf', name: 'picture', value: true }
+              : record.geometry.zIndex
+                ? { ns: hwpBodyFlowNamespace, prefix: 'wspf', name: 'ordered', value: true } : undefined;
       if (anchor?.localName === 'anchor' && sourceGeometry?.value !== undefined) {
         const { ns, prefix, name, value } = sourceGeometry;
         anchor.setAttributeNS('http://www.w3.org/2000/xmlns/', 'xmlns:' + prefix, ns);
@@ -211,6 +213,10 @@ export function imageFloating(value: unknown): ImageFloating | undefined {
             ),
           }
         : {}),
+      ...(Number.isInteger(data.zIndex) && data.zIndex > 0 && data.zIndex <= 0x7fffffff &&
+        data.layoutInCell === false && data.wrap.type === 0 && !data.behindDocument && !group && !paperDrawing &&
+        !hwpBodyFlow && data.horizontalPosition.relative === 'page' && data.verticalPosition.relative === 'page'
+        ? { zIndex: data.zIndex } : {}),
       behindDocument: data.behindDocument === true,
       allowOverlap: true,
       layoutInCell: data.layoutInCell !== false,
@@ -218,6 +224,10 @@ export function imageFloating(value: unknown): ImageFloating | undefined {
   } catch {
     return;
   }
+}
+
+export function floatingLayer(data: ImageFloating) {
+  return data.behindDocument ? -1 : data.zIndex ?? 1;
 }
 
 export function floatingCss(value: unknown, width: number) {
@@ -234,7 +244,7 @@ export function floatingCss(value: unknown, width: number) {
   const paperOverlay = data.layoutInCell === false && data.wrap?.type === 0 && !data.behindDocument && !data.drawingGroup &&
     horizontal.relative === "page" && vertical.relative === "page";
   const filter = hwpRasterPictureFilter(data.hwpRasterPictureBrightness ?? 0);
-  return `position:absolute;float:none;left:${left};top:${vertical.relative === "paragraph" ? (vertical.offset || 0) / 9525 : 0}px;margin:0;z-index:${data.behindDocument ? -1 : 1}${paperOverlay ? ";--table-cell-image-max-width:none" : ""}${filter ? `;filter:${filter}` : ""}`;
+  return `position:absolute;float:none;left:${left};top:${vertical.relative === "paragraph" ? (vertical.offset || 0) / 9525 : 0}px;margin:0;z-index:${floatingLayer(data)}${paperOverlay ? ";--table-cell-image-max-width:none" : ""}${filter ? `;filter:${filter}` : ""}`;
 }
 
 export function drawingFloating(drawing: Element) {
@@ -302,6 +312,10 @@ export function drawingFloating(drawing: Element) {
           Number(anchor.getAttribute(`dist${k[0].toUpperCase()}`)) || 0,
         ]),
       ),
+      // The standard relativeHeight is authoritative if Word changes
+      // the layer. Other generated images have size-derived defaults.
+      ...(anchor.getAttributeNS(hwpBodyFlowNamespace, 'ordered') === 'true'
+        ? { zIndex: Number(anchor.getAttribute('relativeHeight')) } : {}),
       behindDocument: anchor.getAttribute("behindDoc") === "1",
       layoutInCell: !["0", "false", "off"].includes(anchor.getAttribute("layoutInCell") || ""),
       ...(hwpBodyFlow ? { hwpBodyFlow } : {}),

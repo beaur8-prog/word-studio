@@ -293,6 +293,34 @@ test('a continued row measures its upper inset against the header repeated above
   expect(result).toEqual([['5px', '4px'], ['4px', '4px'], '5px']);
 });
 
+test('cell page gaps keep the calculated half-stroke insets in the live continued grid', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { layoutEditorHwpCenteredBorders } = await import('/src/hwp-centered-table-borders');
+    const root = document.createElement('div'), style = document.createElement('style');
+    root.innerHTML = '<table data-hwp-centered-borders="continuation" style="border-collapse:collapse">' +
+      '<tr><th style="padding:5px;border:2px solid"><p>heading</p></th></tr>' +
+      '<tr><td style="padding:5px;border:2px solid"><p>first</p><p>second</p></td></tr></table>';
+    const table = root.querySelector('table')!, cell = table.rows[1].cells[0], gap = document.createElement('span');
+    const measure = () => {
+      layoutEditorHwpCenteredBorders(root, style);
+      return [table.dataset.hwpCenteredBordersActive === 'true', getComputedStyle(cell).paddingTop];
+    };
+    document.body.append(root, style);
+    try {
+      const before = measure();
+      gap.className = 'pagination-cell-gap ProseMirror-widget';
+      cell.insertBefore(gap, cell.lastElementChild);
+      const during = measure();
+      gap.classList.remove('ProseMirror-widget');
+      const edited = measure();
+      gap.remove();
+      return [before, during, edited, measure()];
+    } finally { root.remove(); style.remove(); }
+  });
+  expect(result).toEqual([[true, '4px'], [true, '4px'], [false, '5px'], [true, '4px']]);
+});
+
 test('a continuing vertical merge must cover whole consecutive measured rows on both pages', async ({ page }) => {
   await page.goto('/');
   const results = await page.evaluate(async () => {
@@ -320,4 +348,79 @@ test('a continuing vertical merge must cover whole consecutive measured rows on 
     return [valid, incomplete, skipped, read()];
   });
   expect(results).toEqual([true, false, false, false]);
+});
+
+test('a carried merge keeps both the page inset and the horizontal scale of a compressed label', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { layoutEditorHwpCenteredBorders } = await import('/src/hwp-centered-table-borders');
+    const root = document.createElement('div'), style = document.createElement('style');
+    root.className = 'tiptap';
+    root.innerHTML = '<table data-hwp-centered-borders="continuation" style="border-collapse:collapse">' +
+      '<tr><th style="padding:5px;border:2px solid"><p>Heading</p></th></tr>' +
+      '<tr><td style="padding:5px;border:2px solid"><p>공통</p></td></tr>' +
+      '<tr><td style="padding:7px;border:2px solid"><p>특정업무경비</p></td></tr></table>';
+    document.body.append(root, style);
+    try {
+      const table = root.querySelector('table')!, cells = [...table.querySelectorAll('td')];
+      const label = cells[1].querySelector('p')!;
+      label.className = 'pagination-merge-label';
+      label.style.cssText = 'width:100px;transform:scaleX(.85);--pagination-label-shift:127px';
+      layoutEditorHwpCenteredBorders(root, style);
+      for (const cell of cells) {
+        const padding = getComputedStyle(cell).paddingTop;
+        cell.classList.add('pagination-merge-padding');
+        cell.style.setProperty('--pagination-cell-padding', (parseFloat(padding) + 290) + 'px');
+        cell.style.setProperty('--pagination-source-cell-padding', padding);
+      }
+      const measure = () => {
+        const box = label.getBoundingClientRect();
+        return { top: box.top - cells[1].getBoundingClientRect().top, width: box.width,
+          padding: cells.map(cell => getComputedStyle(cell).paddingTop) };
+      };
+      const placed = measure();
+      root.classList.add('pagination-measuring-cells');
+      const source = measure();
+      root.classList.remove('pagination-measuring-cells');
+      return { placed, source, next: measure() };
+    } finally { root.remove(); style.remove(); }
+  });
+  expect(result.placed.padding).toEqual(['294px', '296px']);
+  expect(result.source.padding).toEqual(['4px', '6px']);
+  expect(result.placed.width).toBeCloseTo(85, 1);
+  expect(result.source.width).toBeCloseTo(85, 1);
+  expect(result.placed.top - result.source.top).toBeCloseTo(290 + 127, 1);
+  expect(result.next).toEqual(result.placed);
+});
+
+test('a measured continuation keeps its own inset when earlier rows are missing', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { layoutEditorHwpCenteredBorders, copyHwpCenteredInsets, layoutHwpRepeatedHeaderEdge } =
+      await import('/src/hwp-centered-table-borders');
+    const root = document.createElement('div'), style = document.createElement('style');
+    root.innerHTML = '<table data-hwp-centered-borders="continuation" style="border-collapse:collapse">' +
+      '<tr><th style="padding:5px;border:2px solid"><p>header</p></th></tr>' +
+      '<tr><td style="padding:0px;border:none"><p>spacer</p></td></tr>' +
+      '<tr><td style="padding:7px;border:none"><p>body</p></td></tr></table>';
+    const table = root.querySelector('table')!;
+    document.body.append(root, style);
+    try {
+      layoutEditorHwpCenteredBorders(root, style);
+      const probe = table.cloneNode(false) as HTMLTableElement;
+      delete probe.dataset.hwpBorderScope;
+      const body = probe.createTBody();
+      for (const index of [0, 2]) {
+        const row = table.rows[index], copy = row.cloneNode(true) as HTMLTableRowElement;
+        copyHwpCenteredInsets(row, copy);
+        body.append(copy);
+      }
+      root.append(probe);
+      const inset = (t: HTMLTableElement, i: number) => getComputedStyle(t.rows[i].cells[0]).paddingTop;
+      const before = [inset(table, 1), inset(table, 2), inset(probe, 1)];
+      layoutHwpRepeatedHeaderEdge(probe, 1);
+      return [...before, inset(probe, 1), inset(table, 2)];
+    } finally { root.remove(); style.remove(); }
+  });
+  expect(result).toEqual(['0px', '7px', '7px', '6px', '7px']);
 });

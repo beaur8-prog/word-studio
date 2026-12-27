@@ -695,6 +695,11 @@ async function readDocxPage(
     margins.every((n) => Number.isFinite(n) && n >= 0 && n <= 4252)
   ) {
     page.margin = Math.round((margins[0] / (1440 / 25.4)) * 10) / 10;
+    // Equal margins use the shared value. Tenths of a millimetre can
+    // change the written twips and invalidate a measured HWP table cut.
+    // Keep the short value only if it encodes the same Word margin.
+    if (margins.every(n => n === margins[0]) && Math.round(page.margin / twipToMm) !== margins[0])
+      page.margin = margins[0] * twipToMm;
     if (margins.some((n) => n !== margins[0]))
       page.margins = { top: margins[0] * 25.4 / 1440, right: margins[1] * 25.4 / 1440, bottom: margins[2] * 25.4 / 1440, left: margins[3] * 25.4 / 1440 };
   }
@@ -1271,7 +1276,7 @@ async function imageRun(
   width = Math.max(1, floating ? width : Math.round(width * scale));
   height = Math.max(1, floating ? height : Math.round(height * scale));
   const name = String(node.attrs?.title || '그림');
-  const geometryId = floating?.polygon || floating?.drawingGroup || floating?.hwpBodyFlow || floating?.hwpPaperDrawing ||
+  const geometryId = floating?.zIndex || floating?.polygon || floating?.drawingGroup || floating?.hwpBodyFlow || floating?.hwpPaperDrawing ||
     floating?.hwpCellRasterFill || floating?.hwpRasterPictureBrightness ? `wsFloat_${crypto.randomUUID()}` : undefined;
   if (geometryId) geometries.set(geometryId, { name, geometry: floating! });
   return new ImageRun({
@@ -1859,6 +1864,13 @@ export async function exportDocx(document: StudioDocument, { interactive = false
             repeated && row.attrs?.hwpSplitRowMinimum
             ? matchingHwpSplitRow(row, columnWidths, minimum) : undefined;
           const standardHeight = minimum === null ? undefined : Math.max(1, Math.round(((splitMinimum?.fragment ?? minimum) - inset) * 15));
+          // A row height, its cell insets and its borders round in three
+          // separate DOCX units. Repeated subpixel drift can displace a
+          // whole line at the page edge. Keep the unrounded grid minimum
+          // paired with the standard Word height used for this revision.
+          const sourceMinimum = row.attrs?.hwpGridRow === true && !exact && !splitMinimum &&
+            minimum !== null && standardHeight !== undefined && standardHeight > 1
+            ? minimum + ':' + standardHeight : undefined;
           rows.push(new PreservedTableRow({
             children: cells,
             ...(cantSplit !== undefined ? { cantSplit } : {}),
@@ -1873,10 +1885,11 @@ export async function exportDocx(document: StudioDocument, { interactive = false
           preserveReserve ? row.attrs?.hwpRowReserve : undefined, !exact && cantSplit === false && row.attrs?.hwpRowIntact === true,
           cantSplit === false && !exact && minimum !== null && intactTopRow && Math.abs((intactTopRow.minimum ?? intactTopRow.height) - minimum) <= .16
             ? row.attrs?.hwpIntactTopRow : undefined,
-          splitMinimum ? JSON.stringify({ proof: splitMinimum, twips: standardHeight }) : undefined));
+          splitMinimum ? JSON.stringify({ proof: splitMinimum, twips: standardHeight }) : undefined, sourceMinimum));
         }
         const requestedAnchor = tableAnchor(node.attrs?.tableAnchor), overlayHeight = cellLineHeights.get(node);
-        const unsupportedWrap = requestedAnchor?.wrap && (!['paragraph', 'heading'].includes(nodes[nodeIndex + 1]?.type ?? '') ||
+        const unsupportedWrap = requestedAnchor?.wrap && (requestedAnchor.horizontal === 'column' && context.bodyColumns !== 2 ||
+          !['paragraph', 'heading'].includes(nodes[nodeIndex + 1]?.type ?? '') ||
           !tableWrapFits(requestedAnchor, columnWidths.reduce((a, b) => a + b, 0) / 15, width / 15));
         const anchor = requestedAnchor?.overlay && !(overlayHeight && overlayHeight > 0) || unsupportedWrap ? undefined : requestedAnchor;
         const paragraphAnchor = anchor?.reference === 'paragraph' && !anchor.wrap ? anchor : undefined;
@@ -1900,7 +1913,8 @@ export async function exportDocx(document: StudioDocument, { interactive = false
               horizontalAnchor: TableAnchorType.MARGIN, verticalAnchor: TableAnchorType.MARGIN,
               absoluteHorizontalPosition: Math.round(nestedPosition.x * 15), absoluteVerticalPosition: Math.round(nestedPosition.y * 15),
               leftFromText: 0, rightFromText: 0, topFromText: 0, bottomFromText: 0,
-            } } : anchor && !paragraphAnchor ? { float: { horizontalAnchor: anchor.horizontal === 'margin' ? TableAnchorType.MARGIN : TableAnchorType.PAGE,
+            } } : anchor && !paragraphAnchor ? { float: { horizontalAnchor: anchor.horizontal === 'column' ? TableAnchorType.TEXT :
+                anchor.horizontal === 'margin' ? TableAnchorType.MARGIN : TableAnchorType.PAGE,
               verticalAnchor: anchor.reference === 'paragraph' ? TableAnchorType.TEXT : TableAnchorType.PAGE,
               ...(anchor.horizontalAlign === 'center' ? { relativeHorizontalPosition: RelativeHorizontalPosition.CENTER }
                 : { absoluteHorizontalPosition: Math.round(anchor.x * 15) }),
@@ -2022,6 +2036,13 @@ export async function exportDocx(document: StudioDocument, { interactive = false
   ] });
   const header = async (text: string, html?: string) => new Header({ children: html ? await richBlocks(html) : [text ? new Paragraph({ ...plainFurniture, children: [documentTextRun({ text })] }) : emptyFurniture()] });
   const baseMargins = basePageMargins(page);
+  // A source HWP margin is in 1/7200 inch. Going through the rounded
+  // millimetres displayed by the editor can change the Word value by
+  // one twip and invalidate the embedded width on reopen.
+  const horizontalTwips = (side: 'left' | 'right') => {
+    const measured = activeHwpHorizontalMargin(page, side);
+    return measured === undefined ? mmToTwip(baseMargins[side]) : Math.round(measured / 5);
+  };
   sections.push(
       {
         children: children.length ? children : [new Paragraph("")],
@@ -2041,9 +2062,9 @@ export async function exportDocx(document: StudioDocument, { interactive = false
             },
             margin: {
               top: mmToTwip(baseMargins.top + (page.gutterTop ? page.gutter ?? 0 : 0)),
-              right: mmToTwip(baseMargins.right),
+              right: horizontalTwips('right'),
               bottom: mmToTwip(baseMargins.bottom),
-              left: mmToTwip(baseMargins.left),
+              left: horizontalTwips('left'),
               gutter: mmToTwip(page.gutterTop ? 0 : page.gutter ?? 0),
               header: mmToTwip(page.headerDistance ?? Math.max(0, margins.top / 2 - 3)),
               footer: mmToTwip(page.footerDistance ?? Math.max(0, margins.bottom / 2 - 3)),

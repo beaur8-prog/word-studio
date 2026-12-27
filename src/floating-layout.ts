@@ -15,7 +15,7 @@ import { Extension } from "@tiptap/core";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
-import { imageOutsidePaper, recoverableCellImage, imageFloating, type ImageFloating } from "./image-floating";
+import { imageOutsidePaper, recoverableCellImage, imageFloating, floatingLayer, type ImageFloating } from "./image-floating";
 
 type Boundary = [globalThis.Node, number];
 type Unit = {
@@ -494,7 +494,7 @@ function imagePosition(
     margin: "0",
     left: `${left - rect.left}px`,
     top: `${y - rect.top}px`,
-    zIndex: g.behindDocument ? "-1" : "1",
+    zIndex: String(floatingLayer(g)),
   });
   return {
     index,
@@ -1229,7 +1229,7 @@ export function applyFloatingLayout(root: HTMLElement, wordHangingSpaces = false
     for (const picture of paragraph.pictures) {
       const img = images[picture.index];
       const own = imagePosition(img, picture.index, root);
-      if (own) img.style.zIndex = own.geometry.behindDocument ? "-1" : "1";
+      if (own) img.style.zIndex = String(floatingLayer(own.geometry));
     }
     insertWidgets(p, paragraph.widgets);
   }
@@ -1345,6 +1345,20 @@ export const FloatingLayout = Extension.create({
                 const p = ps[paragraph.index],
                   position = pos.get(p);
                 if (position === undefined) continue;
+                // ProseMirror adds a separator and trailing break after an
+                // inline atom. In an exact one-pixel anchor with only
+                // page-positioned drawings that creates a line absent in
+                // print. Keep the caret and artwork, but no extra advance.
+                if (paragraph.pictures.length && p.dataset.exactLineHeight === 'true' &&
+                    ['1px', '0.75pt'].includes(p.style.lineHeight) && !p.closest('td,th,.document-textbox,[data-column-count]') &&
+                    paragraph.pictures.every(({ geometry: g }) => g.wrap?.type === 0 && g.verticalPosition.relative === 'page' &&
+                      !g.hwpBodyFlow && !g.drawingGroup)) {
+                  const node = view.state.doc.nodeAt(position);
+                  if (node && node.childCount === paragraph.pictures.length && !node.textContent) {
+                    decorations.push(Decoration.node(position, position + node.nodeSize, { style: 'height:0' }));
+                    values.push('page-artwork:' + position);
+                  }
+                }
                 if (paragraph.wordSpaceAdjustment !== undefined) {
                   decorations.push(Decoration.node(position, position + view.state.doc.nodeAt(position)!.nodeSize,
                     { [floatSpaceRule]: 'true', style: floatSpaceStyle(paragraph.wordSpaceAdjustment) }));
@@ -1380,7 +1394,7 @@ export const FloatingLayout = Extension.create({
                   const top = hwpPaperCoverEditorTop(picture, img, view.dom) ??
                     (paragraph.startPage ? picture.cssTop : isolatedPagePictureTop(picture, img, view, position));
                   const translation = picture.cssTranslation ? `;translate:${picture.cssTranslation}` : "";
-                  const style = `position:absolute;float:none;margin:0;left:${picture.cssLeft}px;top:${top}px;z-index:${g.behindDocument ? -1 : 1}${picture.offPage ? ";display:none" : ""}${picture.unconstrainedWidth ? ";max-width:none" : ""}${translation}`;
+                  const style = `position:absolute;float:none;margin:0;left:${picture.cssLeft}px;top:${top}px;z-index:${floatingLayer(g)}${picture.offPage ? ";display:none" : ""}${picture.unconstrainedWidth ? ";max-width:none" : ""}${translation}`;
                   decorations.push(
                     Decoration.node(position + 1 + token.from, position + 1 + token.to,
                       { style, ...(picture.unconstrainedWidth ? { 'data-hwp-full-width-picture': 'true' } : {}) }),

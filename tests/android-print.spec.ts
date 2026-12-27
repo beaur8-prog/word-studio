@@ -49,5 +49,65 @@ test('original HWP menu and Ctrl+P print all SVG pages without converting or lea
  const summary=await page.evaluate(html=>{const d=new DOMParser().parseFromString(html,'text/html');return {svg:d.querySelectorAll('.android-print-source > svg').length,text:d.body.textContent};},payload.html);expect(summary.svg).toBe(4);expect(summary.text?.replace(/\s/g,'')).toContain('ROW-24-COLUMN-2');
  await finish(page);await expect(reader.getByTestId('hwp-page')).toBeVisible();await expect(reader.getByRole('region',{name:'한글 편집 변환 안내',exact:true})).toHaveCount(0);
  await page.keyboard.press('Control+p');await jobs(page,2);await finish(page,'closed');await expect(reader).toBeVisible();
- await page.evaluate(()=>window.dispatchEvent(new Event('studio-native-print')));await jobs(page,3);await finish(page,'closed');await expect(reader).toBeVisible();
+ await page.evaluate(()=>window.dispatchEvent(new Event('studio-native-print')));await jobs(page,3);
+ // No duplicate job while native print is active, including a key routed to the WebView itself.
+ const webViewPrint = () => page.evaluate(() => window.dispatchEvent(new KeyboardEvent('keydown',
+   { key: 'p', ctrlKey: true, cancelable: true })));
+ expect(await webViewPrint()).toBe(false);
+ await finish(page,'closed');await expect(reader).toBeVisible();
+ expect(await webViewPrint()).toBe(false);
+ const repeated=await jobs(page,4);expect(repeated.pages).toBe(4);
+ await finish(page,'closed');await expect(reader).toBeVisible();
+});
+
+for (const extension of ['hwp', 'hwpx']) test(`tablet keeps the four landscape sheets of an edited ${extension} through a DOCX save`, async ({ page }) => {
+  test.setTimeout(240_000);
+  await start(page, true);
+  await page.evaluate(() => {
+    window.wordAndroid!.saveFile = async ({ name, data, type }) => {
+      (window as any).tabletCopy = { name, bytes: Array.from(data), type };
+      return 'completed';
+    };
+  });
+  const input = page.locator('.android-shell > input[type=file]');
+  await input.setInputFiles(path.resolve('tests/fixtures/hwp/landscape-pagination.' + extension));
+  const reader = page.getByRole('dialog', { name: 'HWP 읽기', exact: true });
+  await expect(reader.getByTestId('hwp-page')).toBeVisible({ timeout: 30000 });
+  await reader.getByRole('button', { name: '편집본', exact: true }).click();
+  const editor = page.locator('.office-shell[data-android-desktop=true]');
+  const dismiss = async () => {
+    const close = page.getByRole('button', { name: '알림 닫기', exact: true });
+    if (await close.isVisible()) await close.click();
+  };
+  const inspect = async () => {
+    await expect(editor.getByLabel('문서 편집 영역')).toHaveAttribute('contenteditable', 'true', { timeout: 60000 });
+    await dismiss();
+    await expect(editor.locator('.document-stack')).toHaveAttribute('data-pages', '4', { timeout: 30000 });
+    await page.keyboard.press('Control+p');
+    await page.waitForFunction(() => (window as any).printJobs.length === 1, undefined, { timeout: 60000 });
+    const result = await page.evaluate(() => {
+      const job = (window as any).printJobs[0];
+      const dom = new DOMParser().parseFromString(job.html, 'text/html');
+      const sheets = [...dom.querySelectorAll('.android-print-sheet')];
+      return { landscape: job.pageWidthMils > job.pageHeightMils, count: job.pages,
+        rows: sheets.map(sheet => sheet.querySelectorAll('tr').length),
+        text: sheets.map(sheet => sheet.querySelector('.print-content')?.textContent?.replace(/\s/g, '')) };
+    });
+    await finish(page);
+    expect(result).toMatchObject({ landscape: true, count: 4, rows: [7, 7, 7, 7] });
+    for (const [i, text] of result.text.entries()) expect(text).toContain(`ROW-${String(6 * (i + 1)).padStart(2, '0')}-COLUMN-2`);
+    return result.text;
+  };
+  const before = await inspect();
+  await editor.getByRole('button', { name: 'Word 문서 사본 저장 (.docx)', exact: true }).click();
+  await page.waitForFunction(() => !!(window as any).tabletCopy, undefined, { timeout: 60000 });
+  const copy = await page.evaluate(() => (window as any).tabletCopy);
+  expect(copy.name).toMatch(/\.docx$/i);
+  expect(copy.bytes.slice(0, 4)).toEqual([80, 75, 3, 4]);
+  await page.reload();
+  await input.setInputFiles({ name: copy.name, mimeType: copy.type, buffer: Buffer.from(copy.bytes) });
+  await expect(page.locator('.android-paper-viewport')).toBeVisible({ timeout: 60000 });
+  await dismiss();
+  await page.locator('.android-topbar').getByRole('button', { name: '편집 모드', exact: true }).click();
+  expect(await inspect()).toEqual(before);
 });

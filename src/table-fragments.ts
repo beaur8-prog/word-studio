@@ -5,6 +5,7 @@ import { layoutHwpCellLines } from './hwp-cell-line-metrics';
 import { hasUnchangedSourceWrap } from './hwp-text-advance-layout';
 import { cssPixels, parseHwpCellLine } from './hwp-cell-line';
 import { documentScale } from './document-scale';
+import { measuredSplitRowParts, splitRowTailHeight } from './hwp-split-row-minimum';
 import { fittedHwpRowReserve } from './hwp-row-reserve';
 import { imageFloating } from './image-floating';
 import { paragraphLineOffsets, paragraphTextWalker, splitText, textUnitLength } from './paragraph-fragments';
@@ -475,6 +476,7 @@ export function tableFragmenter(context: FragmentContext) {
         const original = row.cloneNode(true) as HTMLTableRowElement, height = row.getBoundingClientRect().height;
         const available = boundary - row.getBoundingClientRect().top;
         if (available <= .5) return null;
+        const parts = row.dataset.hwpSplitRowMinimum ? measuredSplitRowParts(row, context.bodyHeight()) : undefined;
         const tail = row.cloneNode(false) as HTMLTableRowElement;
         row.style.removeProperty('height');
         let moved = false, reservedSpace = false;
@@ -514,13 +516,28 @@ export function tableFragmenter(context: FragmentContext) {
         if (!moved && height > available + .5) {
           row.style.height = `${available}px`; moved = reservedSpace = true;
         }
-        const progress = reservedSpace || [...row.cells].some(c => c.textContent?.trim() || c.querySelector('img,table'));
+        // A full-width HWP form can place the next caption behind a
+        // group of empty paragraphs crossing the sheet boundary. Dropping
+        // a complete head moves all the empty space to the next page.
+        const cell = row.cells[0];
+        const blankHead = row.dataset.hwpGridRow === 'true' && row.dataset.rowSplit === 'allow' &&
+          row.cells.length === 1 && cell.colSpan > 1 && cell.children.length > 1 &&
+          original.style.height.endsWith('px') && parseFloat(original.style.height) > 0 &&
+          row.getBoundingClientRect().height >= parseFloat(original.style.height) &&
+          [...cell.children].every(p => p.matches('p:empty[data-exact-line-height]')) &&
+          tail.cells[0]?.firstElementChild?.matches('p:empty[data-exact-line-height]') && !!tail.textContent?.trim();
+        const progress = reservedSpace || blankHead || [...row.cells].some(c => c.textContent?.trim() || c.querySelector('img,table'));
         if (!moved || !progress || row.getBoundingClientRect().bottom > boundary + .5 ||
             centered.some(cell => !hwpCenteredLabelInkFits(cell))) {
           row.replaceChildren(...original.childNodes); row.style.cssText = original.style.cssText;
           return centered.length ? splitElement(row, boundary, depth, false) : null;
         }
-        tail.style.height = `${Math.max(0, height - row.getBoundingClientRect().height)}px`;
+        // Count the full space left on this sheet, including unused space
+        // below the last complete line. The source minimum can contain
+        // spacing lost at the break. Let both fragments grow with the text.
+        const remaining = parts ? splitRowTailHeight(parts, available)
+          : Math.max(0, height - row.getBoundingClientRect().height);
+        tail.style.height = remaining + 'px';
         return tail;
       }
     }

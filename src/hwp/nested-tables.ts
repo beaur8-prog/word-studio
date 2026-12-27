@@ -106,7 +106,7 @@ function continuationInlineIndent(doc: HwpDocument, section: number, paragraph: 
 
 /** The clipboard HTML carries nested text and padding but omits its grid.
  * Restore source widths and minimum row heights without clipping content or scaling text. */
-export function nestedTableGeometry(doc: HwpDocument, section: number, paragraph: number, path: CellPath, html: string, pitches: Map<string, number>, whiteFills: ReadonlySet<number>, policy?: SerializedTablePolicy): string {
+export function nestedTableGeometry(doc: HwpDocument, section: number, paragraph: number, path: CellPath, html: string, pitches: Map<string, number>, whiteFills: ReadonlySet<number>, policy?: SerializedTablePolicy, windowsMetrics = false): string {
   const json = JSON.stringify(path), dims = JSON.parse(doc.getTableDimensionsByPath(section, paragraph, json));
   if (dims.cellCount > 50000 || dims.colCount > 1000 || dims.rowCount > 10000) throw Error('편집할 표의 셀 수가 너무 많습니다.');
   const cells = Array.from({ length: dims.cellCount }, (_, index) => ({
@@ -125,7 +125,7 @@ export function nestedTableGeometry(doc: HwpDocument, section: number, paragraph
   // trailing leading, rather than adding the editor's default 18px table gap.
   const hostText = table?.inline && metrics.controlCount === 1
     ? doc.getTextInCellByPath(section, paragraph, parent, 0, 0xffffffff) : undefined;
-  const indent = hostText === '' && metrics.stored && metrics.lines.length === 1 && policy?.outerLeft
+  let indent = hostText === '' && metrics.stored && metrics.lines.length === 1 && policy?.outerLeft
     ? continuationInlineIndent(doc, section, paragraph, path, dims.cellCount, policy.outerLeft) : undefined;
   if (hostText !== undefined && !hostText.trim()) {
     const properties = JSON.parse(doc.getCellParaPropertiesAtByPath(section, paragraph, parent));
@@ -172,18 +172,42 @@ export function nestedTableGeometry(doc: HwpDocument, section: number, paragraph
   // A single-column form can instead wrap its entire page in a header,
   // body and footer. Defer its line measurements until the page boundaries
   // are known. Other nested tables need no extra per-paragraph queries.
+  let formCell: SourceBox | undefined;
   const form = (() => {
     if (path.length !== 2 || !table?.inline || !metrics.stored || metrics.controlCount !== 1 ||
         hostText?.trim() || metrics.lines?.length !== 1) return false;
     const outer = JSON.parse(doc.getTableCellBboxes(section, paragraph, path[0].controlIndex));
     if (outer.length >= 3 && outer.every((box: SourceBox & { col: number; row: number }, index: number) =>
-      box.pageIndex === outer[0].pageIndex && box.col === 0 && box.row === index)) return 'page';
+      box.pageIndex === outer[0].pageIndex && box.col === 0 && box.row === index)) {
+      formCell = outer.find((box: { cellIdx: number }) => box.cellIdx === path[0].cellIndex);
+      return 'page';
+    }
     if (outer.length !== 2 || outer[0].pageIndex !== outer[1].pageIndex ||
         outer[0].row !== outer[1].row || outer[0].h !== outer[1].h) return false;
     const page = JSON.parse(doc.getPageInfo(outer[0].pageIndex));
     const height = page.footerArea?.y - page.marginTop - page.marginHeader;
     return page.columns?.length === 1 && height > 0 && outer[0].h >= height * .9 && outer[0].h <= height * 1.02 ? 'shared' : false;
   })();
+  // A single inline grid replaces its right-aligned host paragraph.
+  // Retain the observed inset only for an intact form on one sheet.
+  if (formCell && indent === undefined && !cellPosition && !besideText && metrics.lines[0].width > 0) {
+    const home = formCell;
+    const host = JSON.parse(doc.getCellParaPropertiesAtByPath(section, paragraph, parent));
+    if (host.alignment === 'right' && !host.marginLeft && !host.marginRight) {
+      try {
+        const boxes: SourceBox[] = JSON.parse(doc.getTableCellBboxesByPath(section, paragraph, json));
+        if (boxes.length && boxes.length === cells.length && boxes.every(b => b.pageIndex === home.pageIndex &&
+            b.x >= home.x && b.x + b.w <= home.x + home.w + .2 && b.y >= home.y && b.y + b.h <= home.y + home.h + .2)) {
+          const left = Math.min(...boxes.map(b => b.x)), right = Math.max(...boxes.map(b => b.x + b.w));
+          const width = columns.reduce((sum, n) => sum + n, 0);
+          const padding = (home.w - metrics.lines[0].width) / 2;
+          const remaining = home.x + home.w - right - padding;
+          if (padding >= 0 && Math.abs(right - left - width) < .3 && remaining >= 0 && remaining < 4 &&
+              left - home.x > padding) indent = left - home.x - padding;
+        }
+      } catch { /* Some nested controls do not expose cell bounds. */ }
+    }
+  }
   const sharedRow = form === 'shared';
   let depth = 0, cell = 0, cellParagraph = 0, row = 0;
   const style = (tag: string, css: string) => tag.includes('style="') ? tag.replace(/style="([^"]*)"/, (_, old) => `style="${old};${css}"`) : tag.replace(/>$/, ` style="${css}">`);
@@ -231,13 +255,22 @@ export function nestedTableGeometry(doc: HwpDocument, section: number, paragraph
       const lines = pitches.get(`lines:${key}`) ?? (final && simple
         ? JSON.parse(doc.getParagraphLineMetrics(section, paragraph, currentJson)).lines.length : undefined);
       const css = cellParagraphCss(properties, char, { pitch: pitches.get(key), inkHeight: pitches.get(`height:${key}`), final, lines, simple });
-      if ((sharedRow || form === 'page' && lines) && simple && !properties.indent && !properties.marginLeft && !properties.marginRight &&
+      // A nested form label may gain a line on Windows even though
+      // both the stored and painted line count are intact. Measure with
+      // the original hanging inset, leaving the paragraph editable.
+      const measured = windowsMetrics && c.rowSpan === 1 && !!lines && lines <= 4 &&
+        pitches.get('lines:' + key) === lines && !pitches.has('cross-page:' + key);
+      const narrow = measured && c.width / 75 <= 140 && !properties.indent &&
+        (lines === 1 && /text-align:\s*center/.test(tag) && /letter-spacing:\s*-/.test(text) ||
+          form === 'page' && lines > 1);
+      const hanging = measured && form === 'page' && properties.indent < 0;
+      if ((sharedRow || narrow || form === 'page' && lines) && simple && (!properties.indent || hanging) && !properties.marginLeft && !properties.marginRight &&
           !c.textDirection && !/<(?:a|br|sup|sub)\b|\t/i.test(text)) {
         const native = JSON.parse(doc.getParagraphLineMetrics(section, paragraph, currentJson));
         const width = native.lines?.[0]?.width;
         if (native.stored && native.controlCount === 0 && width > 8 && width <= c.width / 75 &&
             native.lines.length === lines && native.lines.every((l: { width: number }) => l.width === width))
-          tag = tag.replace(/>$/, ` data-hwp-${sharedRow ? 'fit-line' : 'nested-lines'}="${width} ${lines}">`);
+          tag = tag.replace(/>$/, ` data-hwp-${sharedRow || hanging || narrow ? 'fit-line' : 'nested-lines'}="${hanging ? width + properties.indent : width} ${lines}">`);
       }
       const tableSpaces = tag.includes('data-hwp-inline-table-spaces="true"');
       return paragraphAutoSpace(style(tag, css + (tableSpaces ? 'line-height:0.1pt;' : '')), properties);

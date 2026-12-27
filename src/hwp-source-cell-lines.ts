@@ -1,4 +1,5 @@
 import type { LayoutCheckpoint } from './editor-layout-task';
+import { useWindowsHwpMetrics } from './hwp/layout-platform';
 import { documentScale } from './document-scale';
 import { characterScaleProperty, parseCharacterScale } from './character-scale';
 import { authoredCellParagraphScale, cellCharacterScaleDimensions } from './cell-character-scale';
@@ -31,6 +32,14 @@ export function sourceLineBoundaries(paragraph: HTMLElement, ends: readonly numb
   if (boundaries.length !== ends.length + 1) return;
   boundaries.push({ node: paragraph, at: paragraph.childNodes.length, offset: paragraph.textContent?.length ?? 0 });
   return boundaries;
+}
+
+export function insertSourceBreaks(boundaries: NonNullable<ReturnType<typeof sourceLineBoundaries>>, range: Range) {
+  for (const boundary of boundaries.slice(1, -1).reverse()) {
+    range.setStart(boundary.node, boundary.at);
+    range.collapse(true);
+    range.insertNode(document.createElement('br'));
+  }
 }
 
 export function lineOpportunities(paragraph: HTMLElement, boundaries: readonly Boundary[], range: Range) {
@@ -238,12 +247,12 @@ export function layoutHwpScaledCellLines(table: HTMLTableElement) {
   }
 }
 
-function singleLineCell(p: HTMLElement, scale: number, printedHeader = false) {
+function singleLineCell(p: HTMLElement, scale: number) {
   const proof = parseHwpSourceWrap(p.dataset.hwpSourceWrap);
   const cell = p.parentElement;
   if (!proof?.cellWidth || !(cell instanceof HTMLTableCellElement) ||
       !(proof.singleCellLine && cell.tagName === 'TD' && cell.children.length === 2 ||
-        printedHeader && proof.singleHeaderLine && cell.tagName === 'TH' && cell.children.length === 1) ||
+        proof.singleHeaderLine && cell.tagName === 'TH' && cell.children.length === 1) ||
       cell.lastElementChild !== p || cell.colSpan !== 1 || cell.rowSpan !== 1 ||
       p.querySelector(':not(span,strong,b,em,i),[id],[data-docx-tab],[data-document-field],[data-symbol-font],[data-word-overlap],[data-flow-widget]'))
     return;
@@ -389,7 +398,7 @@ export function layoutHwpSingleCellLines(table: HTMLTableElement, measureForNati
   if (!candidates.length || !fixedSingleLineTable(table)) return;
   const range = document.createRange();
   for (const p of candidates) {
-    const candidate = singleLineCell(p, 1, true);
+    const candidate = singleLineCell(p, 1);
     if (!candidate || candidate.cell.closest('table') !== table || !paragraphLineOffsets(p).length) continue;
     const { cell, box, bounds, inline } = candidate;
     const previous = inline.map(node => node.style.whiteSpace);
@@ -737,6 +746,18 @@ function tryWrap(paragraph: HTMLElement, reference: HwpSourceWrap, sourceBreaks:
   if (explicit) {
     for (const marker of projectedLines.querySelectorAll('wbr')) marker.replaceWith(document.createElement('br'));
   }
+  // Word imports the primary font alone on the paragraph. On Windows
+  // a fallback pair can raise the empty line wrapper just above its
+  // glyphs. Give only that synthetic span the matching first run's
+  // face, leaving every original run and all ink bounds unchanged.
+  if (!fragment && !terminal && !explicit && reference.cellWidth &&
+      parent.parentElement?.hasAttribute('data-hwp-split-row-minimum') &&
+      parent.closest('table[data-hwp-table-continuation]') && useWindowsHwpMetrics() &&
+      /^(?:휴먼명조|"휴먼명조"),\s*(?:"?Palatino Linotype"?|"?HY견명조"?)$/i.test(paragraph.style.fontFamily) &&
+      (paragraph.firstElementChild as HTMLElement | null)?.style.fontFamily === '휴먼명조') {
+    for (const line of projectedLines.children)
+      if (line instanceof HTMLSpanElement) line.style.fontFamily = '휴먼명조';
+  }
   if (column || columnCell) {
     // The synthetic line wrapper should not contribute another font strut.
     // Its children still inherit the preserved white-space policy.
@@ -761,7 +782,16 @@ function tryWrap(paragraph: HTMLElement, reference: HwpSourceWrap, sourceBreaks:
   // An advance box can include trailing spacing beyond the right edge.
   // The source line can still fit if its actual ink is wholly inside the
   // cell and its vertical envelope and the geometry checks below hold.
-  const outside = crossesEnvelope && (!explicit || !boxes.length ||
+  // Rounding an indent to Word twips may put the final advance just
+  // one Chromium layout unit beyond a collapsed border. Check actual ink
+  // against the original cell. Never extend the vertical fit allowance.
+  const roundedAdvance = crossesEnvelope && !explicit && !column && !columnCell && reference.cellWidth &&
+    parent instanceof HTMLTableCellElement && parent.closest('table[data-hwp-table-continuation]') &&
+    boxes.some(box => box.right > envelope.right) && boxes.every(box =>
+      box.left >= envelope.left && box.top >= envelope.top && box.bottom <= envelope.bottom &&
+      box.right <= envelope.right + 1 / 64) && horizontalInkFits(paragraph, range, terminalMetrics
+      ? { left: terminalMetrics.inkLeft, right: Math.min(parentBox.right, paragraphBox.right) } : parentBox);
+  const outside = crossesEnvelope && !roundedAdvance && (!explicit || !boxes.length ||
     boxes.some(rect => rect.left < envelope.left || rect.top < envelope.top || rect.bottom > envelope.bottom) ||
     !horizontalInkFits(paragraph, range, parentBox));
   const lines = paragraphLineOffsets(paragraph);
@@ -799,21 +829,38 @@ function releaseMeasuredMergedCellLeading(cell: HTMLTableCellElement, sourceHeig
       parseFloat(getComputedStyle(p).marginBottom)) return;
   const excess = row.getBoundingClientRect().height - sourceHeight;
   if (excess <= 1 / 64 || excess > tail.leading) return;
-  const pad = parseFloat(getComputedStyle(cell).paddingBottom);
-  const ink = () => measuredHwpInkAtLineOffsets(p, paragraphLineOffsets(p), parseFloat(getComputedStyle(p).lineHeight), true);
-  const originalInk = ink();
-  if (originalInk?.length !== proof.ends.length) return;
-  const room = cell.getBoundingClientRect().bottom - pad - Math.max(...originalInk.map(line => line.bottom));
-  // A fallback face can descend past the native glyph, including after DOCX
-  // rounds the line metrics. Keep the full measured bottom padding in that case.
-  const release = Math.min(excess, room);
-  if (release <= 1 / 64) return;
-  const previous = p.style.marginBottom;
-  p.style.marginBottom = `-${release}px`;
-  const undo = () => { p.style.marginBottom = previous; };
-  const after = ink(), bottom = cell.getBoundingClientRect().bottom - pad;
-  if (Math.abs(row.getBoundingClientRect().height - (sourceHeight + excess - release)) <= 2 / 64 &&
-      after?.length === proof.ends.length && after.every(line => line.bottom <= bottom + 1 / 64)) return undo;
+  // The final glyph can use some of the measured leading after a font
+  // change. A centred block can have the same spare space above its
+  // first line. Only release measured leading inside both padding edges.
+  const style = getComputedStyle(cell);
+  const measureInk = (line: HTMLElement) => measuredHwpInkAtLineOffsets(line,
+    paragraphLineOffsets(line), parseFloat(getComputedStyle(line).lineHeight), true);
+  const top = () => cell.getBoundingClientRect().top + parseFloat(style.paddingTop) + parseFloat(style.borderTopWidth);
+  const bottom = () => cell.getBoundingClientRect().bottom - parseFloat(style.paddingBottom) - parseFloat(style.borderBottomWidth);
+  const last = measureInk(p);
+  if (last?.length !== proof.ends.length) return;
+  const below = Math.max(0, Math.min(excess, bottom() - Math.max(...last.map(line => line.bottom))));
+  const first = cell.firstElementChild as HTMLParagraphElement;
+  const head = excess - below > 1 / 64 && first !== p && style.verticalAlign === 'middle' &&
+    !parseFloat(getComputedStyle(first).marginTop) && first.textContent?.trim() && !first.querySelector('br,img,svg,[data-docx-tab]')
+      ? measureInk(first) : undefined;
+  const above = head?.length === 1 ? Math.max(0, Math.min(excess - below, head[0].top - top())) : 0;
+  if (above + below <= 1 / 64) return;
+  const before = first.style.marginTop, after = p.style.marginBottom;
+  if (below) p.style.marginBottom = `-${below}px`;
+  if (above) first.style.marginTop = `-${above}px`;
+  const undo = () => { p.style.marginBottom = after; first.style.marginTop = before; };
+  const fits = (amount: number) => {
+    const end = measureInk(p), limit = bottom();
+    return Math.abs(row.getBoundingClientRect().height - (sourceHeight + excess - amount)) <= 2 / 64 &&
+      end?.length === proof.ends.length && end.every(line => line.bottom <= limit + 1 / 64);
+  };
+  if (above) {
+    const start = measureInk(first);
+    if (start?.length === 1 && start[0].top >= top() - 1 / 64 && fits(above + below)) return undo;
+    first.style.marginTop = before;
+  }
+  if (below > 1 / 64 && fits(below)) return undo;
   undo();
 }
 

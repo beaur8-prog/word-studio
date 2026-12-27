@@ -278,3 +278,49 @@ test('unrounded cell ink needs matching native height, both paddings, and one in
   assert.equal(check(metric, box, [ink], {...cell,height:2250}), undefined);
   assert.equal(sourceIntactCellInkHeight(() => '{', cell, 1100, box, [ink]), undefined);
 });
+
+test('a reset in stored line coordinates needs a matching soft page boundary and literal offsets', () => {
+  const { parseHwpSourceWrap } = load(path.join(__dirname, '../src/hwp-text-advances.ts'));
+  const text = '첫 줄 둘째 줄 셋째 줄', html = '<p><span>' + text + '</span></p>';
+  const lines = [0, 4, 9].map((textStart, i) => ({ textStart, verticalPosition: [840, 0, 32][i],
+    width: 600, height: 20, textHeight: 20, spacing: 12, baseline: 17 }));
+  const proof = { origin: { page: 1, x: 80, y: 915 }, hanging: 22, continuedBody: true, pageCut: 1,
+    painted: lines.map(({ textStart }, i) => ({ y: [915, 75, 107][i], charStart: textStart })) };
+  const read = () => JSON.stringify({ stored: true, controlCount: 0, lines });
+  const measured = preserveHwpBodyLineEnds(html, text, read, proof);
+  const raw = measured.match(/data-hwp-source-wrap="([^"]+)"/)[1].replace(/&quot;/g, '"');
+  assert.deepEqual(parseHwpSourceWrap(raw).authoredBodyLines.pageCut, { head: 1, offset: 4 });
+  for (const pageCut of [{ head: 3, offset: 4 }, { head: 1, offset: 0 }, { head: 1.5, offset: 4 }]) {
+    const bad = JSON.parse(raw);
+    bad.authoredBodyLines.pageCut = pageCut;
+    assert.equal(parseHwpSourceWrap(JSON.stringify(bad)), undefined);
+  }
+  for (const change of [{ continuedBody: false }, { pageCut: 2 }, { pageCut: undefined },
+    { painted: [proof.painted[0], proof.painted[1], { y: 110, charStart: 9 }] }])
+    assert.equal(preserveHwpBodyLineEnds(html, text, read, { ...proof, ...change }), html);
+  const changed = html.replace('첫 줄', '첫  줄');
+  assert.equal(preserveHwpBodyLineEnds(changed, text, read, proof), changed);
+  lines[2].verticalPosition = 30;
+  assert.equal(preserveHwpBodyLineEnds(html, text, read, proof), html);
+});
+
+test('mixed HWP line advances require consistent stored heights and percentage spacing', () => {
+  const { parseHwpSourceWrap } = load(path.join(__dirname, '../src/hwp-text-advances.ts'));
+  const text = '가나 다라 마바', markup = '<p>' + text + '</p>';
+  const lines = [20, 20, 16].map((height, i) => ({ height, textHeight: height, baseline: height * .85,
+    spacing: height * .6, width: 600, textStart: 3 * i, verticalPosition: 32 * i }));
+  const read = () => {
+    const html = preserveHwpSourceSpaces(markup, text, [{ ...run(text)[0], charShapeId: 0 }], [false],
+      () => JSON.stringify({ stored: true, controlCount: 0, lines }), { page: 1, x: 80, y: 75 }, true);
+    return parseHwpSourceWrap(html.match(/data-hwp-source-wrap="([^"]+)"/)[1].replace(/&quot;/g, '"'));
+  };
+  const source = read();
+  assert.deepEqual(source.mixedBodyPitches, [32, 32, 25.6]);
+  for (const malformed of [[32, 25], [32, 32, -1], [32, 32, 33]])
+    assert.equal(parseHwpSourceWrap(JSON.stringify({ ...source, mixedBodyPitches: malformed })), undefined);
+  lines[1].verticalPosition++;
+  assert.equal(read().mixedBodyPitches, undefined);
+  lines[1].verticalPosition--;
+  lines[2].spacing++;
+  assert.equal(read().mixedBodyPitches, undefined);
+});

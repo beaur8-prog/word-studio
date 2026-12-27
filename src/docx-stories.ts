@@ -1,10 +1,10 @@
-import { sameSectionFrameSettings } from './section-frame-settings';
+import { placeSectionFrames } from './section-frame-settings';
 import { prepareTextBoxes } from './docx-textboxes';
 import JSZip from 'jszip';
 import mammoth from 'mammoth';
 import { prepareDocxMetadata } from './docx-metadata';
 import { W, all, val } from './docx-format';
-import { pageMargins, paperDimensions, type PageSettings } from './types';
+import type { PageSettings } from './types';
 import { hwpFootnoteLayoutAttribute, hwpFootnoteMarkAttribute, hwpFootnoteNamespace, parseHwpFootnoteLayout } from './hwp-footnote-layout';
 
 /** Convert a header, comment or note through the same formatting path as body
@@ -91,62 +91,6 @@ export function attachDocumentNotes(html: string, notes: Awaited<ReturnType<type
 export function structureDocxSections(html: string, pages: PageSettings[]) {
   const template = document.createElement('template'); template.innerHTML = html;
   const output = document.createElement('div');
-  const differentSizes = new Set(pages.map(p => `${p.size}:${p.orientation}`)).size > 1;
-  const geometry = (page: PageSettings) => {
-    const margins = pageMargins(page);
-    return [...paperDimensions(page), margins.top, margins.right, margins.bottom, margins.left]
-      .map(value => Math.round(value * 1000)).join(':');
-  };
-  // Equal paper names can still have different physical dimensions or body
-  // margins. Flat editing would keep the first section's page geometry while
-  // print correctly changes it. Independent next-page sections need frames.
-  // Identical continuous settings share their existing frame. A continuous
-  // geometry/story change and parity boundaries keep the existing flat path.
-  const compatibleBoundaries = pages.slice(1).every((page, index) =>
-    !page.breakType || page.breakType === 'nextPage' ||
-    page.breakType === 'continuous' && sameSectionFrameSettings(pages[index], page));
-  const separateGeometry = compatibleBoundaries && new Set(pages.map(geometry)).size > 1;
-  const sectionFrames = differentSizes || separateGeometry;
-  let page = pages[0], children: Element[] = [];
-  const notes: Element[] = [];
-  const flush = () => {
-    if (!children.length) return;
-    let nodes = children; children = [];
-    if ((page?.columns?.count || 1) > 1) {
-      // A Word page break ends every column on the current sheet. Keeping it
-      // inside a CSS multicol box merely advances/extends that box and loses
-      // the physical page boundary on reopen. Preserve the section wrapper,
-      // but put each break between its column groups.
-      const output: Element[] = [];
-      let columns: HTMLDivElement | undefined;
-      for (const child of nodes) {
-        if (child.hasAttribute('data-page-break') || child.hasAttribute('data-section-page')) { columns = undefined; output.push(child); continue; }
-        if (!columns) {
-          columns = document.createElement('div'); columns.dataset.columnCount = String(page.columns!.count);
-          columns.dataset.columnSpace = String(page.columns!.space); columns.dataset.columnBalance = String(page.columns!.balance !== false);
-          output.push(columns);
-        }
-        columns.append(child);
-      }
-      nodes = output;
-    }
-    if (sectionFrames && page) {
-      const section = document.createElement('div'); section.dataset.sectionContent = JSON.stringify(page); section.append(...nodes); nodes = [section];
-    }
-    output.append(...nodes);
-  };
-  for (const element of [...template.content.children]) {
-    if (element.hasAttribute('data-document-note')) { notes.push(element); continue; }
-    if (element.hasAttribute('data-section-page')) {
-      const next = JSON.parse(element.getAttribute('data-section-page')!) as PageSettings;
-      if (sectionFrames && compatibleBoundaries && next.breakType === 'continuous' && sameSectionFrameSettings(page, next)) {
-        // Retain the exact standard section boundary inside its shared frame.
-        // A later identical continuous section must not disable the geometry
-        // change at an earlier independent next-page boundary.
-        children.push(element);
-      } else { flush(); output.append(element); page = next; }
-    }
-    else children.push(element);
-  }
-  flush(); output.append(...notes); return output.innerHTML;
+  placeSectionFrames(template.content, output, pages, 'docx');
+  return output.innerHTML;
 }

@@ -403,6 +403,16 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
             const keptPage = hwpKeptTablePage(sourceTable.getAttributeNS(paragraphTableNamespace, 'keptTablePage'));
             if (!floating && keptPage) table.dataset.hwpKeptTablePage = String(keptPage);
             const stored = tableAnchor(sourceTable.getAttributeNS(paragraphTableNamespace, 'anchor'));
+            if (stored?.horizontal === 'column' && stored.wrap && floating && !table.closest('td,th') &&
+                page.columns?.count === 2 && val(floating, 'vertAnchor') === 'text' && val(floating, 'horzAnchor') === 'text' &&
+                !val(floating, 'tblpXSpec') && !val(floating, 'tblpYSpec') &&
+                Number(val(floating, 'leftFromText')) / 15 >= stored.x - .5 &&
+                Number(val(floating, 'tblpX')) === Math.round(stored.x * 15) &&
+                Number(val(floating, 'tblpY')) === Math.round(stored.y * 15) &&
+                Number(val(floating, 'bottomFromText')) === Math.round(stored.bottom * 15) &&
+                Number(val(floating, 'rightFromText')) === Math.round(stored.right! * 15) &&
+                tableWrapFits(stored, gridWidth, (bodyWidth - page.columns.space) / 2))
+              table.dataset.tableAnchor = JSON.stringify(stored);
             const nativeGrid = sourceTable.getAttributeNS(paragraphTableNamespace, 'nativeGrid');
             if (!stored && !floating && parseHwpNativeGrid(nativeGrid) && !table.closest('td,th'))
               table.setAttribute(hwpNativeGridAttribute, nativeGrid!);
@@ -510,6 +520,17 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
               // strut too, so a large space does not enlarge unmarked text or
               // move the small runs after saving. External default edits win.
               if (typeof strut === 'number' && strut > 0) p.style.fontSize = `${strut}px`;
+              // Word records the paragraph mark separately from the text.
+              // A Latin label can have a different East Asian strut. Using
+              // the first run for both changes a multiline cell's final line.
+              const fonts = child(child(child(marker.paragraph, 'pPr'), 'rPr'), 'rFonts');
+              const face = val(fonts, 'eastAsia');
+              if (face && face === val(fonts, 'ascii') && face === val(fonts, 'hAnsi') &&
+                  /^[\p{L}\p{N} ._-]{1,80}$/u.test(face) && !val(fonts, 'asciiTheme') && !val(fonts, 'eastAsiaTheme') &&
+                  /\p{Script=Latin}{3}/u.test(p.textContent ?? '') && !/[\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(p.textContent ?? '') &&
+                  all(marker.paragraph, 'r').every(run => !child(run, 't') ||
+                    val(child(child(run, 'rPr'), 'rFonts'), 'ascii')))
+                p.style.fontFamily = face;
             }
           } catch { /* Optional foreign metadata is never required to open DOCX. */ }
         }
@@ -536,10 +557,31 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
         const sourceSpaces = marker.paragraph.getAttributeNS(hwpSourceSpacesNamespace, 'fixed') === '1';
         if (sourceSpaces) p.setAttribute(hwpSourceSpacesAttribute, 'true');
         const wordCell = marker.paragraph.parentElement;
+        // HWP signature fields can enlarge just the spaces for the
+        // handwritten entry. The larger run stays editable, but must not
+        // become the paragraph's default and change its line box. Trust
+        // the Word mark only when every visible run confirms its size.
+        if (sourceSpaces && !storedCellLine && wordCell?.localName === 'tc' &&
+            val(child(properties, 'spacing'), 'lineRule') === 'exact' && / {2}/.test(p.textContent ?? '')) {
+          const halfPoints = Number(val(child(child(properties, 'rPr'), 'sz')));
+          if (halfPoints > 0 && halfPoints < (cssPixels(p.style.fontSize) ?? 0) * 1.5 - .1) {
+            let field = false, visible = false;
+            const confirmed = all(marker.paragraph, 'r').every(run => {
+              const text = child(run, 't')?.textContent;
+              if (!text || [...run.children].some(c => c.localName !== 'rPr' && c.localName !== 't')) return false;
+              const size = Number(val(child(child(run, 'rPr'), 'sz')));
+              if (/^ {2,}$/.test(text) && size > halfPoints) { field = true; return true; }
+              if (text.trim()) visible = true;
+              return size === halfPoints;
+            });
+            if (confirmed && visible && field) p.style.fontSize = halfPoints / 2 + 'pt';
+          }
+        }
         const nestedWordCell = wordCell?.localName === 'tc' && wordCell.parentElement?.parentElement?.parentElement?.localName === 'tc';
         if (sourceWrap && ((sourceWrap.inlineTextBox || sourceWrap.floatingTextBox) ? textBoxStory && wordCell?.localName === 'body' :
             sourceWrap.nestedHanging ? nestedWordCell :
-            sourceWrap.columnWidth !== undefined || sourceWrap.authoredBodyLines || sourceWrap.authoredColumnRuns || sourceWrap.noteTerminal ? wordCell?.localName === 'body' :
+            sourceWrap.columnWidth !== undefined || sourceWrap.authoredBodyLines || sourceWrap.authoredNativeLine ||
+              sourceWrap.authoredColumnRuns || sourceWrap.noteTerminal ? wordCell?.localName === 'body' :
             sourceWrap.columnCellHeight !== undefined || sourceWrap.expandedRowHeight !== undefined || sourceWrap.authoredCellFace ||
               sourceWrap.authoredCellRuns || sourceWrap.cellInk || sourceWrap.cellTopLeading || sourceWrap.cellWidthFallback || sourceWrap.scaledCellLine && sourceWrap.ends.length > 1 ? wordCell?.localName === 'tc' && !nestedWordCell :
             sourceSpaces || sourceWrap.ends.length === 1 && wordCell?.localName === 'tc'))
@@ -656,6 +698,17 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
               }
             } catch { /* External row properties take precedence. */ }
           }
+          // A plain Word height edit, changed padding or a changed border
+          // takes precedence over an HWP rounding residue.
+          const saved = source.getAttributeNS(hwpGridRowHeightNamespace, 'sourceMinimum');
+          if (saved && !splitMinimum && !gridHeight && !exact && val(property, 'hRule') === 'atLeast' &&
+              height > 1 && /^\d{1,4}(?:\.\d{1,6})?:\d{1,5}$/.test(saved)) {
+            const [value, twips] = saved.split(':').map(Number);
+            if (rowHeight(value) && twips === height && Math.abs(value - minimum) <= .1 + 1 / 15) {
+              minimum = value;
+              row.dataset.hwpGridRow = 'true';
+            }
+          }
           const storedReserve = source.getAttributeNS(hwpGridRowHeightNamespace, 'reserve');
           const reserve = hwpRowReserve(storedReserve);
           if (!exact && reserve && Math.abs(reserve.authoredHeight - minimum) <= .1 &&
@@ -702,7 +755,12 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
         // Preserve a fitting declared grid within the existing subpixel
         // border reserve. Quantization must not turn that tolerance into a
         // one-pixel shrink on every DOCX reopen.
-        const fittingGrid = Math.abs(Math.min(requested, limit) - total) < 1;
+        // A borderless table may occupy the exact width of a
+        // single text column. The generic one-pixel edge reserve would
+        // shorten its last column when the two page margins are exact.
+        const edgeToEdge = page && !parent && count === 1 && !borderReserve && val(preferred, 'type') === 'dxa' &&
+          Number(val(preferred, 'w')) === Math.round(total * 15) && Math.abs(total - (available + 1)) < 1e-6;
+        const fittingGrid = edgeToEdge || Math.abs(Math.min(requested, limit) - total) < 1;
         const measured = source.getAttributeNS(paragraphTableNamespace, 'measuredGrid');
         const preserveWidths = !parent && count === 1 && !!margins && total <= available + 1 + margins.right * 96 / 25.4 && val(preferred, 'type') === 'dxa' &&
           Number(val(preferred, 'w')) === Math.round(total * 15) && measuredGridFits(measured, total * 15, (available + 1) * 15);
@@ -869,6 +927,11 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
         if (!next?.matches('p,h1,h2,h3,h4,h5,h6')) continue;
         const gap = parseFloat(next.style.marginTop);
         if (!(gap > 0)) continue;
+        // A paragraph-relative table re-applies its own bottom distance
+        // on each layout pass. Leave any larger paragraph spacing on the
+        // paragraph, where it survives a redraw and a second DOCX save.
+        const anchor = tableAnchor(table.dataset.tableAnchor);
+        if (anchor?.reference === 'paragraph' && !anchor.wrap && !anchor.overlay && gap > anchor.bottom + .1) continue;
         table.style.marginBottom = `${Math.max(parseFloat(table.style.marginBottom) || 0, gap)}px`;
         next.style.marginTop = '0px';
       }

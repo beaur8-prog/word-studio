@@ -1,3 +1,5 @@
+import { useWindowsHwpMetrics } from './layout-platform';
+
 // A deliberately small adapter for isolated RHWP shape layer subtrees. It
 // consumes drawing data only; it never executes SVG or loads document URLs.
 const number = (value: unknown): number => {
@@ -114,28 +116,50 @@ export async function rasterizeHwpObject(raw: string, width: number, height: num
     if (typeof text !== 'string' || text.length > 32768) throw Error('Invalid object text');
     ctx.font = font(s); ctx.fillStyle = color(s.color) ?? '#000000'; ctx.textBaseline = 'alphabetic';
     const y = b.y + number(op.baseline), glyphs = Array.from(text), positions = op.displayPositions ?? op.positions;
-    const draw = (value: string, x: number, advance: number) => {
+    const draw = (target: CanvasRenderingContext2D, value: string, x: number, advance: number) => {
       if (!value.trim()) return;
-      const natural = ctx.measureText(value).width;
+      const natural = target.measureText(value).width;
       if (!(natural > 0 && advance > 0)) throw Error('Invalid object text advance');
-      ctx.save(); ctx.translate(x, y); ctx.scale(advance / natural, 1); ctx.fillText(value, 0, 0); ctx.restore();
+      target.save(); target.translate(x, y); target.scale(advance / natural, 1); target.fillText(value, 0, 0); target.restore();
     };
-    const drawRun = () => {
+    const drawRun = (target = ctx) => {
       if (Array.isArray(positions) && positions.length === glyphs.length + 1) {
-        glyphs.forEach((glyph, i) => draw(glyph, b.x + number(positions[i]), number(positions[i + 1]) - number(positions[i])));
-      } else draw(text, b.x, b.width);
+        glyphs.forEach((glyph, i) => draw(target, glyph, b.x + number(positions[i]), number(positions[i + 1]) - number(positions[i])));
+      } else draw(target, text, b.x, b.width);
     };
     if (s.shadowType === 2) {
       // The reader draws a second, offset run behind the foreground run.
       // Apply the offset in page space, before scaling individual glyphs.
       const ink = color(s.shadowColor);
       if (!ink) throw Error('Missing object shadow color');
-      ctx.save();
-      try {
-        ctx.translate(number(s.shadowOffsetX), number(s.shadowOffsetY));
-        ctx.fillStyle = ink;
-        drawRun();
-      } finally { ctx.restore(); }
+      const dx = number(s.shadowOffsetX), dy = number(s.shadowOffsetY);
+      if (useWindowsHwpMetrics() && canvas.width * canvas.height <= 1024 * 1024) {
+        // Windows glyph antialiasing can vary with the fill colour. Reuse
+        // the foreground alpha mask for the offset shadow.
+        const surface = document.createElement('canvas');
+        surface.width = canvas.width; surface.height = canvas.height;
+        const mask = surface.getContext('2d')!;
+        const m = ctx.getTransform();
+        mask.setTransform(m);
+        mask.font = ctx.font; mask.fillStyle = ctx.fillStyle; mask.textBaseline = ctx.textBaseline;
+        drawRun(mask);
+        mask.resetTransform();
+        mask.globalCompositeOperation = 'source-in';
+        mask.fillStyle = ink;
+        mask.fillRect(0, 0, surface.width, surface.height);
+        ctx.save();
+        try {
+          ctx.resetTransform();
+          ctx.drawImage(surface, m.a * dx + m.c * dy, m.b * dx + m.d * dy);
+        } finally { ctx.restore(); surface.width = surface.height = 0; }
+      } else {
+        ctx.save();
+        try {
+          ctx.translate(dx, dy);
+          ctx.fillStyle = ink;
+          drawRun();
+        } finally { ctx.restore(); }
+      }
     }
     drawRun();
     if (s.underline && s.underline !== 'none' || s.strikethrough) {

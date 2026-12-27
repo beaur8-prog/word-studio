@@ -10,12 +10,196 @@ import { hwpWrapFingerprint, normalizeHwpWrapText } from '../hwp-text-advances';
 type Cell = { index: number; row: number; col: number; rowSpan: number; colSpan: number; isHeader?: boolean };
 type CellBox = { cellIdx: number; pageIndex: number; row: number; y: number; h: number };
 
+// In a form the first full-width clause can span the page edge.
+// Use the height of each preceding row only when the complete grid,
+// including every vertical merge, reaches that same split cell.
+export function sourceCoverRowHeights(cells: readonly Cell[], boxes: readonly TableBox[], minimum: readonly number[],
+  columns: number, body: (page: number) => BodyBounds) {
+  const tail = boxes.find(b => b.pageIndex === 1);
+  if (!tail || tail.row < 1 || tail.row >= minimum.length || columns < 2 || cells.some(c => c.isHeader)) return;
+  const parts = boxes.filter(b => b.row === tail.row);
+  const owner = cells.find(c => c.index === tail.cellIdx), first = parts[0];
+  if (!owner || owner.colSpan !== columns || owner.rowSpan !== 1 || parts.length !== 2 ||
+      first.pageIndex !== 0 || first.cellIdx !== owner.index || !(first.h > 0 && tail.h > 0 && first.w > 0) ||
+      Math.abs(first.w - tail.w) > .1 || first.h + tail.h <= minimum[tail.row]) return;
+  const page = body(0), next = body(1);
+  if (page.columns !== 1 || next.columns !== 1 || Math.abs(next.top - tail.y) > .2 ||
+      !(tail.y + tail.h <= next.bottom && first.y + first.h <= page.bottom + .2 && first.y + 2 * first.h > page.bottom)) return;
+  const prior = boxes.filter(b => b.row < tail.row), byId = new Map(prior.map(b => [b.cellIdx, b]));
+  const lead = cells.filter(c => c.row < tail.row);
+  if (lead.length !== prior.length || byId.size !== prior.length) return;
+  const edges = new Map<number, CellBox>();
+  for (const c of lead) {
+    const b = byId.get(c.index);
+    if (!b || b.pageIndex !== 0 || b.row !== c.row || !(b.h > 0 && b.y >= page.top - .1)) return;
+    if (c.rowSpan === 1) edges.set(c.row, b);
+  }
+  if (edges.size !== tail.row) return;
+  edges.set(tail.row, first);
+  for (const c of lead) {
+    const b = byId.get(c.index)!, end = edges.get(c.row + c.rowSpan);
+    if (!end || Math.abs(b.y - edges.get(c.row)!.y) > .1 || Math.abs(b.y + b.h - end.y) > .2) return;
+  }
+  const heights = minimum.slice(0, tail.row).map((_, row) => edges.get(row)!.h);
+  if (heights.every((height, row) => height >= minimum[row] - .1)) return heights;
+}
+
+// A spanning cell alone cannot establish either edge. Verify the
+// stored height of every row using all the native single-row cells.
+// Only header cells can repeat on another page without splitting.
+export function sourceMatchesRowHeights(cells: readonly Cell[], boxes: readonly CellBox[], heights: readonly number[]) {
+  const single = new Map(cells.filter(c => c.rowSpan === 1).map(c => [c.index, c]));
+  if (!heights.length || new Set([...single.values()].map(c => c.row)).size !== heights.length) return false;
+  const seen = new Set<number>();
+  for (const b of boxes) {
+    const cell = single.get(b.cellIdx);
+    if (!cell) continue;
+    if (b.row !== cell.row || !(b.h > 0 && Math.abs(b.h - heights[cell.row]) <= sourceCellBoundsTolerance) ||
+        !cell.isHeader && seen.has(cell.index)) return false;
+    seen.add(cell.index);
+  }
+  return seen.size === single.size;
+}
+
+// A column-anchored continuation can also have matching row edges
+// interspersed with splits. Check just the intact rows, including each
+// ordinary cell beside a vertical merge.
+export function sourceMatchesIntactRow(cells: readonly Cell[], boxes: readonly CellBox[], height: number) {
+  if (!(height > 0) || !boxes.length || cells.length !== boxes.length || cells.some(c => c.isHeader)) return false;
+  const first = boxes[0], byCell = new Map(boxes.map(b => [b.cellIdx, b]));
+  return cells.some(c => c.rowSpan === 1) && cells.every(c => {
+    const b = byCell.get(c.index);
+    return b && b.row === c.row && b.pageIndex === first.pageIndex && b.h > 0 &&
+      Math.abs(b.y - first.y) <= sourceCellBoundsTolerance &&
+      (c.rowSpan > 1 || Math.abs(b.h - height) <= sourceCellBoundsTolerance);
+  });
+}
+
+// Some HWPX forms give compact rows a minimum smaller than the
+// lines of ink and their margins. Even a multi-paragraph cell gives
+// a reliable lower bound when its ordered lines meet both insets.
+export function sourceCenteredRowMinimum(
+    cells: readonly (Cell & { paddingTop: number; paddingBottom: number; verticalAlign: number })[],
+    boxes: readonly CellBox[], minimum: number, body: (page: number) => BodyBounds,
+    lines: (cell: number) => readonly HwpPaintedLine[]) {
+  const first = boxes[0], tolerance = sourceCellBoundsTolerance;
+  if (!first || first.h <= minimum + tolerance || first.h > 2000 ||
+      !sourceMatchesIntactRow(cells, boxes, first.h)) return;
+  const page = body(first.pageIndex), bottom = first.y + first.h;
+  if (page.columns !== 1 || first.y < page.top - tolerance || bottom > page.bottom + tolerance) return;
+  let touchesBoth = false;
+  for (const cell of cells) {
+    if (cell.rowSpan !== 1 || cell.verticalAlign !== 1) return;
+    const ink = lines(cell.index);
+    if (!ink.length || ink.some((line, i) => line.page !== first.pageIndex || !(line.h > 0) ||
+      !(line.y >= first.y - tolerance && line.y + line.h <= bottom + tolerance) ||
+      i > 0 && line.y < ink[i - 1].y + ink[i - 1].h - tolerance)) return;
+    const last = ink[ink.length - 1];
+    const above = ink[0].y - first.y, below = bottom - last.y - last.h;
+    if (Math.abs(above - below) > 2 * tolerance) return;
+    if (Math.abs(above - cell.paddingTop / 75) <= tolerance &&
+        Math.abs(below - cell.paddingBottom / 75) <= tolerance) touchesBoth = true;
+  }
+  if (touchesBoth) return first.h;
+}
+
+// Repeated header and all grid edges must agree. A divided owner, a
+// missing peer or a second span makes an intact merge ambiguous.
+export function sourceMergeAfterHeader(cells: ReadonlyMap<number, Cell[]>, boxes: ReadonlyMap<number, CellBox[]>,
+  row: number, page: number, paper: BodyBounds, start: number | undefined) {
+  const owner = cells.get(row)?.[0];
+  if (!owner || owner.col !== 0 || owner.rowSpan < 2 || owner.rowSpan > cells.size || paper.columns !== 1 ||
+      start === undefined || !(start >= paper.top - .1 && start < paper.bottom)) return;
+  let y = start, foot = 0;
+  for (let i = row; i < row + owner.rowSpan; i++) {
+    const own = cells.get(i), shown = boxes.get(i);
+    if (!own || !shown || shown.length !== own.length || shown.length < 2) return;
+    const ids = new Map(shown.map(b => [b.cellIdx, b]));
+    const h = shown.find(b => b.cellIdx !== owner.index)?.h;
+    if (!(h && h > 0 && y + h <= paper.bottom + .1)) return;
+    for (const cell of own) {
+      const b = ids.get(cell.index);
+      if (!b || b.pageIndex !== page || Math.abs(b.y - y) > .2 || cell.isHeader || cell.colSpan !== 1) return;
+      if (cell === owner) foot = b.y + b.h;
+      else if (cell.rowSpan !== 1 || Math.abs(b.h - h) > .1) return;
+    }
+    y += h;
+  }
+  if (Math.abs(foot - y) <= .2) return owner.rowSpan;
+}
+
+// A paragraph-anchored grid can expand beyond its stored minimum before
+// the next vertical merge starts under a repeated header. The compact
+// fallback then pulls that merge onto the previous sheet. Reuse intact
+// heights only when every cell proves the same physical edges.
+export function sourceExpandedFirstRows(cells: ReadonlyMap<number, Cell[]>, boxes: ReadonlyMap<number, CellBox[]>,
+  minimum: readonly number[], body: (page: number) => BodyBounds, headersAt: ReadonlyMap<number, number>) {
+  const head = cells.get(0), headers = boxes.get(0);
+  if (!head?.length || !headers?.length || !head.every(c => c.isHeader && c.rowSpan === 1)) return;
+  const page = headers[0].pageIndex, paper = body(page);
+  if (paper.columns !== 1) return;
+  const common = (row: number, page: number) => {
+    const own = cells.get(row), all = boxes.get(row);
+    if (!own?.length || !all || own.some(c => c.rowSpan !== 1)) return;
+    const shown = row ? all : all.filter(box => box.pageIndex === page);
+    const edge = shown[0];
+    if (shown.length !== own.length || !edge || !(edge.h > 0 && edge.h <= 2000) ||
+        !shown.every(box => box.pageIndex === page && Math.abs(box.y - edge.y) <= .1 && Math.abs(box.h - edge.h) <= .1)) return;
+    const ids = new Set(shown.map(b => b.cellIdx));
+    if (own.every(c => ids.has(c.index))) return edge;
+  };
+  const nextTop = headersAt.get(page + 1);
+  if (nextTop === undefined) return;
+  const heights: number[] = [];
+  let end = 0, expanded = false;
+  for (let row = 0; row < minimum.length; row++) {
+    if (row > 1 && cells.get(row)?.some(c => c.rowSpan > 1)) {
+      if (!expanded) return;
+      const span = sourceMergeAfterHeader(cells, boxes, row, page + 1, body(page + 1), nextTop);
+      return span && row + span <= minimum.length ? { heights, span } : undefined;
+    }
+    const edge = common(row, page);
+    if (!edge || !(minimum[row] > 0 && edge.h >= minimum[row] - .1) ||
+        !(edge.y >= paper.top - .1 && edge.y + edge.h <= paper.bottom + .1) ||
+        (row > 0 && Math.abs(edge.y - end) > .2)) return;
+    if (row && edge.h > minimum[row] + 1) expanded = true;
+    heights.push(edge.h);
+    end = edge.y + edge.h;
+  }
+}
+
+// In that same grid a horizontal span can have a shorter total extent
+// across two sheets than the stored height for an unsplit row. Requiring
+// identical bounds for every cell avoids treating a partial merge as a row.
+export function sourceSplitGridHeight(cells: readonly Cell[], boxes: readonly TableBox[], height: number,
+  body: (page: number) => BodyBounds, headersAt: ReadonlyMap<number, number>) {
+  if (cells.length < 2 || boxes.length !== 2 * cells.length || !(height > 0 && height <= 2000) ||
+      !cells.some(c => c.colSpan > 1) || cells.some(c => c.rowSpan !== 1 || c.isHeader)) return;
+  const first = boxes[0].pageIndex, second = first + 1, start = headersAt.get(second);
+  if (start === undefined) return;
+  const segment = (page: number) => {
+    const parts = boxes.filter(b => b.pageIndex === page), edge = parts[0], frame = body(page);
+    if (!edge || parts.length !== cells.length || frame.columns !== 1 ||
+        !(edge.h > 0 && edge.y >= frame.top - .1 && edge.y + edge.h <= frame.bottom + .1)) return;
+    const byId = new Map(parts.map(b => [b.cellIdx, b]));
+    if (cells.every(c => {
+      const b = byId.get(c.index);
+      return b && b.w > 0 && Math.abs(b.y - edge.y) <= .1 && Math.abs(b.h - edge.h) <= .1;
+    })) return { byId, edge };
+  };
+  const head = segment(first), tail = segment(second);
+  if (!head || !tail || Math.abs(tail.edge.y - start) > .15 ||
+      cells.some(c => Math.abs(head.byId.get(c.index)!.w - tail.byId.get(c.index)!.w) > .1)) return;
+  const total = Math.round((head.edge.h + tail.edge.h) * 100) / 100;
+  if (total < height - 1) return total;
+}
+
 /** Word applies a row minimum even when only one source fragment is on a
  * sheet. Record the smallest box shared by every unmerged cell on a
  * consecutive set of pages, and keep the original editable row height. */
 export function sourceSplitRowMinimum(doc: HwpDocument, section: number, paragraph: number, control: number,
   cells: readonly Cell[], boxes: readonly (CellBox & { w: number })[], height: number,
-  fixedSpaces?: (cell: number, p: number) => readonly number[] | undefined) {
+  fixedSpaces?: (cell: number, p: number) => readonly number[] | undefined, recordParts = false) {
   if (!cells.length || cells.length > 12 || !(height > 0 && height <= 2000) ||
       cells.some((c, i) => c.isHeader || c.col !== i || c.colSpan !== 1 || c.rowSpan !== 1)) return;
   const pages = [...new Set(boxes.map(b => b.pageIndex))].sort((a, b) => a - b);
@@ -52,6 +236,10 @@ export function sourceSplitRowMinimum(doc: HwpDocument, section: number, paragra
     // host paragraph and re-enable the discarded minimum after an edit.
     if (nested === null) return;
     if (nested) return parseHwpSplitRowMinimum(JSON.stringify({ ...proof, nested })) ?? proof;
+    if (recordParts && cells.length === 2 && pages.length === 2) {
+      const parts = pages.map(page => boxes.find(b => b.pageIndex === page)!.h);
+      return parseHwpSplitRowMinimum(JSON.stringify({ ...proof, parts })) ?? proof;
+    }
     return proof;
   } catch { return; }
 }
@@ -354,6 +542,107 @@ export function sourceAlignedHeaderEnds(cells: readonly Cell[], boxes: readonly 
       ends.set(page, first.y + first.h);
   }
   return ends;
+}
+
+// Some forms mark just one cell as a header, but paint its complete
+// row on each following sheet. Require the same intact row, touching
+// the body on every sheet, before promoting the unmarked peers.
+export function sourceRepeatsFirstRow(cells: readonly Cell[], boxes: readonly (TableBox & { x: number })[],
+    columns: number, body: (page: number) => BodyBounds, inset: number) {
+  const row = cells.filter(c => c.row === 0).sort((a, b) => a.col - b.col);
+  if (!row.some(c => c.isHeader) || row.every(c => c.isHeader) || row.length !== columns ||
+      row.some((c, i) => c.col !== i || c.rowSpan !== 1 || c.colSpan !== 1)) return false;
+  const headers = new Map<number, typeof boxes[number][]>(), starts = new Map<number, number>();
+  for (const box of boxes) {
+    if (box.row) starts.set(box.pageIndex, Math.min(box.y, starts.get(box.pageIndex) ?? Infinity));
+    else {
+      const band = headers.get(box.pageIndex) ?? [];
+      band.push(box);
+      headers.set(box.pageIndex, band);
+    }
+  }
+  if (headers.size < 2 || headers.size !== starts.size) return false;
+  const first = Math.min(...headers.keys()), original = new Map(headers.get(first)!.map(b => [b.cellIdx, b]));
+  const near = (a: number, b: number) => Math.abs(a - b) <= sourceCellBoundsTolerance;
+  for (let page = first; page < first + headers.size; page++) {
+    const band = headers.get(page), start = starts.get(page), paper = body(page);
+    if (!band || band.length !== columns || start === undefined || paper.columns !== 1 ||
+        start >= paper.bottom || band[0].y < paper.top - sourceCellBoundsTolerance ||
+        page !== first && !near(band[0].y, paper.top) && !near(band[0].y, paper.top + inset)) return false;
+    const current = new Map(band.map(b => [b.cellIdx, b]));
+    if (!row.every(c => {
+      const a = original.get(c.index), b = current.get(c.index);
+      return a && b && b.h > 0 && b.w > 0 && near(a.x, b.x) && near(a.w, b.w) && near(a.h, b.h) &&
+        near(b.y, band[0].y) && near(b.y + b.h, start);
+    })) return false;
+  }
+  return true;
+}
+
+// A continuation can repeat a whole band, including a blank header row.
+// Check both columns of every header against the first copy before using
+// the edge below it as a measurement of the next row.
+export function sourceRepeatedBandEnds(cells: readonly Cell[], boxes: readonly (TableBox & { x: number })[],
+    body: (page: number) => BodyBounds) {
+  const headers = cells.filter(c => c.isHeader).sort((a, b) => a.row - b.row || a.col - b.col);
+  const ends = new Map<number, number>(), tolerance = sourceCellBoundsTolerance;
+  if (!boxes.length || !headers.length || headers.length % 2 || headers.some((c, i) =>
+      c.row !== Math.floor(i / 2) || c.col !== i % 2 || c.rowSpan !== 1 || c.colSpan !== 1)) return ends;
+  const ids = new Set(headers.map(c => c.index)), byPage = new Map<number, typeof boxes[number][]>();
+  for (const box of boxes) if (ids.has(box.cellIdx)) {
+    const parts = byPage.get(box.pageIndex) ?? [];
+    parts.push(box);
+    byPage.set(box.pageIndex, parts);
+  }
+  const first = boxes[0].pageIndex, initial = byPage.get(first);
+  if (!initial || initial.length !== headers.length) return ends;
+  const reference = new Map(initial.map(b => [b.cellIdx, b])), top = body(first).top;
+  for (const [page, parts] of byPage) {
+    const frame = body(page);
+    if (frame.columns !== 1 || parts.length !== headers.length) continue;
+    const current = new Map(parts.map(b => [b.cellIdx, b]));
+    const start = current.get(headers[0].index);
+    if (!start || start.y < frame.top - tolerance) continue;
+    let end = start.y;
+    const matches = headers.every((cell, i) => {
+      const box = current.get(cell.index), origin = reference.get(cell.index);
+      if (!box || !origin || !(box.w > 0 && box.h > 0 && box.row === cell.row &&
+          Math.abs(box.x - origin.x) <= tolerance && Math.abs(box.w - origin.w) <= tolerance &&
+          Math.abs(box.y - end) <= tolerance &&
+          Math.abs(box.h - origin.h) <= tolerance && Math.abs(box.y - frame.top - (origin.y - top)) <= tolerance)) return false;
+      if (i % 2) {
+        const peer = current.get(headers[i - 1].index)!;
+        if (Math.abs(box.h - peer.h) > tolerance || Math.abs(box.x - peer.x - peer.w) > tolerance) return false;
+        end = box.y + box.h;
+      }
+      return true;
+    });
+    if (matches && end < frame.bottom) ends.set(page, end);
+  }
+  if (!ends.has(first)) ends.clear();
+  return ends;
+}
+
+// A table may end with a short row alone under a repeated heading.
+// Restore its observed minimum only when both cells, both headers
+// and the surrounding frame agree on that last sheet.
+export function sourceStandaloneTail(cells: readonly Cell[], boxes: readonly TableBox[],
+    row: number, height: number, body: (page: number) => BodyBounds) {
+  const pair = cells.filter(c => c.row === row);
+  const final = boxes.filter(b => b.row === row);
+  if (pair.length !== 2 || pair.some(c => c.isHeader || c.rowSpan !== 1 || c.colSpan !== 1) ||
+      final.length !== 2 || !pair.every(c => final.some(b => b.cellIdx === c.index))) return;
+  const [a, b] = final, page = body(a.pageIndex), tolerance = sourceCellBoundsTolerance;
+  if (page.columns !== 1 || a.pageIndex !== b.pageIndex || a.pageIndex <= boxes[0].pageIndex + 1 ||
+      !(a.h > height + tolerance && a.y >= page.top && a.y + a.h <= page.bottom + tolerance &&
+        Math.abs(a.h - b.h) <= tolerance && Math.abs(a.y - b.y) <= tolerance)) return;
+  const ids = new Set(cells.filter(c => c.isHeader).map(c => c.index));
+  const onPage = boxes.filter(b => b.pageIndex === a.pageIndex && b.row !== row);
+  if (!onPage.length || onPage.some(b => !ids.has(b.cellIdx))) return;
+  const preceding = boxes.filter(b => b.pageIndex === a.pageIndex - 1 && ids.has(b.cellIdx));
+  if (onPage.length === preceding.length && Math.abs(Math.max(...onPage.map(b => b.y + b.h)) - a.y) <= tolerance &&
+      onPage.every(b => preceding.some(c => c.cellIdx === b.cellIdx && Math.abs(c.h - b.h) <= tolerance &&
+        Math.abs(c.y - b.y) <= tolerance && Math.abs(c.w - b.w) <= tolerance))) return a.h;
 }
 
 /** Read the physical minimum only from two equal ordinary cell fragments

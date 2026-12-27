@@ -216,3 +216,80 @@ test('observed single-cell container flow retains nested content, the editable r
     expect(stage.preserved.warnings).toEqual([]);
   }
 });
+
+test('the editor reuses the printed nested row height only before a page break and until a content edit', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.locator('.document-stack .ProseMirror').evaluate(async element => {
+    const { importEditableHwp } = await import('/src/hwp/editing.ts');
+    const { defaultPage } = await import('/src/types.ts');
+    const editor = (element as HTMLElement & { editor: import('@tiptap/core').Editor }).editor;
+    const line = (text: string) => '<p data-word-line-rule="exact" style="font-size:14px;line-height:20px;margin:0">' + text + '</p>';
+    const table = '<table style="width:350px"><tr data-hwp-row-reserve="2 1790 1480" data-row-split="allow" style="height:1790px">' +
+      '<td colwidth="350" style="padding:0;vertical-align:top">' + Array.from({ length: 70 }, (_, i) => line('Line ' + i)).join('') +
+      '<table style="width:300px"><tr><td colwidth="300" style="padding:0">' + line('Nested') + '</td></tr></table>' + line('') + '</td></tr></table>';
+    const write = (cut: boolean) => {
+      const html = table + (cut ? '<div data-page-break="true"></div>' : '') + line('After');
+      const doc = importEditableHwp({ html, warnings: [], page: defaultPage }, 'container.hwp');
+      editor.chain().setMeta('addToHistory', false).setContent(doc.content).run();
+    };
+    async function measure() {
+      for (let i = 0; i < 10; i++) await new Promise(requestAnimationFrame);
+      const row = element.querySelector('tr')!;
+      return { height: parseFloat(row.style.getPropertyValue('--pagination-row-height')), authored: row.style.height,
+        text: row.querySelector('table table p')?.textContent };
+    }
+    write(false);
+    const ordinary = await measure();
+    write(true);
+    const observed = await measure();
+    const paragraph = element.querySelector('table table p')!;
+    editor.view.dispatch(editor.state.tr.insertText('X', editor.view.posAtDOM(paragraph, 0)).setMeta('addToHistory', false));
+    return { ordinary, observed, edited: await measure() };
+  });
+  expect(result.observed).toMatchObject({ authored: '1790px', text: 'Nested' });
+  expect(result.observed.height).toBeGreaterThan(1480);
+  expect(result.ordinary.height - result.observed.height).toBeGreaterThan(150);
+  expect(result.edited.height).toBeCloseTo(result.ordinary.height, 0);
+  expect(result.edited.text).toBe('XNested');
+});
+
+test('a continuing row resolves deferred line starts after measuring other runs and cells', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { measureParagraphLines } = await import('/src/editor-lines.ts');
+    const table = document.createElement('table');
+    const row = table.insertRow();
+    for (const text of ['함께 쓰는 문서와 한글 표', 'A😊e\u0301BCD']) {
+      const p = document.createElement('p');
+      p.style.cssText = 'width:92px;font:16px/24px sans-serif;word-break:break-all;margin:0';
+      for (const part of [text.repeat(3), text.repeat(2), text]) {
+        const span = document.createElement('span');
+        span.textContent = part;
+        p.append(span);
+      }
+      row.insertCell().append(p);
+    }
+    document.body.append(table);
+    try {
+      await document.fonts.ready;
+      const paragraphs = [...table.querySelectorAll('p')];
+      const range = document.createRange();
+      const view = { posAtDOM: (node: Node, offset: number) => {
+        const prefix = document.createRange();
+        prefix.selectNodeContents(row);
+        prefix.setEnd(node, offset);
+        return prefix.toString().length;
+      } };
+      const lines = paragraphs.map(p => measureParagraphLines(view, p, y => y, range));
+      range.selectNodeContents(document.body);
+      const starts = lines.map(set => [...set].reverse().map(line => line.pos()).reverse());
+      const fresh = paragraphs.map(p => measureParagraphLines(view, p, y => y).map(line => line.pos()));
+      return { starts, fresh };
+    } finally { table.remove(); }
+  });
+  expect(result.starts).toEqual(result.fresh);
+  for (const offsets of result.starts) {
+    expect(offsets.length).toBeGreaterThan(3);
+    expect(offsets.every((value, i) => i === 0 || value > offsets[i - 1])).toBe(true);
+  }
+});

@@ -1,3 +1,4 @@
+import { useWindowsHwpMetrics } from './hwp/layout-platform';
 import { paperInset } from './paper-inset';
 import { Extension } from '@tiptap/core';
 import { Plugin } from '@tiptap/pm/state';
@@ -85,6 +86,11 @@ export function layoutColumns(root: HTMLElement, bottom?: number, referenceDensi
       const previous = keptTables.get(child)!;
       child.style.breakBefore = previous.breakBefore; child.style.paddingTop = previous.paddingTop; keptTables.delete(child);
     }
+    // Prefer the bundled Hangul advances to Batang only for the HY serif
+    // fallback on Windows. Native HY, other scripts and other OSes keep
+    // their normal font choices. Tag only the current layout tree.
+    group.toggleAttribute('data-hwp-windows-hy', group.dataset.columnCount === '2' && useWindowsHwpMetrics() &&
+      !!group.querySelector(`:scope > p [data-hwp-latin-font^='["HY신명조",']`));
     if (Number(group.dataset.columnCount) === 1) {
       // CSS column-count:1 still creates a multicol container. Forced column
       // breaks then create columns to the right, even with automatic height.

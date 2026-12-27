@@ -38,15 +38,18 @@ test('horizontal dragging preserves selection, records one undo and persists to 
   await page.keyboard.press('ControlOrMeta+y');
   await expect(rows.first()).toHaveAttribute('style', style!);
   const download = page.waitForEvent('download'); await page.keyboard.press('ControlOrMeta+s');
-  const file = test.info().outputPath('row-height.docx');
+  // The HTML source and the reimported DOCX are distinct recent
+  // documents. Verify the saved one after a reload.
+  const file = test.info().outputPath('resized-table.docx');
   await (await download).saveAs(file);
   await page.locator('input[type=file]').first().setInputFiles(file);
+  await expect(page.getByRole('textbox', { name: '문서 제목', exact: true })).toHaveValue('resized-table');
   await expect(rows.first()).toHaveAttribute('style', style!);
   await expect(page.getByText('이 PC에 저장됨', { exact: true })).toBeVisible();
   await page.reload();
   await expect(page.locator('.tiptap')).toHaveText('');
   await page.getByRole('button', { name: '파일', exact: true }).click();
-  await page.locator('.recent-document').filter({ hasText: 'row-height' }).click();
+  await page.locator('.recent-document').filter({ hasText: 'resized-table' }).click();
   await expect(rows.first()).toHaveAttribute('style', style!);
   await page.getByRole('button', { name: '보기', exact: true }).click();
   await page.getByRole('button', { name: '인쇄 미리보기', exact: true }).click();

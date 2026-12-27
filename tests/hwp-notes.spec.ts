@@ -126,6 +126,7 @@ test('a plain HWP footnote keeps its native label and spacing through two standa
 test('a proved body-end pair fits above its own notes without changing either story', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {
+    const { editorHwpNoteEnd } = await import('/src/hwp-note-end-editor.ts');
     const { sourceFootnoteEndBottom } = await import('/src/print-hwp-note-terminal.ts');
     const { clearSourceBodyEndPaint } = await import('/src/hwp-body-line-metrics.ts');
     const { hwpWrapFingerprint, normalizeHwpWrapText, parseHwpSourceWrap } = await import('/src/hwp-text-advances.ts');
@@ -172,10 +173,34 @@ test('a proved body-end pair fits above its own notes without changing either st
       const moved = paragraph.style.transform.startsWith('translateY(-');
       const unchanged = paragraph.innerHTML === priorHtml && refs.every(ref => ref.isConnected);
       clearSourceBodyEndPaint(paragraph);
-      stories[1].textContent += ' edited';
+      // The live layout supplies the real note paragraphs and computes
+      // the separator, labels and breathing room from the same format.
+      const p = paragraph as HTMLParagraphElement;
+      for (const item of body.querySelectorAll('p')) {
+        item.style.font = '20px/34px Arial';
+        item.style.whiteSpace = 'normal';
+      }
+      for (const story of stories) {
+        story.className = 'document-note';
+        const line = document.createElement('p');
+        line.style.cssText = 'font:12px/16px Arial;margin:0';
+        line.textContent = story.textContent;
+        story.replaceChildren(line);
+      }
+      const priorState = [body.innerHTML, notes.innerHTML];
+      const active = editorHwpNoteEnd(p, stories, 1, lineTop, 440);
+      const ordered = active?.notes.get('one')?.label === '1) ' && active.notes.get('two')?.label === '2) ' &&
+        active.notes.get('one')!.top < active.notes.get('two')!.top;
+      const editor = [active?.transform.startsWith('translateY(-'), ordered,
+        editorHwpNoteEnd(p, stories.slice().reverse(), 1, lineTop, 440) === undefined,
+        editorHwpNoteEnd(p, stories, 1, lineTop + 8, 440) === undefined,
+        editorHwpNoteEnd(p, stories, 1, lineTop, 420) === undefined,
+        body.innerHTML === priorState[0] && notes.innerHTML === priorState[1]];
+      stories[1].firstElementChild!.textContent += ' edited';
+      editor.push(editorHwpNoteEnd(p, stories, 1, lineTop, 440) === undefined);
       const rejected = sourceFootnoteEndBottom(paragraph, body, notes) === undefined && !paragraph.style.transform;
-      return { valid, naturalLines, fitted: bottom !== undefined && bottom < physicalBottom, moved, unchanged, rejected };
+      return { valid, naturalLines, editor, fitted: bottom !== undefined && bottom < physicalBottom, moved, unchanged, rejected };
     } finally { container.remove(); }
   });
-  expect(result).toEqual({ valid: true, naturalLines: 2, fitted: true, moved: true, unchanged: true, rejected: true });
+  expect(result).toEqual({ valid: true, naturalLines: 2, editor: Array(7).fill(true), fitted: true, moved: true, unchanged: true, rejected: true });
 });

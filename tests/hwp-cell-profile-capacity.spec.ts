@@ -13,13 +13,23 @@ test('unchanged HWP terminal lines beyond the shared cache capacity reuse their 
     });
     document.body.append(host);
     await document.fonts.load('18px "Noto Serif KR"', paragraphs.map(p => p.textContent).join('')); await document.fonts.ready;
-    let probes = 0;
-    const observer = new MutationObserver(records => { for (const record of records) for (const n of record.addedNodes)
-      if (n instanceof HTMLElement && n.style.position === 'fixed' && n.style.whiteSpace === 'pre') probes++; });
-    observer.observe(document.body, { childList: true });
+    // The projection now reuses one detached line per synchronous batch.
+    // Count distinct sample writes separately from probe allocations.
+    let probes = 0, samples = 0;
+    const isProbe = (el: Node | null) => el instanceof HTMLElement && el.style.position === 'fixed' && el.style.whiteSpace === 'pre';
+    const observer = new MutationObserver(records => {
+      for (const record of records) {
+        for (const node of record.addedNodes) if (isProbe(node)) probes++;
+        if (record.type === 'characterData' && isProbe(record.target.parentElement?.closest('p') ?? null)) samples++;
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
     const measure = async (advance: number) => {
       const rows = paragraphs.map(p => { const result = hwpCellTerminalLayout(p, 18, advance, 18); return result && { offset: result.offset, shift: result.shift }; });
-      await Promise.resolve(); const count = probes; probes = 0; return { probes: count, rows };
+      await Promise.resolve();
+      const result = { probes, samples, rows };
+      probes = samples = 0;
+      return result;
     };
     try {
       const cold = await measure(24), warm = await measure(24), changed = await measure(26);
@@ -29,13 +39,17 @@ test('unchanged HWP terminal lines beyond the shared cache capacity reuse their 
     } finally { observer.disconnect(); host.remove(); }
   });
   expect(result.cold.rows.filter(Boolean)).toHaveLength(600);
-  expect(result.cold.probes).toBeGreaterThanOrEqual(600);
+  expect(result.cold.probes).toBe(1);
+  expect(result.cold.samples).toBe(600);
   expect(result.warm.rows).toEqual(result.cold.rows);
   expect(result.warm.probes).toBe(0);
+  expect(result.warm.samples).toBe(0);
   expect(result.changed.rows).not.toEqual(result.cold.rows);
-  expect(result.changed.probes).toBeGreaterThanOrEqual(600);
+  expect(result.changed.probes).toBe(1);
+  expect(result.changed.samples).toBe(600);
   expect(result.invalidated.rows).toEqual(result.changed.rows);
-  expect(result.invalidated.probes).toBeGreaterThanOrEqual(600);
+  expect(result.invalidated.probes).toBe(1);
+  expect(result.invalidated.samples).toBe(600);
   expect(result.text[0]).toContain('검증 문단의 마지막 줄');
 });
 

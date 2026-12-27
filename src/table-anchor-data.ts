@@ -1,7 +1,7 @@
 export type AuthoredNativeTableFragment = { page: number; x: number; y: number; width: number; bodyWidth: number;
   paperHeight: number; rows: number; columns: number; top: number; bottom: number; left: number; right: number;
   fingerprint: string };
-export type TableAnchor = { x: number; y: number; bottom: number; reference?: 'paragraph'; horizontal?: 'margin'; horizontalAlign?: 'center'; overlay?: 'page-bottom' | 'paper-bottom'; avoidText?: true; wrap?: 'right'; right?: number; nativeFirstFragment?: AuthoredNativeTableFragment };
+export type TableAnchor = { x: number; y: number; bottom: number; reference?: 'paragraph'; horizontal?: 'margin' | 'column'; horizontalAlign?: 'center'; overlay?: 'page-bottom' | 'paper-bottom'; avoidText?: true; wrap?: 'right'; right?: number; nativeFirstFragment?: AuthoredNativeTableFragment };
 export const paragraphTableNamespace = 'urn:wordstudio:paragraph-table:1';
 
 export function hwpTableTopGap(value: unknown, anchor?: TableAnchor): number | undefined {
@@ -29,11 +29,12 @@ export function tableAnchor(value: unknown): TableAnchor | undefined {
   try {
     const a = typeof value === 'string' ? JSON.parse(value) : value;
     if (a && [a.x, a.y, a.bottom].every(Number.isFinite) && a.x >= 0 && a.x <= 5000 && a.y >= 0 && a.y <= 5000 && a.bottom >= 0 && a.bottom <= 1000 &&
-      (a.reference === undefined || a.reference === 'paragraph') && (a.horizontal === undefined || a.horizontal === 'margin') &&
+      (a.reference === undefined || a.reference === 'paragraph') && (a.horizontal === undefined || a.horizontal === 'margin' || a.horizontal === 'column' && a.wrap === 'right') &&
       (a.horizontalAlign === undefined || a.horizontalAlign === 'center' && a.horizontal === 'margin' && a.x === 0 && !a.reference && !a.overlay && !a.wrap) &&
       (a.overlay === undefined || ['page-bottom', 'paper-bottom'].includes(a.overlay) && !a.reference && !a.horizontal) &&
       (a.avoidText === undefined || a.avoidText === true && !!a.overlay) &&
-      (a.wrap === undefined || a.wrap === 'right' && a.reference === 'paragraph' && a.horizontal === 'margin' && !a.overlay && a.y === 0 && Number.isFinite(a.right) && a.right >= 0 && a.right <= 1000)) {
+      (a.wrap === undefined || a.wrap === 'right' && a.reference === 'paragraph' && !a.overlay &&
+        (a.horizontal === 'margin' && a.y === 0 || a.horizontal === 'column' && a.y <= 32) && Number.isFinite(a.right) && a.right >= 0 && a.right <= 1000)) {
       const fragment = a.reference === 'paragraph' && a.horizontal === 'margin' && !a.wrap && nativeFirstFragment(a.nativeFirstFragment);
       return { x: a.x, y: a.y, bottom: a.bottom, ...(a.reference ? { reference: a.reference } : {}), ...(a.horizontal ? { horizontal: a.horizontal } : {}),
         ...(a.horizontalAlign ? { horizontalAlign: a.horizontalAlign } : {}), ...(a.overlay ? { overlay: a.overlay } : {}),
@@ -45,7 +46,8 @@ export function tableAnchor(value: unknown): TableAnchor | undefined {
 /** Reserve a usable text strip consistently in editor, print and DOCX. */
 export function tableWrapFits(anchor: TableAnchor | undefined, width: number, bodyWidth: number): boolean {
   return !!anchor?.wrap && [width, bodyWidth].every(Number.isFinite) && width > 0 &&
-    anchor.x + width + anchor.right! <= bodyWidth - 32;
+    anchor.x + width + anchor.right! <= bodyWidth - 32 &&
+    (anchor.horizontal !== 'column' || anchor.x + width + anchor.right! <= bodyWidth / 2);
 }
 
 

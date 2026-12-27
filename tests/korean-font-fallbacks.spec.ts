@@ -93,3 +93,47 @@ test('native Korean serif fallback keeps real Batang and proportional Mac punctu
     expect(result.punctuation).toBeLessThan(60); // Full-em Apple punctuation is100px.
   } else if (!result.apple) expect(result.ranges).toHaveLength(0);
 });
+
+test('only HWP text uses the compact Korean serif fallback without changing glyph widths or original families', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('.ProseMirror').first().waitFor();
+  const measured = await page.evaluate(async () => {
+    const text = '공시 금액 12,345,678원';
+    const root = document.createElement('div');
+    root.className = 'tiptap';
+    const run = '<span style="font-family:휴먼명조;font-size:16px">' + text + '</span>';
+    root.innerHTML = '<p>' + run + '</p><p data-hwp-source-spaces="true">' + run + '</p>' +
+      '<p data-hwp-cell-line="1 Percent 16 22.4 16 22.4">' + run + '</p>' +
+      '<p><span style="font-family:휴먼명조, Arial" data-hwp-latin-font="1">문서</span></p>';
+    document.body.append(root);
+    try {
+      const families = [...root.querySelectorAll('span')].map(span => getComputedStyle(span).fontFamily);
+      const ctx = document.createElement('canvas').getContext('2d')!;
+      const metrics = [];
+      for (const weight of [400, 700]) for (const size of [14, 16, 20]) {
+        const load = async (family: string) => {
+          const font = weight + ' ' + size + 'px "' + family + '"';
+          const loaded = await document.fonts.load(font, text);
+          ctx.font = font;
+          const m = ctx.measureText(text);
+          return { loaded: loaded.length, width: m.width, height: m.fontBoundingBoxAscent + m.fontBoundingBoxDescent };
+        };
+        metrics.push({ size, form: await load('Studio HWP Serif'), regular: await load('Noto Serif KR') });
+      }
+      return { families, metrics, markup: root.innerHTML };
+    } finally { root.remove(); }
+  });
+  expect(measured.families[0]).not.toContain('Studio HWP Serif');
+  for (const family of measured.families.slice(1, 3)) {
+    expect(family).toContain('Studio HWP Serif');
+    expect(family.indexOf('Studio Korean Serif')).toBeLessThan(family.indexOf('Studio HWP Serif'));
+  }
+  expect(measured.families[3]).toBe('휴먼명조, Arial');
+  expect(measured.markup).not.toContain('Studio HWP Serif');
+  for (const { size, form, regular } of measured.metrics) {
+    expect(form.loaded).toBeGreaterThan(0);
+    expect(regular.loaded).toBeGreaterThan(0);
+    expect(form.width).toBeCloseTo(regular.width, 2);
+    expect(Math.abs(form.height - size)).toBeLessThanOrEqual(1);
+  }
+});

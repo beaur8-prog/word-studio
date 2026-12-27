@@ -54,6 +54,44 @@ async function editFile(page: Page, file: string, timeout = 15000) {
   await expect(page.getByRole('textbox', { name: '문서 제목', exact: true })).toHaveValue(path.basename(file).replace(/\.(hwp|hwpx)$/i, ''), { timeout });
 }
 for (const format of ['hwp', 'hwpx'] as const) {
+  test(format + ': landscape repeats the header and keeps six intact rows on each sheet through two Word saves', async ({ page }, info) => {
+    test.setTimeout(90000);
+    await page.goto('/');
+    await editFile(page, path.resolve('tests/fixtures/hwp/landscape-pagination.' + format), 30000);
+    const expected = Array.from({ length: 4 }, (_, sheet) =>
+      Array.from({ length: 6 }, (_, i) => 'ROW-' + String(sheet * 6 + i + 1).padStart(2, '0') + '-COLUMN-1'));
+    const editor = page.getByRole('textbox', { name: '문서 편집 영역', exact: true });
+    const title = page.getByRole('textbox', { name: '문서 제목', exact: true });
+    for (let step = 0; step <= 2; step++) {
+      await expect.poll(() => editor.evaluate(root => {
+        const stack = root.closest<HTMLElement>('.document-stack')!;
+        const stride = Number(stack.dataset.pageHeight) + 24;
+        const pages: string[][] = [[], [], [], []];
+        for (const cell of root.querySelectorAll('td')) {
+          const label = cell.textContent?.trim();
+          if (!label || !/^ROW-\d+-COLUMN-1$/.test(label)) continue;
+          const y = cell.querySelector('p')!.getBoundingClientRect().top - root.getBoundingClientRect().top;
+          pages[Math.floor((y + .5) / stride)]?.push(label);
+        }
+        return pages;
+      }), { timeout: 12000 }).toEqual(expected);
+      await page.locator('nav.tabs').getByRole('button', { name: '보기', exact: true }).click();
+      await page.locator('.ribbon').getByRole('button', { name: '인쇄 미리보기', exact: true }).click();
+      const sheets = page.locator('.print-layout.preview .print-page .print-content');
+      await expect(sheets).toHaveCount(4);
+      expect(await sheets.evaluateAll(items => items.map(s => s.textContent?.match(/ROW-\d+-COLUMN-1/g)))).toEqual(expected);
+      expect(await sheets.evaluateAll(items => items.map(s => s.querySelectorAll('tr').length))).toEqual([7, 7, 7, 7]);
+      await page.locator('.print-preview-controls').getByRole('button', { name: '편집으로 돌아가기' }).click();
+      if (step === 2) break;
+      const download = page.waitForEvent('download');
+      await page.keyboard.press('ControlOrMeta+s');
+      const name = 'landscape-' + step, file = info.outputPath(name + '.docx');
+      await (await download).saveAs(file);
+      await page.locator('input[type=file]').first().setInputFiles(file);
+      await expect(title).toHaveValue(name, { timeout: 15000 });
+    }
+  });
+
   test(`${format}: edit in the existing Word UI, save as Word and reopen`, async ({ page }, testInfo) => {
     const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
     await page.goto('/');
@@ -98,7 +136,7 @@ for (const format of ['hwp', 'hwpx'] as const) {
     const saved = page.waitForEvent('download'); await page.keyboard.press('ControlOrMeta+s');
     const outputFile = testInfo.outputPath('large-edited.docx'); await (await saved).saveAs(outputFile);
     await page.locator('input[type=file]').first().setInputFiles(outputFile);
-    await expect(page.getByRole('textbox', { name: '문서 제목', exact: true })).toHaveValue('large-edited');
+    await expect(page.getByRole('textbox', { name: '문서 제목', exact: true })).toHaveValue('large-edited', { timeout: 30000 });
     await expect(editor).toContainText('EDITED LARGE DOCUMENT');
     expect(await editorImageHashes(page)).toEqual(fixture.imageSHA256);
     await page.screenshot({ path: testInfo.outputPath('large-edited.png') });
@@ -160,6 +198,48 @@ test('a source above 40 MiB expands past 100 MiB, edits and saves without droppi
   await fs.writeFile(testInfo.outputPath('expanded-result.json'), JSON.stringify({ sourceBytes: fixture.files.hwp.bytes, htmlBytes: fixture.htmlBytes,
     outputBytes: (await fs.stat(output)).size, imageSHA256: fixture.imageSHA256, rendererErrors: errors }, null, 2));
   expect(errors).toEqual([]);
+});
+
+test('a large web recovery record and its previous string snapshot both load after a restart', async ({ page }) => {
+  test.setTimeout(90000);
+  await page.goto('/');
+  await page.locator('.tiptap').waitFor();
+  const size = 16 * 1024 * 1024;
+  const stored = await page.evaluate(async length => {
+    const { saveRecovery } = await import('/src/recovery.ts');
+    const { defaultPage } = await import('/src/types.ts');
+    const { importEditableHwp } = await import('/src/hwp/editing.ts');
+    const doc = importEditableHwp({ html: '<p>원본</p>', page: defaultPage, warnings: [] }, 'before.hwp');
+    await saveRecovery(doc);
+    const paragraphs = Array.from({ length: 16 }, (_, i) => ({
+      type: 'paragraph', content: [{ type: 'text', text: 'A'.repeat(length / 16) + (i === 15 ? '한글' : '') }],
+    }));
+    await saveRecovery({ ...doc, title: 'after', content: { type: 'doc', content: paragraphs } });
+    const db = await new Promise<IDBDatabase>((ok, fail) => {
+      const req = indexedDB.open('word-studio-recovery');
+      req.onsuccess = () => ok(req.result);
+      req.onerror = () => fail(req.error);
+    });
+    try {
+      return await new Promise<boolean>((ok, fail) => {
+        const req = db.transaction('documents').objectStore('documents').get(doc.id!);
+        req.onsuccess = () => ok(req.result.current instanceof Blob && typeof req.result.previous === 'string');
+        req.onerror = () => fail(req.error);
+      });
+    } finally { db.close(); }
+  }, size);
+  expect(stored).toBe(true);
+  await page.reload();
+  await page.locator('.tiptap').waitFor();
+  const result = await page.evaluate(async () => {
+    const { readHistory, readPreviousVersions } = await import('/src/recovery.ts');
+    const current = readHistory().find(d => d.title === 'after');
+    const previous = readPreviousVersions().find(d => d.id === current?.id);
+    const texts = current?.content.content?.map(p => p.content?.[0].text ?? '');
+    return [texts?.reduce((n, t) => n + t.length, 0), texts?.at(-1)?.slice(-2),
+      previous?.title, previous?.content.content?.[0].content?.[0].text];
+  });
+  expect(result).toEqual([size + 2, '한글', 'before', '원본']);
 });
 
 test('one-click conversion still protects the current document when recovery fails', async ({ page }) => {

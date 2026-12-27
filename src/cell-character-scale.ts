@@ -1,7 +1,9 @@
 import { Extension } from '@tiptap/core';
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
-import { Decoration, DecorationSet } from '@tiptap/pm/view';
+import { dispatchLayoutDecorations } from './editor-layout-decorations';
+import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
+import { cssPixels } from './hwp-cell-line';
 import { characterScaleProperty, parseCharacterScale } from './character-scale';
 
 import { hwpWrapFingerprint, normalizeHwpWrapText, parseHwpSourceWrap } from './hwp-text-advances';
@@ -165,11 +167,28 @@ function hasExplicitModelGrid(table: ProseMirrorNode) {
   });
 }
 
-function scaleDecoration(from: number, paragraph: ProseMirrorNode, scale: number, hanging = 0, justifiedRuns = false) {
+export function paintedLineCount(paragraph: HTMLElement, range = document.createRange()) {
+  const centers: number[] = [];
+  const text = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
+  while (text.nextNode()) {
+    const leaf = text.currentNode as Text;
+    if (!leaf.data.trim()) continue;
+    range.selectNodeContents(leaf);
+    for (const rect of range.getClientRects()) {
+      if (!rect.height || !rect.width) continue;
+      const center = rect.top + rect.height / 2;
+      if (!centers.some(value => Math.abs(value - center) < rect.height * .4)) centers.push(center);
+    }
+  }
+  return centers.length;
+}
+
+function scaleDecoration(from: number, paragraph: ProseMirrorNode, scale: number, hanging = 0, justifiedRuns = false, sourceLines = 0) {
   // Removing a node decoration clears its inline properties. Keep the authored
   // text-indent on the paragraph so edits that invalidate the measurement restore it.
   const style = cellCharacterScaleDimensions(scale, hanging, justifiedRuns, '--word-cell-scale-indent');
-  return Decoration.node(from, from + paragraph.nodeSize, hanging ? { style, 'data-word-cell-scale-hanging': 'true' } : { style });
+  return Decoration.node(from, from + paragraph.nodeSize, hanging ? { style, 'data-word-cell-scale-hanging': 'true' } : { style },
+    scale < 100 && sourceLines > 1 ? { sourceLines } : undefined);
 }
 
 function cellDecorations(doc: ProseMirrorNode) {
@@ -196,8 +215,44 @@ function cellDecorations(doc: ProseMirrorNode) {
         if (measured) decorations.push(scaleDecoration(position + offset + 2, first, measured.scale, measured.hanging));
       }
       if (cell.attrs.rowspan !== 1) return;
+      // A nested cell can mix normal paragraphs and a paragraph with
+      // its own measured scale. Apply only that paragraph's transform
+      // while its width, text, hanging indent and runs still agree.
+      if (nested && cell.attrs.colspan === 1) {
+        cell.forEach((p, innerOffset, i) => {
+          if (!p.attrs.hwpSourceWrap?.includes('"nestedHanging"')) return;
+          const source = parseHwpSourceWrap(p.attrs.hwpSourceWrap), fit = source?.nestedHanging;
+          const width = Number(cell.attrs.colwidth?.[0]), indent = indents[i];
+          if (!fit || !source.cellWidth || !Number.isFinite(width) || Math.abs(width - source.cellWidth.outer) > .75 ||
+              indent === null || Math.abs(indent - fit.hanging) > .08 || nodeScale(p) !== fit.scale ||
+              hwpWrapFingerprint(p.textContent) !== source.fingerprint ||
+              normalizeHwpWrapText(p.textContent).length !== source.ends.at(-1) ||
+              !p.content.content.every(run => {
+                const size = run.marks.find(mark => mark.type.name === 'textStyle')?.attrs.fontSize;
+                return Math.abs((cssPixels(size || p.attrs.paragraphSize) ?? 0) - fit.size) <= .06;
+              })) return;
+          decorations.push(scaleDecoration(position + offset + innerOffset + 2, p, fit.scale, indent));
+        });
+      }
       if (!nested && cell.childCount > 1) {
         cell.forEach((p, innerOffset, i) => {
+          // A continued cell can have a normal heading followed by a
+          // compressed paragraph. Retain its authored scale independently
+          // while the grid, literal, indentation and font size still agree.
+          if (p.attrs.hwpSourceWrap?.includes('"cellInk"') && cell.attrs.rowspan === 1) {
+            const source = parseHwpSourceWrap(p.attrs.hwpSourceWrap), ink = source?.cellInk;
+            const indent = indents[i], width = Number(cell.attrs.colwidth?.[0]);
+            if (!ink || !indent || !Number.isFinite(width) || Math.abs(width - ink.outer) > .75 ||
+                Math.abs(ink.indent + indent) > .1 || nodeScale(p) !== ink.scale ||
+                hwpWrapFingerprint(p.textContent) !== source.fingerprint || p.textContent.length !== ink.lines.at(-1) ||
+                !ink.styles.every(run => run[2] === ink.styles[0][2]) ||
+                !p.content.content.every(run => {
+                  const size = run.marks.find(mark => mark.type.name === 'textStyle')?.attrs.fontSize;
+                  return Math.abs((cssPixels(size || p.attrs.paragraphSize) ?? 0) * 1.5 - ink.styles[0][2]) <= .11;
+                })) return;
+            decorations.push(scaleDecoration(position + offset + innerOffset + 2, p, ink.scale, indent, false, ink.lines.length));
+            return;
+          }
           if (!/"(?:scaledCellLine|authoredCellRuns)"/.test(p.attrs.hwpSourceWrap ?? '')) return;
           const measured = sourceHangingScale(p.attrs.hwpSourceWrap, p.textContent, Number(cell.attrs.colwidth?.[0]),
             indents[i], nodeScale(p));
@@ -223,12 +278,30 @@ function cellDecorations(doc: ProseMirrorNode) {
 }
 
 const key = new PluginKey<DecorationSet>('cellCharacterScale');
+// A width adjustment can save an unwanted wrap, but must never
+// swallow a short source line. Only drop the measured decoration.
+// The next edit recomputes the candidate from the current model.
+export function releaseOvercompressedCellLines(view: EditorView) {
+  const set = key.getState(view.state);
+  if (!set || document.fonts.status !== 'loaded') return false;
+  const range = document.createRange();
+  const extra = set.find(undefined, undefined, spec => spec.sourceLines > 1).filter(decoration => {
+    const p = view.nodeDOM(decoration.from);
+    if (!(p instanceof HTMLParagraphElement)) return false;
+    const count = paintedLineCount(p, range);
+    return count > 0 && count < decoration.spec.sourceLines;
+  });
+  if (!extra.length) return false;
+  dispatchLayoutDecorations(view, key, set.remove(extra));
+  return true;
+}
+
 export const CellCharacterScale = Extension.create({
   name: 'cellCharacterScale',
   addProseMirrorPlugins: () => [new Plugin({
     key,
     state: { init: (_, state) => cellDecorations(state.doc), apply: (transaction, previous) =>
-      transaction.docChanged ? cellDecorations(transaction.doc) : previous },
+      transaction.docChanged ? cellDecorations(transaction.doc) : transaction.getMeta(key) ?? previous },
     props: { decorations: state => key.getState(state) },
   })],
 });

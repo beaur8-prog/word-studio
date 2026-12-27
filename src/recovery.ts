@@ -1,6 +1,7 @@
 import type { StudioDocument } from './types';
 import { validateDocument } from './document-io';
-type Record = { current: string; previous?: string; savedAt: string };
+type StoredSnapshot = string | Blob;
+type Record = { current: StoredSnapshot; previous?: StoredSnapshot; savedAt: string };
 let history: StudioDocument[] = [];
 let previousVersions: StudioDocument[] = [];
 let db: IDBDatabase | undefined;
@@ -14,6 +15,12 @@ function parse(raw?: string) {
     const doc = validateDocument(JSON.parse(raw));
     return { ...doc, id: doc.id || crypto.randomUUID() };
   } catch { return undefined; }
+}
+async function readSnapshot(value?: StoredSnapshot) {
+  // Older browser records and the desktop recovery bridge use JSON strings.
+  // Read each generation independently so a broken blob can fall back to its predecessor.
+  try { return parse(value instanceof Blob ? await value.text() : value); }
+  catch { return undefined; }
 }
 async function database() {
   if (db) return db;
@@ -38,7 +45,7 @@ export async function initializeRecovery() {
   try { records = window.wordDesktop ? await window.wordDesktop.readRecovery() : await browserRecords(); }
   catch { recoveryNotice = '복구 저장소를 읽지 못했습니다. 파일로 저장해 주세요.'; }
   for (const record of records) {
-    const current = parse(record.current), previous = parse(record.previous);
+    const current = await readSnapshot(record.current), previous = await readSnapshot(record.previous);
     if (previous) previousVersions.push(previous);
     if (current) history.push(current);
     else if (previous) {
@@ -80,14 +87,21 @@ export function saveRecovery(doc: StudioDocument): Promise<void> {
     }
     if (window.wordDesktop) await window.wordDesktop.saveRecovery(snapshot);
     else {
+      // A picture-heavy document and its previous revision can exceed
+      // Chromium's IndexedDB message limit in a single structured clone.
+      // Store large payloads out of line, keeping the same atomic update.
+      const current = snapshot.length >= 16 * 1024 * 1024 ? new Blob([snapshot], { type: 'application/json' }) : snapshot;
       const databaseHandle = await database();
       await new Promise<void>((resolve, reject) => {
         const tx = databaseHandle.transaction('documents', 'readwrite');
         const store = tx.objectStore('documents');
         const req = store.get(doc.id!);
-        req.onsuccess = () => store.put({ current: snapshot, previous: req.result?.current, savedAt: new Date().toISOString() }, doc.id!);
+        req.onsuccess = () => {
+          const previous = req.result?.current;
+          store.put({ current, previous, savedAt: new Date().toISOString() }, doc.id!);
+        };
         tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
+        tx.onerror = event => reject((event.target as IDBRequest)?.error ?? tx.error ?? new Error('복구 저장에 실패했습니다.'));
         tx.onabort = () => reject(tx.error || new Error('복구 저장이 취소됐습니다.'));
       });
     }

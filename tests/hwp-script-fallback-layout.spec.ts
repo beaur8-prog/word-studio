@@ -67,3 +67,73 @@ for (const format of ['hwp', 'hwpx']) test(`${format}: selected Korean face and 
     expect(state.pages).toBe(result.states[0].pages);
   }
 });
+
+test('HY serif text uses the print fallback only inside a matching live two-column paragraph', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const root = document.createElement('div');
+    document.body.append(root);
+    try {
+      return ['live', 'print', 'body', 'single', 'other font', 'without mark', 'native'].map(mode => {
+        root.className = mode === 'print' || mode === 'native' ? 'tiptap' : 'tiptap ProseMirror';
+        root.innerHTML = '<div><p><span>복수 단의 한글 글꼴</span></p></div>';
+        const group = root.querySelector('div')!, p = group.querySelector('p')!, run = p.querySelector('span')!;
+        if (mode !== 'body') group.dataset.columnCount = mode === 'single' ? '1' : '2';
+        if (mode === 'print') p.dataset.hwpColumnSerifPrint = 'true';
+        if (mode !== 'without mark') run.dataset.hwpLatinFont = JSON.stringify(['HY신명조', 'Times New Roman']);
+        run.style.fontFamily = mode === 'other font' ? 'Malgun Gothic' : 'HY신명조';
+        return getComputedStyle(run).fontFamily.includes('Studio Korean Serif');
+      });
+    } finally { root.remove(); }
+  });
+  expect(result).toEqual([true, true, false, false, false, false, false]);
+});
+
+test('only Windows prefers bundled serif metrics for marked HY columns', async ({ page }) => {
+  await page.goto('/');
+  const results = await page.evaluate(async () => {
+    const { layoutColumns } = await import('/src/column-layout.ts');
+    const { createPrintLayout } = await import('/src/print-layout.ts');
+    const { defaultPage } = await import('/src/types.ts');
+    const root = document.createElement('div');
+    root.className = 'tiptap ProseMirror';
+    root.style.width = '640px';
+    const run = '<span style="font-family:HY신명조">국어 지문</span>';
+    const html = '<div data-column-count="2" data-column-space="12"><p>' + run + '</p></div>';
+    root.innerHTML = html;
+    const text = root.querySelector('span')!;
+    text.dataset.hwpLatinFont = JSON.stringify(['HY신명조', 'Times New Roman']);
+    const markup = root.innerHTML;
+    const original = Object.getOwnPropertyDescriptor(window, 'wordDesktop');
+    const capacitor = Object.getOwnPropertyDescriptor(window, 'Capacitor');
+    const fonts = (span: Element) => getComputedStyle(span).fontFamily.split(',').map(f => f.trim().replaceAll('"', ''));
+    const all = [];
+    document.body.append(root);
+    try {
+      for (const platform of ['win32', 'darwin', 'android', 'linux']) {
+        if (platform === 'android') {
+          Reflect.deleteProperty(window, 'wordDesktop');
+          Object.defineProperty(window, 'Capacitor', { configurable: true,
+            value: { isNativePlatform: () => true, getPlatform: () => 'android' } });
+        } else Object.defineProperty(window, 'wordDesktop', { configurable: true, value: { platform } });
+        layoutColumns(root);
+        const layout = await createPrintLayout(markup, defaultPage);
+        try { all.push([platform, fonts(text), fonts(layout.element.querySelector('[data-hwp-latin-font]')!)]); }
+        finally { layout.dispose(); }
+      }
+    } finally {
+      root.remove();
+      if (capacitor) Object.defineProperty(window, 'Capacitor', capacitor);
+      else Reflect.deleteProperty(window, 'Capacitor');
+      if (original) Object.defineProperty(window, 'wordDesktop', original);
+      else Reflect.deleteProperty(window, 'wordDesktop');
+    }
+    return all;
+  });
+  for (const [platform, live, print] of results) {
+    const order = platform === 'win32' ? ['Noto Serif KR', 'Studio Korean Serif']
+      : ['Studio Korean Serif', 'Studio HWP Serif', 'Noto Serif KR'];
+    expect(live, String(platform)).toEqual(['HY신명조', ...order, 'serif']);
+    expect(print, String(platform)).toEqual(live);
+  }
+});

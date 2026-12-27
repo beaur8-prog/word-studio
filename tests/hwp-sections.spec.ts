@@ -109,3 +109,44 @@ for (const format of ['hwp', 'hwpx'] as const) test(`${format}: a new section ke
     expect([...section.matchAll(/<hp:colPr\b[^>]*\bcolCount="(\d+)"/g)].map(match => Number(match[1]))).toEqual([1, 2, 1]);
   } finally { doc.free(); }
 });
+
+test('HWP conversion uses the same section margins before preview, after preview and on DOCX reopen', async ({ page }) => {
+  await page.goto('/');
+  const stages = await page.evaluate(async () => {
+    const { importEditableHwp, previewEditableHwp } = await import('/src/hwp/editing.ts');
+    const { validateDocument, exportDocx, importFile } = await import('/src/document-io.ts');
+    const { parseDocumentHtml } = await import('/src/extensions.ts');
+    const { defaultPage } = await import('/src/types.ts');
+    const cover = { ...defaultPage, margin: 30, pageNumbers: false };
+    const body = { ...cover, margins: { top: 25, right: 18, bottom: 20, left: 18 } };
+    const mark = (settings: object) => '<div data-section-page="' + JSON.stringify(settings).replaceAll('"', '&quot;') + '"></div>';
+    const source = { html: '<p>표지</p>' + mark(body) + '<p>본문</p>' +
+      mark({ ...body, breakType: 'continuous' }) + '<p>이어서</p>', page: cover, warnings: [] };
+    const first = validateDocument(importEditableHwp(source, 'sections.hwpx'));
+    const conversion = await previewEditableHwp(source, 'sections.hwpx');
+    const editor = validateDocument(importEditableHwp(conversion, 'sections.hwpx'));
+    const file = await exportDocx(editor);
+    const loaded = await importFile(new File([file], 'sections.docx'));
+    const reopened = validateDocument({ ...loaded.document, content: parseDocumentHtml(loaded.html!) });
+    const states = [first, editor, reopened].map(doc => {
+      const blocks = doc.content.content!;
+      return { top: blocks.map(b => b.type), content: blocks[2].content?.map(b => b.type),
+        margin: JSON.parse(blocks[2].attrs!.page).margins.top };
+    });
+    const grouped = '<div data-column-count="2" data-column-space="12"><p>두 단</p></div>';
+    const columns = importEditableHwp({ ...source, html: '<p>표지</p>' +
+      mark({ ...body, columns: { count: 2, space: 12 } }) + grouped }, 'columns.hwp').content.content![2];
+    const flat = importEditableHwp({ ...source, html: '<p>표지</p>' + mark(cover) + '<p>본문</p>' }, 'flat.hwp');
+    return { states, pages: conversion.editorPages, column: columns.content![0].type,
+      child: columns.content![0].content![0].type, flat: flat.content.content!.map(b => b.type) };
+  });
+  for (const state of stages.states) {
+    expect(state.top).toEqual(['sectionContent', 'sectionBreak', 'sectionContent']);
+    expect(state.content).toEqual(['paragraph', 'sectionBreak', 'paragraph']);
+    expect(state.margin).toBeCloseTo(25, 1);
+  }
+  expect(stages.pages).toBe(2);
+  expect(stages.flat).toEqual(['paragraph', 'sectionBreak', 'paragraph']);
+  expect(stages.column).toBe('columnGroup');
+  expect(stages.child).toBe('paragraph');
+});

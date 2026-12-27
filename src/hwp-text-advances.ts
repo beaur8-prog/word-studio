@@ -15,6 +15,13 @@ export const hwpSingleBodyFace = 'KoPub바탕체 Light';
 export const hwpBodyFallbackSelector = `p[${hwpSourceWrapAttribute}*="singleBodyFallback"],` +
   `p[${hwpSourceWrapAttribute}*="authoredBodyLines"][style*="${hwpSingleBodyFace}"]`;
 
+// A compact formula in a merged heading may use separate Korean
+// punctuation and Latin fallback runs even though the source measured
+// the whole label on a single baseline.
+export function hwpShortCellExpression(text: string) {
+  return text.length <= 12 && /^\([A-Za-z0-9]+(?:[+*/-][A-Za-z0-9]+)+\)(?:[*/][A-Za-z0-9]+)?$/.test(text);
+}
+
 export function hwpShortCellLabel(text: string) {
   return /^[가-힣]{2,12}$/u.test(text);
 }
@@ -26,15 +33,15 @@ export type HwpNestedHangingScale = { scale: number; hanging: number; size: numb
 export type HwpScaledCellLine = { scale: number; size: number; rowHeight: number; hanging?: number };
 export type HwpCellWidthFallback = { scale: number; hanging: number; size: number; pitch: number; hardBreak?: true;
   intactRow?: { height: number; columns: number; textWidth?: number; paragraphs?: 2 } };
-export type HwpAuthoredBodyLines = { origin: HwpSourceOrigin; width: number; hanging: number; size: number; pitch: number;
-  terminalInk?: { baseline: number; bodyBottom: number } };
+export type HwpAuthoredBodyLines = { alignment?: 'left'; origin: HwpSourceOrigin; width: number; hanging: number; size: number; pitch: number;
+  terminalInk?: { baseline: number; bodyBottom: number }; pageCut?: { head: number; offset: number } };
 export type HwpAuthoredNativeLine = HwpAuthoredBodyLines & { top: number; ascent: number; typography: string };
 export type HwpTailInk = HwpAuthoredBodyLines & { rightMargin: number };
 export type HwpAuthoredPageHead = { page: number; y: number; nextY: number; spacer: number; next: string };
 export type HwpForcedBodyEnd = { baseline: number; room: number; width: number; spaceBefore: number; pitch: number;
   font: number; hanging: number; preceding: string; precedingLines: number };
 export type HwpSourceWrap = { fingerprint: string; ends: number[]; origin?: HwpSourceOrigin; cellWidth?: HwpSourceCellWidth;
-  bodyWidth?: number; columnWidth?: number; columnPitches?: [number, number]; scaleRun?: HwpSourceScaleRun; nestedHanging?: HwpNestedHangingScale; singleCellLine?: true; singleHeaderLine?: true;
+  bodyWidth?: number; mixedBodyPitches?: number[]; columnWidth?: number; columnPitches?: [number, number]; scaleRun?: HwpSourceScaleRun; nestedHanging?: HwpNestedHangingScale; singleCellLine?: true; singleHeaderLine?: true;
   scaledCellLine?: HwpScaledCellLine; splitCell?: true; splitRowEnd?: true; singleBodyFallback?: true; columnCellHeight?: number;
   columnCellPitch?: number; columnCellStories?: number; expandedRowHeight?: number; expandedMergedSpan?: number;
   expandedMergedTail?: { leading: number; story: string }; expandedRowLine?: { hanging: number; pitch: number; scale: number }; authoredBodyLines?: HwpAuthoredBodyLines;
@@ -51,6 +58,12 @@ export type HwpSourceWrap = { fingerprint: string; ends: number[]; origin?: HwpS
   floatingTextBox?: HwpFloatingTextBox;
   inlineTextBox?: { width: number; height: number; textWidth: number; pitch: number; hanging: number; size: number; family: string };
   authoredCellFace?: { size: number; pitch: number; rowHeight: number; hanging?: number; header?: true; continued?: true; scale?: number } };
+// The spaces and circled label are part of the original list run. A
+// normal prose paragraph or a heading can have the same hanging indent.
+export function hwpCircledItem(text: string) {
+  return /^[ \u00a0]+[①-⑳㉠-㉻]/u.test(text);
+}
+
 export function normalizeHwpWrapText(text: string) {
   return text.normalize('NFKC').replace(/[\s\u0000-\u001f\ufffc]/gu, '');
 }
@@ -125,6 +138,11 @@ export function parseHwpSourceWrap(value: unknown): HwpSourceWrap | undefined {
           ![cellTop.top, cellTop.bottom, cellTop.row].every(n => Number.isFinite(n) && n > 0 && n <= 2000) ||
           cellTop.row < cellTop.top + cellTop.bottom)) return;
       if (bodyWidth !== undefined && (cellWidth || !Number.isFinite(bodyWidth) || bodyWidth <= 0 || bodyWidth > 10000)) return;
+      const pitches = source.mixedBodyPitches;
+      if (pitches !== undefined && (!origin || !bodyWidth || authoredBodyLines || !Array.isArray(pitches) ||
+          pitches.length !== source.ends.length || pitches.length < 3 || pitches.length > 10 ||
+          !pitches.every(pitch => Number.isFinite(pitch) && pitch >= 4 && pitch <= 480 && pitch <= pitches[0]) ||
+          !pitches.some(pitch => pitch < pitches[0] - .06))) return;
       if (columnWidth !== undefined && (origin || cellWidth || bodyWidth || source.ends.length < 2 ||
           !Number.isFinite(columnWidth) || columnWidth <= 0 || columnWidth > 10000)) return;
       if (columnPitches !== undefined && (columnWidth === undefined || source.ends.length !== 2 ||
@@ -148,7 +166,12 @@ export function parseHwpSourceWrap(value: unknown): HwpSourceWrap | undefined {
           !Number.isFinite(authoredBodyLines.size) || authoredBodyLines.size < 4 || authoredBodyLines.size > 120 ||
           !Number.isFinite(authoredBodyLines.pitch) || authoredBodyLines.pitch < authoredBodyLines.size ||
           authoredBodyLines.pitch > authoredBodyLines.size * 4)) return;
-      const terminalInk = authoredBodyLines?.terminalInk;
+      const terminalInk = authoredBodyLines?.terminalInk, pageCut = authoredBodyLines?.pageCut;
+      if (authoredBodyLines?.alignment !== undefined && (authoredBodyLines.alignment !== 'left' ||
+          terminalInk || pageCut || source.ends.length > 4 || Math.abs(authoredBodyLines.hanging - authoredBodyLines.size) > .1)) return;
+      if (pageCut !== undefined && (!pageCut || terminalInk || source.ends.length > 10 ||
+          !Number.isInteger(pageCut.head) || pageCut.head < 1 || pageCut.head >= source.ends.length ||
+          !Number.isInteger(pageCut.offset) || pageCut.offset < 1 || pageCut.offset > 20000)) return;
       if (terminalInk !== undefined && (!terminalInk || !Number.isFinite(terminalInk.baseline) ||
           terminalInk.baseline <= 0 || terminalInk.baseline > authoredBodyLines.size ||
           !Number.isFinite(terminalInk.bodyBottom) || terminalInk.bodyBottom <= authoredBodyLines.origin.y ||
@@ -317,6 +340,8 @@ export function parseHwpSourceWrap(value: unknown): HwpSourceWrap | undefined {
           origin: { page: authoredBodyLines.origin.page, x: authoredBodyLines.origin.x, y: authoredBodyLines.origin.y },
           width: authoredBodyLines.width, hanging: authoredBodyLines.hanging,
           size: authoredBodyLines.size, pitch: authoredBodyLines.pitch,
+          ...(authoredBodyLines.alignment && { alignment: 'left' as const }),
+          ...(pageCut && { pageCut: { head: pageCut.head, offset: pageCut.offset } }),
           ...(terminalInk && { terminalInk: { baseline: terminalInk.baseline, bodyBottom: terminalInk.bodyBottom } }) } }),
         ...(authoredNativeLine && { authoredNativeLine: {
           origin: { page: authoredNativeLine.origin.page, x: authoredNativeLine.origin.x, y: authoredNativeLine.origin.y },
@@ -333,7 +358,7 @@ export function parseHwpSourceWrap(value: unknown): HwpSourceWrap | undefined {
         ...(cellWidth && { cellWidth: { outer: cellWidth.outer, text: cellWidth.text } }),
         ...(splitCell && { splitCell: true as const }),
         ...(source.splitRowEnd && { splitRowEnd: true as const }),
-        ...(bodyWidth !== undefined && { bodyWidth }),
+        ...(bodyWidth !== undefined && { bodyWidth }), ...(pitches && { mixedBodyPitches: pitches }),
         ...(columnWidth !== undefined && { columnWidth }),
         ...(columnPitches && { columnPitches: [columnPitches[0], columnPitches[1]] as [number, number] }),
         ...(nestedHanging && { nestedHanging: { scale: nestedHanging.scale, hanging: nestedHanging.hanging, size: nestedHanging.size } }),

@@ -1,8 +1,10 @@
 import type { EditorView } from '@tiptap/pm/view';
+import { parseHwpBodyLine } from './hwp-body-line';
 
 type Line = { top: number; bottom: number; pos: () => number; before?: number; after?: number; blank?: boolean };
 
-export function measureParagraphLines(view: Pick<EditorView, 'posAtDOM'>, block: HTMLElement, naturalY: (value: number) => number) {
+export function measureParagraphLines(view: Pick<EditorView, 'posAtDOM'>, block: HTMLElement, naturalY: (value: number) => number,
+  range = document.createRange()) {
   const firstPos = view.posAtDOM(block, 0) - 1;
   const blockLines: Line[] = [];
   const realBreaks = [...block.querySelectorAll<HTMLBRElement>('br:not(.ProseMirror-trailingBreak)')];
@@ -38,7 +40,7 @@ export function measureParagraphLines(view: Pick<EditorView, 'posAtDOM'>, block:
       if (box.width < .1 || box.height < 1) continue;
       add(naturalY(box.top), naturalY(box.bottom), () => view.posAtDOM(node.parentNode!, [...node.parentNode!.childNodes].indexOf(node)));
     } else if (node instanceof Text && node.data && !node.parentElement?.closest('.pagination-gap,[data-flow-widget],[data-docx-tab]')) {
-      const range = document.createRange(); range.selectNodeContents(node);
+      range.selectNodeContents(node);
       for (const box of range.getClientRects()) {
         if (box.width < .1 || box.height < 1) continue;
         const top = naturalY(box.top), bottom = naturalY(box.bottom), target = box.top;
@@ -61,7 +63,7 @@ export function measureParagraphLines(view: Pick<EditorView, 'posAtDOM'>, block:
     // Probe only the detached/print view. Live ProseMirror already supplies
     // its trailing caret BR; mutating that editor DOM would affect input.
     const probe = document.createElement('span'); probe.textContent = '\u200b'; block.append(probe);
-    try { const range = document.createRange(); range.selectNodeContents(probe); const box = range.getBoundingClientRect();
+    try { range.selectNodeContents(probe); const box = range.getBoundingClientRect();
       add(naturalY(box.top), naturalY(box.bottom), () => view.posAtDOM(block, block.childNodes.length), true);
     } finally { probe.remove(); }
   }
@@ -102,16 +104,25 @@ export function measureParagraphLines(view: Pick<EditorView, 'posAtDOM'>, block:
   // Use the real paragraph grid only when uniform measured lines prove it.
   // Mixed-height lines, overlapping glyphs, objects and AUTO/minimum leading
   // keep the individual geometry above.
-  if (blockLines.length > 1 && /(?:px|pt)$/.test(block.style.lineHeight) && !['auto', 'atLeast'].includes(block.dataset.wordLineRule || '') &&
+  // A percentage HWP line has a zero-height paragraph strut. The inline
+  // runs set its actual pitch. Some font ascenders start just above that
+  // strut, so keep the signed inset when splitting a proven uniform grid.
+  const body = ['true', 'mixed-top'].includes(block.dataset.hwpBodyLayout ?? '') && parseFloat(block.style.lineHeight) === 0 && !block.closest('td,th')
+    ? parseHwpBodyLine(block.dataset.hwpBodyLine) : null;
+  if (blockLines.length > 1 && (body || /(?:px|pt)$/.test(block.style.lineHeight)) && !['auto', 'atLeast'].includes(block.dataset.wordLineRule || '') &&
     !block.querySelector('img:not(.ProseMirror-separator),svg,table,[data-note-reference],[data-page-number]')) {
     const css = getComputedStyle(block), top = naturalY(box.top), pitch = (naturalY(box.bottom) - top) / blockLines.length;
     const first = blockLines[0], firstHeight = first.bottom - first.top;
-    if (pitch > 0 && Math.abs(pitch - parseFloat(css.lineHeight)) <= .5 && firstHeight <= pitch + .5 &&
+    if (pitch > 0 && firstHeight <= pitch + .5 &&
+      (body ? Math.abs(pitch - body.base) <= .15 && !blockLines.some(line => line.blank) &&
+          first.top >= top - .5 - (body.align === 'mixed-top' ? (body.base - body.font) / 2 : 0)
+        : Math.abs(pitch - parseFloat(css.lineHeight)) <= .5) &&
       ['paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth'].every(key => !(parseFloat(css[key as 'paddingTop']) || 0)) &&
       blockLines.every((line, i) => Math.abs(line.top - first.top - i * pitch) <= .5 && Math.abs(line.bottom - line.top - firstHeight) <= .5)) {
       for (let i = 0; i < blockLines.length; i++) {
-        blockLines[i].before = Math.max(0, blockLines[i].top - top - i * pitch);
-        blockLines[i].after = Math.max(0, top + (i + 1) * pitch - blockLines[i].bottom);
+        const before = blockLines[i].top - top - i * pitch, after = top + (i + 1) * pitch - blockLines[i].bottom;
+        blockLines[i].before = body ? before : Math.max(0, before);
+        blockLines[i].after = body ? after : Math.max(0, after);
       }
       blankSlots(top, pitch);
     }

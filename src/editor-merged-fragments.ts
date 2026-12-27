@@ -1,6 +1,8 @@
 import type { EditorView } from '@tiptap/pm/view';
 import { Decoration } from '@tiptap/pm/view';
 import { measureParagraphLines } from './editor-lines';
+import { copyHwpCenteredInsets, layoutHwpRepeatedHeaderEdge } from './hwp-centered-table-borders';
+import { hwpTableTopGap, tableAnchor } from './table-anchor-data';
 import { layoutHwpCellLines } from './hwp-cell-line-metrics';
 import { layoutWordLines } from './word-line-metrics';
 import { canSplitInsideMergedRows, centeredContinuationParagraph, hasCenteredOrdinaryCell, hasHwpCellLines, measureHwpTerminalParagraph, precedingSourceRow, sameHwpTerminalParagraph, tableFragmenter } from './table-fragments';
@@ -43,9 +45,10 @@ export function measuredMergedFragments(view: EditorView, rows: HTMLTableRowElem
     const y = (value - g.origin) / g.scale;
     return y - g.removed.filter(gap => gap.top < y - .5).reduce((sum, gap) => sum + gap.height, 0);
   };
+  const lineRange = document.createRange();
   const blocks = flowingCells.flatMap(cell => [...cell.children].map(element => {
     const p = element as HTMLElement, pos = view.posAtDOM(p, 0) - 1;
-    const lines = measureParagraphLines(view, p, naturalY);
+    const lines = measureParagraphLines(view, p, naturalY, lineRange);
     const terminal = protectedRows && p.dataset.hwpCellTerminal === 'true' ? measureHwpTerminalParagraph(p) : null;
     return { p, cell, pos, lines, terminal, offsets: lines.map((line, i) => i ? line.pos() - pos - 1 : 0), targets: new Array<number>(lines.length).fill(NaN) };
   }));
@@ -59,8 +62,13 @@ export function measuredMergedFragments(view: EditorView, rows: HTMLTableRowElem
   probe.style.margin = '0'; probe.style.width = `${table.getBoundingClientRect().width / g.scale}px`;
   const columns = table.querySelector(':scope > colgroup'); if (columns) probe.append(columns.cloneNode(true));
   const body = document.createElement('tbody'); probe.append(body); host.append(probe);
+  const centered = table.dataset.hwpCenteredBorders === 'continuation' && table.dataset.hwpCenteredBordersActive === 'true';
+  if (centered) delete probe.dataset.hwpBorderScope;
+  const anchor = centered && tableAnchor(table.dataset.tableAnchor);
+  const headerGap = anchor ? hwpTableTopGap(table.dataset.hwpTableTopGap, anchor) ?? 0 : 0;
   const copyRow = (row: HTMLTableRowElement) => {
     const copy = row.cloneNode(true) as HTMLTableRowElement;
+    if (centered) copyHwpCenteredInsets(row, copy);
     for (const widget of copy.querySelectorAll('.ProseMirror-widget,.pagination-gap,.ProseMirror-trailingBreak,.ProseMirror-separator')) widget.remove();
     for (const node of [copy, ...copy.querySelectorAll<HTMLElement>('*')])
       node.classList.remove('pagination-merge-row', 'pagination-merge-padding', 'pagination-merge-flow', 'pagination-merge-label', 'pagination-split-row');
@@ -147,13 +155,18 @@ export function measuredMergedFragments(view: EditorView, rows: HTMLTableRowElem
       const first = !usedPages.size;
       const repeated = (!first || withinRows && page > startingPage) && measurementHeaders.length > 0;
       const prefix = repeated ? measurementHeaders : first && leadingEdge ? [leadingEdge] : [];
-      body.replaceChildren(...prefix, ...pending); prepareParagraphEnds(probe); layoutWordLines(probe); layoutHwpCellLines(probe);
+      body.replaceChildren(...prefix, ...pending);
+      if (centered && repeated) layoutHwpRepeatedHeaderEdge(probe, prefix.length);
+      prepareParagraphEnds(probe); layoutWordLines(probe); layoutHwpCellLines(probe);
       const origin = probe.getBoundingClientRect().top;
       // Source and repeated-header positions address the first row; a new
       // bare table starts at its outer border. Do not count that half-border
       // twice when mapping a collapsed grid into a measured fragment.
       const inset = pending[0].getBoundingClientRect().top - origin;
-      const tableTop = currentTop - (rowAnchor ? inset : 0);
+      const headerEdge = repeated && centered && anchor && !anchor.wrap && anchor.reference === 'paragraph' &&
+        table.dataset.hwpHeaderEdge === 'true' ? prefix[0].getBoundingClientRect().top - origin : 0;
+      const gap = repeated ? headerGap - (headerEdge > 0 && headerEdge <= 4 ? headerEdge : 0) : 0;
+      const tableTop = currentTop - (rowAnchor ? inset : 0) + gap;
       const boundary = page * stride + g.height - g.bottom - (g.reserveAt?.(page) ?? 0);
       let tail: HTMLTableRowElement[] | null = null;
       let continuedRow = false;
@@ -224,7 +237,7 @@ export function measuredMergedFragments(view: EditorView, rows: HTMLTableRowElem
           const range = document.createRange(); range.selectNodeContents(p); range.setEnd(node, at);
           return range.toString().length + range.cloneContents().querySelectorAll('br').length;
         };
-        const lines = measureParagraphLines({ posAtDOM: position } as EditorView, p, localY);
+        const lines = measureParagraphLines({ posAtDOM: position } as EditorView, p, localY, lineRange);
         for (let i = 0; i < lines.length; i++) {
           const logical = offset + (i ? lines[i].pos() : 0), n = block.offsets.indexOf(logical);
           if (n < 0 || Number.isFinite(block.targets[n])) return null;
@@ -254,7 +267,8 @@ export function measuredMergedFragments(view: EditorView, rows: HTMLTableRowElem
         const copy = copyRow(row), gap = gaps[i];
         copy.style.height = `${rowTargets[i].height + gap}px`;
         [...row.cells].forEach((cell, n) => {
-          if (gap > .5) copy.cells[n].style.paddingTop = `${(parseFloat(getComputedStyle(cell).paddingTop) || 0) + gap}px`;
+          if (gap > .5) copy.cells[n].style.setProperty('padding-top',
+            `${(parseFloat(getComputedStyle(cell).paddingTop) || 0) + gap}px`, 'important');
           if (cell.rowSpan > 1) copy.cells[n].style.verticalAlign = 'top';
         });
         return copy;

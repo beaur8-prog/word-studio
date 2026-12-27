@@ -991,6 +991,8 @@ table[data-hwp-centered-borders-active="true"] > :is(thead, tbody) > tr > :is(td
 .tiptap [data-hwp-column-tail="true"] {
   white-space: pre-wrap;
 }
+.tiptap .hwp-pair-left { float: left; width: max-content; max-width: none; margin-bottom: 0 !important; }
+.tiptap .hwp-pair-right { margin-bottom: 0 !important; }
 .tiptap .table-wrap-frame {
   float: left;
   width: max-content;
@@ -2286,6 +2288,7 @@ table[data-hwp-grid-origin-active] { translate: var(--hwp-grid-origin-shift) 0; 
 /* An authored empty Word story paragraph owns a line too. Static HTML would
    collapse it, lowering the footer and incorrectly enlarging the body area. */
 .document-furniture p[data-word-paragraph-style]:empty { min-height: 1lh; }
+.document-furniture.hwp-reserved-header > p:first-child:empty { min-height: 0; }
 .document-furniture img { max-width: 100%; object-fit: contain; }
 .document-furniture table, .print-footnotes table { margin: 0; border-collapse: collapse; table-layout: fixed; max-width: 100%; }
 .document-symbol { font-family: 'Studio Symbols 2', 'Studio Symbols', 'Studio Math', 'Studio Text', 'Studio Devanagari', 'Studio Emoji', 'Apple Symbols', 'Segoe UI Symbol', 'Noto Sans Symbols 2', 'Noto Sans Symbols', sans-serif; }
@@ -2310,8 +2313,20 @@ table[data-hwp-grid-origin-active] { translate: var(--hwp-grid-origin-shift) 0; 
   height: var(--hwp-note-separator-stroke);
   background: #000;
 }
+.pagination-measuring-cells [data-hwp-editor-note-end] { transform: none !important; }
+.pagination-footnote.hwp-note-end::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  top: var(--hwp-note-offset, 0px);
+  width: min(100%, var(--hwp-note-separator-width, 0px));
+  height: var(--hwp-note-separator-stroke, 0px);
+  background: currentColor;
+}
+.pagination-footnote.hwp-note-end > p:first-child { display: block; }
 .print-footnotes[data-hwp-footnote-layout-active] .document-note::before { display: none; }
 .print-footnotes[data-hwp-footnote-layout-active] .document-note > p:first-child { display: block; }
+.pagination-footnote.hwp-note-end [data-hwp-footnote-label]::before,
 .print-footnotes [data-hwp-footnote-label]::before {
   content: attr(data-hwp-footnote-label);
 }
@@ -2328,10 +2343,20 @@ table[data-hwp-grid-origin-active] { translate: var(--hwp-grid-origin-shift) 0; 
 @media print { body.studio-printing .print-header { display: block !important; } }
 .document-columns::before { content: ''; display: block; column-span: all; height: var(--column-prefix, 0px); }
 
-.tiptap .pagination-merge-padding { padding-top: var(--pagination-cell-padding) !important; }
-.pagination-measuring-cells .pagination-merge-padding { padding-top: var(--pagination-source-cell-padding) !important; }
-.tiptap .pagination-merge-label { transform: translateY(var(--pagination-label-shift)); }
-.pagination-measuring-cells .pagination-merge-label { transform: none; }
+.tiptap p[data-hwp-cell-strut] { font-family: var(--hwp-cell-strut) !important; }
+.tiptap .pagination-merge-padding {
+  --pagination-visible-padding: var(--pagination-cell-padding);
+  padding-top: var(--pagination-visible-padding) !important;
+}
+.pagination-measuring-cells .pagination-merge-padding {
+  --pagination-visible-padding: initial;
+  padding-top: var(--pagination-source-cell-padding) !important;
+}
+/* An inline scaleX from a compressed HWP run must coexist with the
+   page displacement of a merged cell. Only undo the displacement
+   while measuring the unpaginated row. */
+.tiptap .pagination-merge-label { translate: 0 var(--pagination-label-shift); }
+.pagination-measuring-cells .pagination-merge-label { translate: none; }
 .tiptap .pagination-merge-flow { vertical-align: top !important; }
 .pagination-measuring-cells .pagination-merge-flow { vertical-align: var(--pagination-source-valign) !important; }
 

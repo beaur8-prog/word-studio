@@ -1,6 +1,22 @@
 import { parseHwpBodyLine } from './hwp-body-line';
 import { measuredHwpLineInk } from './hwp-line-ink';
-import { hwpWrapFingerprint } from './hwp-text-advances';
+import { hwpWrapFingerprint, parseHwpSourceWrap } from './hwp-text-advances';
+
+// An automatic move normally places the first baseline at the top margin.
+// Keep a separate HWP paragraph space only when both source coordinates
+// identify it as the first line on the destination page.
+export function editorLineTopGap(p: Node | null | undefined, page: number, top: number, scale: number) {
+  if (!(p instanceof HTMLParagraphElement) || !p.dataset.hwpSourceWrap?.includes('"authoredNativeLine"') ||
+      p.querySelector('br,img,svg,[data-note-reference],[data-docx-tab]')) return 0;
+  const wrap = parseHwpSourceWrap(p.dataset.hwpSourceWrap), line = wrap?.authoredNativeLine;
+  if (!line || !wrap || line.origin.page !== page || hwpWrapFingerprint(p.textContent ?? '') !== wrap.fingerprint) return 0;
+  const box = p.getBoundingClientRect(), css = getComputedStyle(p);
+  const before = parseFloat(css.marginTop);
+  return before > 0 && before <= line.size && Math.abs(before - line.top) < .2 &&
+    Math.abs(line.origin.y - top - before) < .2 && Math.abs(box.height / scale - line.pitch) < .3 &&
+    Math.abs(box.width / scale + line.hanging - line.width) < .2 && Math.abs(parseFloat(css.textIndent) + line.hanging) < .1
+    ? before : 0;
+}
 
 const unsupported = 'a,br,img,svg,table,mark,u,s,del,sup,sub,[data-flow-widget],[data-note-reference],'
   + '[data-page-number],[data-docx-tab],[data-docx-bookmark],[data-word-overlap],[data-symbol-font]';

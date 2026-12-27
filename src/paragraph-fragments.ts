@@ -105,6 +105,12 @@ export function splitText(element: HTMLElement, offset: number): [HTMLElement, H
     if (element.dataset.hwpCellFullLine || !element.dataset.hwpCellTerminal) a.dataset.hwpCellFullLine = b.dataset.hwpCellFullLine = 'true';
   }
   a.style.marginBottom = '0'; b.style.marginTop = '0'; b.style.textIndent = '0';
+  // The live editor implements a scaled hanging indent with a CSS override.
+  // A detached continuation keeps the scale, but starts on a subsequent line.
+  if (b.hasAttribute('data-word-cell-scale-hanging')) {
+    delete b.dataset.wordCellScaleHanging;
+    b.style.removeProperty('--word-cell-scale-indent');
+  }
   return [a, b];
 }
 

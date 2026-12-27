@@ -7,6 +7,7 @@ import documentLimits from '../../electron/document-limits.json';
 import { checkHwpHtmlSize, hwpHtmlBytes } from './conversion';
 import type { HwpProgressReporter } from './progress';
 import { prepareEditableHwp } from './svg-images';
+import { useWindowsHwpMetrics } from './layout-platform';
 
 export interface HwpPageSize { width: number; height: number }
 export interface HwpInfo { count: number; fonts: string[]; version: string; warnings: number; pages: HwpPageSize[]; conversionBlock?: string }
@@ -117,7 +118,7 @@ export class HwpReaderSession {
   pageText(index: number): Promise<string> { return this.call('pageText', { page: index }); }
   async editable(onProgress?: HwpProgressReporter): Promise<EditableHwp> {
     const started = performance.now();
-    const result = await this.call<Omit<EditableHwp, 'html'> & { htmlBytes: ArrayBuffer }>('editable', {}, [], onProgress);
+    const result = await this.call<Omit<EditableHwp, 'html'> & { htmlBytes: ArrayBuffer }>('editable', { windowsMetrics: useWindowsHwpMetrics() }, [], onProgress);
     onProgress?.({ label: '변환한 편집 데이터를 준비하는 중…' });
     return prepareEditableHwp({ page: result.page, originalPages: result.originalPages, warnings: result.warnings, html: new TextDecoder().decode(result.htmlBytes) }, onProgress, AbortSignal.any([this.previewAbort.signal,
       AbortSignal.timeout(Math.max(1, Math.ceil(180000 - (performance.now() - started))))]));

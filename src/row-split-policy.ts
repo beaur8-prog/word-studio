@@ -31,3 +31,17 @@ export function prefersIntactCenteredRow(row: HTMLTableRowElement): boolean {
       !cell.hasAttribute('data-print-merge-continuation')) &&
     !row.querySelector('table, img, [data-note-reference], [data-document-textbox]');
 }
+
+/** A source header may be followed by one complete vertical merge. Keep the
+ * observed group intact only while its structure and split policy survive.
+ * The caller also checks the current size including header and notes. */
+export function prefersIntactHwpMerge(group: HTMLTableRowElement[]) {
+  if (group.length < 2 || group[0].dataset.hwpRowIntact !== 'true') return false;
+  const owner = group[0].cells[0];
+  if (!owner || owner.rowSpan !== group.length || owner.style.verticalAlign !== 'middle') return false;
+  return group.every(row => row.dataset.hwpRowIntact === 'true' && row.dataset.rowSplit === 'allow' &&
+    row.dataset.wordRowRule !== 'exact' && row.cells.length > 1 && [...row.cells].every(cell =>
+      cell.tagName === 'TD' && cell.colSpan === 1 && (cell === owner || cell.rowSpan === 1) &&
+      !cell.hasAttribute('data-print-merge-continuation')) &&
+    !row.querySelector('table,img,[data-note-reference],[data-document-textbox]'));
+}

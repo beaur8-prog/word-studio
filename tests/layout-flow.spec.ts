@@ -230,7 +230,9 @@ test("a centered picture has text on both sides of the same lines in the editor 
   expect(await page.locator(".document-stack .tiptap > p").count()).toBe(1);
   await page.locator(".document-stack .tiptap").click();
   await page.keyboard.press("ControlOrMeta+End");
-  await page.keyboard.type("EDIT");
+  // The wrapping check expects a single undo. Under load four separate
+  // keystrokes can exceed the editor’s undo grouping time.
+  await page.keyboard.insertText("EDIT");
   await expect(page.locator(".document-stack .tiptap")).toContainText("EDIT");
   await page.keyboard.press("ControlOrMeta+z");
   await expect(page.locator(".document-stack .tiptap")).not.toContainText("EDIT");

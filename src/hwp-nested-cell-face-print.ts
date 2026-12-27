@@ -8,7 +8,13 @@ import { paragraphLineOffsets } from './paragraph-fragments';
 const nestedFaceFallback = ', "Noto Sans KR"';
 const measureFaceAttribute = 'data-hwp-nested-face-for-measure';
 
-const familyMatches = (value: string) => value.replace(/^['"]|['"]$/g, '') === hwpSingleBodyFace;
+// Some HWP files encode the face and its Hangul alias as one quoted
+// family. DOCX keeps the primary name. Verify the same measured line in
+// both forms, leaving arbitrary font lists and the stored value alone.
+function familyMatches(value: string) {
+  const name = value.replace(/^['"]|['"]$/g, '');
+  return name === hwpSingleBodyFace || name === hwpSingleBodyFace + ',한컴바탕';
+}
 
 function readFace(value: string | null) {
   if (!value || value.length > 500) return;

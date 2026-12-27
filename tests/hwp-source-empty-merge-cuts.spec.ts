@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { HwpDocument } from '@rhwp/core';
-import { sourceAlignedHeaderEnds, sourceEmptyMergeCuts } from '../src/hwp/source-table-continuation';
+import { sourceAlignedHeaderEnds, sourceEmptyMergeCuts, sourceStandaloneTail } from '../src/hwp/source-table-continuation';
 
 function fixture() {
   const cell = (index: number, row: number, col: number, rowSpan: number) =>
@@ -127,4 +127,25 @@ test('an untouched following row keeps its bookmark during an observed merge cut
     return { accepted, countBefore, splitCell, owner };
   });
   expect(layout).toEqual({ accepted: true, countBefore: 1, splitCell: false, owner: false });
+});
+
+test('only a complete last row alone below an unchanged repeated header recovers its physical height', () => {
+  const cells = Array.from({ length: 8 }, (_, index) => ({
+    index, col: index % 2, row: Math.floor(index / 2), colSpan: 1, rowSpan: 1, isHeader: index < 2,
+  }));
+  const line = (row: number, pageIndex: number, y: number, h: number) =>
+    [0, 1].map(col => ({ row, pageIndex, y, h, w: 120, cellIdx: row * 2 + col }));
+  const boxes = [
+    ...line(0, 0, 20, 30), ...line(1, 0, 50, 350), ...line(0, 1, 20, 30), ...line(2, 1, 50, 350),
+    ...line(0, 2, 20, 30), ...line(3, 2, 50, 150),
+  ];
+  const recover = (parts = boxes, rows = cells, minimum = 110) =>
+    sourceStandaloneTail(rows, parts, 3, minimum, () => ({ columns: 1, top: 20, bottom: 400 }));
+  expect(recover()).toBe(150);
+  expect(recover(boxes.slice(0, -1))).toBeUndefined();
+  expect(recover([...boxes, ...line(2, 2, 50, 20)])).toBeUndefined();
+  expect(recover(boxes.map((b, i) => i === 4 ? { ...b, h: 25 } : b))).toBeUndefined();
+  expect(recover(boxes.map((b, i) => i === 10 ? { ...b, y: 51 } : b))).toBeUndefined();
+  expect(recover(boxes, cells.map((c, i) => i === 6 ? { ...c, rowSpan: 2 } : c))).toBeUndefined();
+  expect(recover(boxes, cells, 155)).toBeUndefined();
 });

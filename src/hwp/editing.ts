@@ -9,14 +9,21 @@ import { hwpSourceAdvanceRun } from '../hwp-text-advance-layout';
 import { generateHTML } from '@tiptap/core';
 import { editorExtensions, parseDocumentHtml } from '../extensions';
 import { sanitizeImportedHtml } from '../document-html';
-import type { StudioDocument } from '../types';
+import type { PageSettings, StudioDocument } from '../types';
+import { placeSectionFrames } from '../section-frame-settings';
 import { HwpReaderSession } from './reader';
 import { layoutCheckpoint, type LayoutCheckpoint } from '../editor-layout-task';
 import { checkHwpHtmlSize, hwpHtmlBytes, type EditableHwp } from './conversion';
 import { createPrintLayout } from '../print-layout';
+import { useWindowsHwpMetrics } from './layout-platform';
+import { fitWindowsTerminalSpacing } from './windows-flow';
+import { hwpPageCutSource } from '../hwp-page-cut';
+import { applyOverflowFits } from './measured-flow';
+import { hwpWrapFingerprint, parseHwpSourceWrap } from '../hwp-text-advances';
+import { wordLayoutOptions } from '../word-trailing-spaces';
 import { pageMargins, paperDimensions, wordContentLanguage } from '../types';
 import { imageFloating, imageOutsidePaper } from '../image-floating';
-import { parseTabStops } from '../document-tabs';
+import { layoutTabs, parseTabStops } from '../document-tabs';
 import { paintHwpProgress, type HwpProgressReporter } from './progress';
 import { hwpCellAdvance, parseHwpCellLine } from '../hwp-cell-line';
 import { unwrapHwpCellPrefixes } from '../hwp-cell-terminal';
@@ -139,32 +146,87 @@ async function renderedBody(root: HTMLElement, doc: StudioDocument, checkpoint?:
 // Measure the same break opportunities as the editable paragraph. Use a
 // common line box so native leading and last-line policy don't affect the
 // count. Never lock lines or clip text after an edit.
-function fitWrappedText(p: HTMLElement, runs: HTMLElement[], copy: HTMLElement, probe: HTMLElement, width: number, count: number) {
+function fitWrappedText(p: HTMLElement, runs: HTMLElement[], copy: HTMLElement, probe: HTMLElement, width: number, count: number, body = false, overhang = 0) {
   if (!Number.isInteger(count) || count < 1 || count > 10 || !Number.isFinite(width) || width <= 8) return;
   const targets = [...copy.querySelectorAll<HTMLElement>('span')].filter(isFontRun);
-  copy.style.cssText += `;width:${width - (p.closest('td,th') ? 1 : 0)}px;margin:0;white-space:break-spaces;overflow-wrap:break-word;line-height:64px;font-variant-ligatures:none`;
+  const cell = p.closest<HTMLTableCellElement>('td,th');
+  // The collapsed border and Word's rounded column grid can each
+  // consume a pixel in a measured multi-line cell.
+  const windows = useWindowsHwpMetrics();
+  const label = width <= 128 && p.style.textAlign === 'center' &&
+    runs.some(s => parseFloat(s.style.letterSpacing) < 0);
+  // DOCX stores column edges in twips. The whole-pixel grid can
+  // hand a fractional pixel to a neighbouring column. Compare the
+  // actual text area with the smaller width, allowing for the source
+  // reader rounding its width and its two padding values independently.
+  const outer = parseFloat(cell?.style.width ?? '');
+  const padded = width + parseFloat(cell?.style.paddingLeft ?? '') + parseFloat(cell?.style.paddingRight ?? '');
+  const rounding = cell && !windows && (count > 1 || label) && cell.colSpan === 1 &&
+    Number(cell.getAttribute('colwidth')) === Math.ceil(outer) && Math.abs(outer - padded) < .15 &&
+    cell.closest('table')?.matches(':is([data-table-anchor],[data-hwp-inline-table-top]):not([data-hwp-measured-grid])')
+    ? Math.min(1, Math.max(0, padded - Math.floor(outer))) : 0;
+  const inset = !cell ? 0 : windows && (count > 1 || label) ? 2 : 1 + rounding;
+  copy.style.cssText += `;width:${width - inset}px;margin:0;white-space:break-spaces;overflow-wrap:break-word;line-height:64px;font-variant-ligatures:none`;
   for (const s of copy.querySelectorAll<HTMLElement>('span')) s.style.lineHeight = '64px';
   probe.replaceChildren(copy);
-  if (copy.offsetHeight <= count * 64) return;
+  // Different font ascents may add a pixel to the common 64px box.
+  // Do not mistake it for a full additional line.
+  const mixedAscent = body || windows;
+  const fitsLines = () => copy.offsetHeight <= count * 64 + (mixedAscent ? 8 : 0);
+  if (fitsLines()) {
+    // A substituted Latin face at Hancom's negative tracking may fit
+    // two stored lines into one. Relax only the affected runs, only
+    // when the exact cell and text survive and two lines still fit.
+    if (windows && cell && count === 2 && copy.offsetHeight < 80 &&
+        /\p{Script=Latin}{2}/u.test(p.textContent ?? '') && targets.length === runs.length) {
+      const wrap = parseHwpSourceWrap(p.dataset.hwpSourceWrap);
+      if (wrap?.ends.length === 2 && wrap.cellWidth && Math.abs(wrap.cellWidth.text - width) < .2 &&
+          wrap.fingerprint === hwpWrapFingerprint(p.textContent ?? '')) {
+        const narrow = targets.map(t => (parseFloat(t.style.letterSpacing) || 0) < -1 &&
+          /\p{Script=Latin}{2}/u.test(t.textContent ?? ''));
+        targets.forEach((target, i) => { if (narrow[i]) target.style.letterSpacing = '0px'; });
+        if (copy.offsetHeight > 100 && fitsLines())
+          runs.forEach((run, i) => { if (narrow[i]) run.style.letterSpacing = '0px'; });
+      }
+    }
+    return;
+  }
   const spacing = targets.map(s => parseFloat(s.style.letterSpacing) || 0);
-  const font = Math.min(...targets.map(s => parseFloat(getComputedStyle(s).fontSize)));
-  // A merged cell or a mixture of scales cannot use the uniform
-  // scaleX projection. Only those runs may use their authored narrowing.
-  const cell = p.closest<HTMLTableCellElement>('td,th');
+  const fonts = targets.map(s => parseFloat(getComputedStyle(s).fontSize));
+  // Body spacing is stored by Word in twips (15 per CSS pixel). Apply
+  // the 11% limit per run, including smaller annotations. Table cells
+  // retain the existing tenths-of-a-pixel measurement and scale limits.
+  const units = body ? 15 : 10;
+  const font = Math.min(...fonts);
   const scales = targets.map(s => Number(s.firstElementChild instanceof HTMLElement &&
     s.childNodes.length === 1 ? s.firstElementChild.style.getPropertyValue(characterScaleProperty) : 0) || 100);
   const mixed = scales.some(s => s !== scales[0]);
-  const allowance = scales.map(scale => cell && (cell.colSpan > 1 || cell.rowSpan > 1 || mixed) && scale >= 70 && scale < 100
-    ? Math.floor(font * (100 - scale) / 10) : 0);
-  const limit = Math.floor(font * 1.05);
-  let low = 1, high = Math.min(30, Math.max(limit, ...allowance));
-  const adjusted = (i: number, amount: number) =>
-    spacing[i] - Math.min(amount, Math.max(allowance[i], limit)) / 10;
+  const limits = scales.map((scale, i) => {
+    if (body) return Math.floor(fonts[i] * .11 * units);
+    if (mixedAscent && cell && count > 1 && scale < 100 && p.dataset.hwpSourceWrap)
+      return Math.floor(fonts[i] * 1.1);
+    const scaled = cell && (cell.colSpan > 1 || cell.rowSpan > 1 || mixed) && scale >= 70 && scale < 100;
+    return Math.floor(font * Math.max(1.05, scaled ? (100 - scale) / 10 : 0));
+  });
+  let low = 1, high = Math.min(3 * units, Math.max(...limits));
+  const adjusted = (i: number, amount: number) => (body ? Math.round(spacing[i] * units) / units : spacing[i]) -
+    Math.min(amount, limits[i]) / units;
   const fits = (amount: number) => {
     targets.forEach((s, i) => s.style.letterSpacing = adjusted(i, amount) + 'px');
-    return copy.offsetHeight <= count * 64;
+    return fitsLines();
   };
-  if (high < low || !fits(high)) return;
+  if (high < low) return;
+  if (!fits(high)) {
+    // Some justified source lines extend past the right text boundary.
+    // Only use measured overhang if even the tightest setting adds a
+    // line. Keep within half an em and DOCX's whole-twip precision.
+    const extra = Math.floor(overhang * 15) / 15;
+    if (!body || cell || !(extra > 0 && extra <= font / 2) || parseFloat(p.style.marginRight)) return;
+    copy.style.width = width + extra + 'px';
+    if (!fitsLines()) return;
+    p.style.marginRight = -extra + 'px';
+    low = 0;
+  }
   while (low < high) {
     const mid = Math.floor((low + high) / 2);
     if (fits(mid)) high = mid;
@@ -177,8 +239,112 @@ function isFontRun(s: HTMLElement) {
   return s.style.letterSpacing.endsWith('px') || !!s.style.fontSize;
 }
 
+// A form can align several fields with literal spaces. A Windows
+// fallback face may paint these much narrower than Hancom. Use the
+// measured line extent, adjusting just the blank runs in whole twips.
+function fitBlankFields(p: HTMLElement, copy: HTMLElement, probe: HTMLElement, ink: number, width: number) {
+  if (!(ink > width * .5 && ink <= width - 5) || !p.closest('td,th') ||
+      p.querySelector(':not(span)') || /[\t\n\r]/.test(p.textContent ?? '')) return false;
+  const runs = [...p.children] as HTMLElement[];
+  if (!runs.length || runs.some(r => r.tagName !== 'SPAN' || r.childNodes.length !== 1 ||
+      (r.children.length && r.firstElementChild!.children.length) || !r.style.fontSize || r.id || r.querySelector('[id]'))) return false;
+  const fields = runs.flatMap(run => run.textContent?.match(/ {3,}/g) ?? []);
+  const length = fields.join('').length;
+  if (fields.length < 2 || length < 12 || !fields.some(value => value.length >= 6)) return false;
+  copy.style.cssText += ';width:max-content;white-space:pre;margin:0;text-indent:0';
+  probe.replaceChildren(copy);
+  const extra = Math.floor((ink - copy.getBoundingClientRect().width) * 15 / length);
+  if (extra > 60 && runs.length === 1 && /^[\x20-\x7E]+$/.test(p.textContent ?? '') &&
+      /[A-Za-z]{3}/.test(p.textContent ?? '') && parseFloat(runs[0].style.letterSpacing) <= -1) {
+    // Some Latin forms use negative tracking across the entire run.
+    // Filling the field alone would make each space wider than a digit.
+    const target = copy.firstElementChild as HTMLElement;
+    target.style.letterSpacing = '0px';
+    if (Math.abs(copy.getBoundingClientRect().width - ink) < ink * .04) {
+      runs[0].style.letterSpacing = '0px';
+      return true;
+    }
+  }
+  if (extra <= 1 || extra > 60) return false;
+  for (const run of runs) {
+    const parts = run.textContent?.split(/( {3,})/).filter(Boolean);
+    if (!parts?.some(text => /^ {3,}$/.test(text))) continue;
+    const base = Math.floor((parseFloat(run.style.letterSpacing) || 0) * 15 + .001);
+    run.replaceWith(...parts.map(text => {
+      const span = run.cloneNode(true) as HTMLElement;
+      (span.firstElementChild ?? span).textContent = text;
+      if (/^ {3,}$/.test(text)) span.style.letterSpacing = (base + extra) / 15 + 'px';
+      return span;
+    }));
+  }
+  return true;
+}
+
+// A Windows fallback can add a fraction of a pixel at the last
+// tab stop. Keep the stop, every visible glyph and the trailing space.
+// Change only the space's advance, in units that survive DOCX.
+function fitColumnTabSpace(p: HTMLElement, copy: HTMLElement, probe: HTMLElement, width: number) {
+  const tabs = p.querySelectorAll('[data-docx-tab]');
+  const stops = parseTabStops(p.dataset.tabStops);
+  const run = [...p.querySelectorAll('span')].at(-1);
+  if (!tabs.length || !stops.length || stops.some(stop => stop.type !== 'left' || stop.leader) ||
+      !run || run.id || run.childNodes.length !== 1 || !(run.firstChild instanceof Text) ||
+      !/\S $/.test(run.firstChild.data) || !p.textContent?.endsWith(run.firstChild.data) ||
+      !Number.isFinite(width) || width <= 0) return;
+  copy.style.whiteSpace = 'pre';
+  copy.style.textAlign = 'left';
+  copy.style.width = width + 'px';
+  probe.replaceChildren(copy);
+  layoutTabs(probe);
+  const end = [...copy.querySelectorAll('span')].at(-1)?.firstChild;
+  if (!(end instanceof Text) || end.data !== run.firstChild.data) return;
+  const range = document.createRange();
+  range.setStart(end, end.length - 1); range.setEnd(end, end.length);
+  const space = range.getBoundingClientRect();
+  const overflow = space.right - copy.getBoundingClientRect().right;
+  if (overflow <= 0 || overflow + .2 > space.width * .75) return;
+  const blank = run.cloneNode(false) as HTMLElement;
+  blank.textContent = ' ';
+  const prior = parseFloat(getComputedStyle(end.parentElement!).letterSpacing) || 0;
+  blank.style.letterSpacing = Math.floor((prior - overflow - .2) * 15) / 15 + 'px';
+  run.firstChild.deleteData(end.length - 1, 1);
+  run.after(blank);
+}
+
+// Some inline text frames consist of a single merged text cell and
+// an empty grid around it. CSS paints half the outside border beyond
+// the grid. Recover only those two measured halves when the native
+// advances and unmodified insets account for the entire cell height.
+function fitFrameBorders(p: HTMLElement, count: number, probe: HTMLElement) {
+  const cell = p.parentElement;
+  if (!(cell instanceof HTMLTableCellElement) || cell.rowSpan < 2 || cell.childElementCount !== 1 ||
+      cell.style.verticalAlign !== 'middle' || cell.style.borderTopStyle !== 'none' || cell.style.borderBottomStyle !== 'none') return;
+  const table = cell.closest('table'), line = parseHwpCellLine(p.dataset.hwpCellLine);
+  if (!line || !table?.hasAttribute('data-hwp-inline-table-top') || table.dataset.hwpCenteredBorders ||
+      table.rows.length !== cell.rowSpan + 2 || cell.parentElement !== table.rows[1] ||
+      table.textContent?.trim() !== p.textContent?.trim() || table.querySelector('img,table,svg,br,th')) return;
+  const top = parseFloat(cell.style.paddingTop), bottom = parseFloat(cell.style.paddingBottom);
+  const used = line.advance * (count - 1) + line.end + top + bottom;
+  if (!(Math.abs(used - parseFloat(cell.style.height)) < .2 && top > 1 && bottom > 1)) return;
+  const edge = (row: HTMLTableRowElement, side: 'borderTop' | 'borderBottom') => {
+    const sample = row.cells[0], style = side === 'borderTop' ? 'borderTopStyle' : 'borderBottomStyle';
+    if (!sample || sample.style[style] !== 'solid' ||
+        ![...row.cells].every(c => c.style[side] === sample.style[side])) return 0;
+    const copy = sample.cloneNode(false) as HTMLTableCellElement;
+    probe.replaceChildren(copy);
+    const css = getComputedStyle(copy);
+    return parseFloat(side === 'borderTop' ? css.borderTopWidth : css.borderBottomWidth) / 2;
+  };
+  const above = edge(table.rows[0], 'borderTop'), below = edge(table.rows[table.rows.length - 1], 'borderBottom');
+  if (above > 0 && above <= 1 && below > 0 && below <= 1) {
+    cell.style.paddingTop = top - above + 'px';
+    cell.style.paddingBottom = bottom - below + 'px';
+  }
+}
+
 export function fitMeasuredHwpLines(root: HTMLElement) {
   const lines = root.querySelectorAll<HTMLElement>('p[data-hwp-fit-line]');
+  const windowsMetrics = useWindowsHwpMetrics();
   if (!lines.length) return;
   const probe = document.createElement('div');
   probe.className = 'document-furniture';
@@ -186,17 +352,59 @@ export function fitMeasuredHwpLines(root: HTMLElement) {
   document.body.append(probe);
   try {
     for (const p of lines) {
-      const [lineWidth, lineCount, measure] = p.dataset.hwpFitLine!.split(' ');
+      const [lineWidth, lineCount, measure, firstInset, overhang] = p.dataset.hwpFitLine!.split(' ');
       const width = Number(lineWidth), count = lineCount === undefined ? undefined : Number(lineCount);
       const ink = Number(measure);
       delete p.dataset.hwpFitLine;
       const length = Array.from(p.textContent ?? '').length;
       if (!(width > 0) || length < 2 || length > 1000 || p.querySelector('img:not([data-image-floating]),svg,table') ||
-          (p.querySelector('br') && !(count === 2 && measure === 'spaces'))) continue;
+          (p.querySelector('br') && !(count === 2 && measure === 'spaces') &&
+            !(measure === 'body' && count && !p.closest('td,th') && p.querySelectorAll('br').length < count))) continue;
       const runs = [...p.querySelectorAll<HTMLElement>('span')].filter(isFontRun);
       if (!runs.length) continue;
+      if (!measure && count && Number.isInteger(count) && count > 1 && count <= 10) fitFrameBorders(p, count, probe);
+      // Some HWPX runs repeat the Korean family in one quoted fallback
+      // name (e.g. A, "A,B"). DOCX keeps A for these Hangul-only lines.
+      // Let Windows measure with the same installed serif before matching
+      // a painted label's advance. Keep genuine bilingual font pairs.
+      if (windowsMetrics && count === 1 && ink > 0 && !p.closest('td,th') &&
+          /[가-힣]/u.test(p.textContent ?? '') && !/\p{Script=Latin}/u.test(p.textContent ?? '')) {
+        for (const element of [p, ...runs]) {
+          const family = element.style.fontFamily.match(/^([가-힣]+),\s*"\1,[가-힣]+"$/u);
+          if (family) element.style.fontFamily = family[1];
+        }
+      }
       const copy = p.cloneNode(true) as HTMLElement;
+      // Use the print sheet's font rules on the detached measurement
+      // copy, including nested HWP Latin/Hangul font pairs.
+      const column = windowsMetrics && p.parentElement?.dataset.columnCount === '2';
+      probe.classList.toggle('tiptap', column);
+      if (column) copy.dataset.hwpColumnSerifPrint = 'true';
       copy.querySelectorAll('img[data-image-floating]').forEach(image => image.remove());
+      if (measure === 'tab') {
+        if (column && count === 1) fitColumnTabSpace(p, copy, probe, width);
+        continue;
+      }
+      if (measure === 'label' && count === 1 && p.closest('td,th') && Number(firstInset) < width / 2) {
+        // The leading spaces already reserve part of the label's width.
+        // Align the first visible glyph without deleting spaces or
+        // letting the floating picture indent the next row.
+        const prefix = copy.textContent?.match(/^ {3,}/)?.[0];
+        const text = document.createTreeWalker(copy, NodeFilter.SHOW_TEXT).nextNode();
+        if (prefix && text?.textContent?.startsWith(prefix)) {
+          copy.style.cssText += ';width:max-content;white-space:pre;margin:0;text-indent:0';
+          probe.replaceChildren(copy);
+          const range = document.createRange();
+          range.selectNodeContents(text);
+          range.setEnd(text, prefix.length);
+          const extra = Number(firstInset) - range.getBoundingClientRect().width;
+          if (extra > 0 && extra + copy.getBoundingClientRect().width < width - 2)
+            p.style.marginLeft = extra + 'px';
+          continue;
+        }
+      }
+      if (measure === 'fields' && count === 1 && windowsMetrics &&
+          fitBlankFields(p, copy, probe, Number(firstInset), width)) continue;
       if (count === 1 && ink > 0 && ink <= width && length >= 3 && runs.every(run => !run.querySelector('span'))) {
         copy.style.cssText += ';width:max-content;white-space:pre;margin:0;text-indent:0';
         probe.replaceChildren(copy);
@@ -222,13 +430,24 @@ export function fitMeasuredHwpLines(root: HTMLElement) {
         const heading = p.style.textAlign === 'center' && parseFloat(getComputedStyle(copy).fontSize) >= 20 && gap > 0;
         if (Math.abs(gap) <= (heading ? 4 : 2.5) &&
             Math.abs(ink - actual) <= actual * (heading ? .25 : .18) && Math.abs(gap) > .02) {
-          for (const run of runs) run.style.letterSpacing = ((parseFloat(run.style.letterSpacing) || 0) + gap).toFixed(3) + 'px';
+          const inset = (parseFloat(p.style.marginLeft) || 0) + (parseFloat(p.style.marginRight) || 0) +
+            (parseFloat(p.style.textIndent) || 0);
+          const tight = heading && inset > 0 && Math.abs(width - inset - ink) < 1;
+          for (const run of runs) {
+            const spacing = (parseFloat(run.style.letterSpacing) || 0) + gap;
+            // A justified single-line label can occupy its entire inset
+            // width. Don't round the final letter beyond it on DOCX save.
+            run.style.letterSpacing = (tight ? Math.floor(spacing * 15 + .001) / 15 : spacing.toFixed(3)) + 'px';
+          }
           continue;
         }
         copy.style.cssText = p.style.cssText;
       }
       if (count !== undefined) {
-        fitWrappedText(p, runs, copy, probe, width, count);
+        if (measure === 'body' && Number(firstInset) > 0 && Number(firstInset) < width)
+          copy.style.textIndent = firstInset + 'px';
+        const body = measure === 'body' || (!measure && windowsMetrics && !p.closest('td,th'));
+        fitWrappedText(p, runs, copy, probe, width, count, body, Number(overhang));
         continue;
       }
       copy.style.cssText += ';width:max-content;white-space:pre;margin:0';
@@ -259,22 +478,31 @@ function fitPageTables(root: HTMLElement) {
       const [height, kind] = table.dataset.hwpFitTable!.split(' ');
       const target = Number(height);
       delete table.dataset.hwpFitTable;
-      if (!(target > 200 && target < 4000) || table.closest('td,th') || !table.style.width.endsWith('px')) continue;
+      if (!(target > (kind === 'diagram' ? 80 : kind === 'inline' ? 150 : 200) && target < 4000) || table.closest('td,th') || !table.style.width.endsWith('px')) continue;
       const copy = table.cloneNode(true) as HTMLTableElement;
       copy.style.tableLayout = 'fixed';
+      // A first row with a merged heading otherwise distributes its
+      // width evenly between the columns. Measure the same column grid
+      // that will be built for Word. Never change the source column widths.
+      const columns = kind === 'inline' || copy.querySelector('table') ? measurementColumns(copy) : undefined;
+      if (columns) copy.prepend(columns);
       // The editor renders empty paragraphs as full lines. An unmounted
       // HTML paragraph would otherwise contribute zero to the measurement.
       const spacers = [...copy.querySelectorAll('p:empty')].map(p => p.appendChild(document.createElement('br')));
       const paragraphs = [...copy.querySelectorAll('p')];
       const styles = paragraphs.map(p => [p.style.whiteSpace, p.style.wordBreak, p.style.overflowWrap]);
+      // On the second pass fonts have loaded. Use the print sheet's
+      // treatment of spaces in a nested frame, including spaces at a
+      // line break. The Windows first pass uses its existing reserve.
+      const frame = kind === 'frame' && !useWindowsHwpMetrics();
       for (const p of paragraphs) {
-        p.style.whiteSpace = 'pre-wrap';
+        p.style.whiteSpace = frame ? 'break-spaces' : 'pre-wrap';
         p.style.wordBreak = 'keep-all';
         p.style.overflowWrap = 'anywhere';
       }
       probe.style.width = copy.style.width;
       probe.replaceChildren(copy);
-      const fitRows = kind === 'grid' || !!copy.querySelector('table');
+      const fitRows = kind === 'grid' || kind === 'form' || kind === 'inline' || !!copy.querySelector('table');
       const lines = paragraphs.map(p => ({ p, line: parseFloat(p.style.lineHeight),
         font: parseFloat(getComputedStyle(p).fontSize) }));
       const images = [...copy.querySelectorAll('img:not([data-image-floating])')].map(img =>
@@ -296,14 +524,16 @@ function fitPageTables(root: HTMLElement) {
         return copy.getBoundingClientRect().height;
       };
       const natural = copy.getBoundingClientRect().height;
-      if (natural <= target + 1 || natural > target * 1.4) continue;
-      let lo = 0, hi = .22;
+      if (natural <= target + 1 || natural > target * (kind === 'diagram' ? 1.55 : 1.4)) continue;
+      if (kind === 'form' && !useWindowsHwpMetrics() && natural <= target + 10) continue;
+      let lo = 0, hi = kind === 'form' ? .055 : kind === 'inline' ? .09 : .22;
       if (adjust(hi) >= natural - 1) continue;
       for (let i = 0; i < 5; i++) {
         const mid = (lo + hi) / 2;
         if (adjust(mid) <= target + 1) hi = mid; else lo = mid;
       }
       adjust(hi);
+      columns?.remove();
       spacers.forEach(br => br.remove());
       paragraphs.forEach((p, i) => {
         [p.style.whiteSpace, p.style.wordBreak, p.style.overflowWrap] = styles[i];
@@ -311,6 +541,25 @@ function fitPageTables(root: HTMLElement) {
       table.replaceWith(copy);
     }
   } finally { probe.remove(); }
+}
+
+function measurementColumns(table: HTMLTableElement) {
+  const first = table.rows[0];
+  if (!first || table.querySelector('colgroup') || ![...first.cells].some(cell => cell.colSpan > 1)) return;
+  const widths: number[] = [];
+  for (const cell of first.cells) {
+    const values = cell.getAttribute('colwidth')?.split(',').map(Number);
+    if (!values || values.length !== cell.colSpan || !values.every(w => Number.isFinite(w) && w > 0)) return;
+    widths.push(...values);
+  }
+  if (Math.abs(widths.reduce((a, b) => a + b, 0) - parseFloat(table.style.width)) > 2) return;
+  const columns = document.createElement('colgroup');
+  for (const width of widths) {
+    const col = document.createElement('col');
+    col.style.width = width + 'px';
+    columns.append(col);
+  }
+  return columns;
 }
 
 export function importEditableHwp(source: EditableHwp, name: string): StudioDocument {
@@ -333,6 +582,76 @@ export function importEditableHwp(source: EditableHwp, name: string): StudioDocu
     node.replaceWith(fragment);
   }
   fitMeasuredHwpLines(root);
+  // DOCX stores character spacing in twentieths of a point. Rounding a
+  // negative half-twip toward zero can add a whole line to a narrow cell
+  // or column. A scaled Latin run can also move a word over a page break
+  // in a mixed-face hanging paragraph.
+  const roundTracking = (span: HTMLElement) => {
+    const spacing = span.style.letterSpacing;
+    if (spacing.endsWith('px') && parseFloat(spacing) < 0)
+      span.style.letterSpacing = Math.floor(parseFloat(spacing) * 15 + .001) / 15 + 'px';
+  };
+  root.querySelectorAll<HTMLElement>('td span[style],th span[style],[data-column-count="2"] span[style]').forEach(roundTracking);
+  for (const p of root.querySelectorAll<HTMLElement>('p[data-hwp-body-line^="2 "]')) {
+    if (!p.style.fontFamily.includes(',') || !(parseFloat(p.style.textIndent) < 0) ||
+        p.closest('td,th')) continue;
+    for (const span of p.querySelectorAll<HTMLElement>(':scope > span[style*="letter-spacing"]')) {
+      // The parent run can include a separate fallback for a number or
+      // symbol before the scaled text, all sharing the same spacing.
+      const parts = span.querySelectorAll<HTMLElement>(':scope > span');
+      if ([...parts].some(run => run.style.getPropertyValue(characterScaleProperty) &&
+          /\p{Script=Latin}{3}/u.test(run.textContent ?? ''))) roundTracking(span);
+    }
+  }
+  // A soft page split can change when even half a twip moves the first
+  // character of the continuation. Use Word's nearest twip for this
+  // paragraph before measuring its two parts on any platform.
+  for (const p of root.querySelectorAll<HTMLParagraphElement>('p[data-hwp-source-wrap*="pageCut"]')) {
+    if (!hwpPageCutSource(p)) continue;
+    for (const run of p.querySelectorAll<HTMLElement>('span[style*="letter-spacing"]')) {
+      const spacing = run.style.letterSpacing;
+      if (spacing.endsWith('px')) run.style.letterSpacing = Math.round(parseFloat(spacing) * 15) / 15 + 'px';
+    }
+  }
+  // Small inline labels in column text already fit the authored line.
+  // Letting DOCX switch the entire paragraph to "at least" can grow
+  // every line on the next column, even when no picture remains there.
+  for (const p of root.querySelectorAll<HTMLElement>('[data-column-count="2"] > p:has(img[data-inline-image])')) {
+    if (p.dataset.wordLineRule || !p.style.lineHeight.endsWith('px') || !p.textContent?.trim() ||
+        p.querySelector('br,table,[data-image-floating]')) continue;
+    const height = parseFloat(p.style.lineHeight);
+    if ([...p.querySelectorAll('img')].every(img => img.height > 0 && img.height + 1 <= height &&
+        img.width > 0 && img.width < height * 8)) p.dataset.wordLineRule = 'exact';
+  }
+  // On a grid that may split across sheets, even a fraction of a pixel
+  // per row can change where the final line lands. Use Word's vertical
+  // cell margins on the first pass as well as when reopening the DOCX.
+  for (const cell of root.querySelectorAll<HTMLElement>('tr[data-hwp-grid-row][data-row-split="allow"] > :is(td,th)')) {
+    for (const side of ['paddingTop', 'paddingBottom'] as const) {
+      const value = cell.style[side];
+      if (value.endsWith('px')) cell.style[side] = Math.round(parseFloat(value) * 15) / 15 + 'px';
+    }
+    // A sub-line blank at the end of a splittable form cell can become a
+    // separate row if the preceding text gains even a fraction of a pixel
+    // on DOCX reopen. Give regular text the same exact pitch on both passes.
+    const tail = cell.lastElementChild;
+    const blank = tail instanceof HTMLParagraphElement && !tail.textContent?.trim() && !tail.querySelector('img,br,svg') &&
+      tail.style.lineHeight.endsWith('px') && parseFloat(tail.style.lineHeight) <= 2;
+    // The same rounding accumulates across a continued row under a
+    // repeated heading. Only its measured paragraphs have an exact
+    // source pitch. Leave native cell metrics and nested grids alone.
+    const continued = cell.parentElement?.dataset.hwpRowContinued === 'true' &&
+      cell.closest('table')?.matches('[data-hwp-table-continuation][data-hwp-header-edge="true"]');
+    if (!blank && !continued) continue;
+    for (const p of cell.querySelectorAll<HTMLParagraphElement>(':scope > p:not([data-hwp-cell-line])')) {
+      if (!blank && !p.dataset.hwpSourceWrap) continue;
+      const height = p.style.lineHeight;
+      if (!p.textContent?.trim() || !height.endsWith('px') || p.dataset.wordLineRule && p.dataset.wordLineRule !== 'exact' ||
+          p.querySelector('br,img,svg,[data-note-reference]')) continue;
+      p.style.lineHeight = Math.round(parseFloat(height) * 15) / 15 + 'px';
+      if (p.style.getPropertyValue('--exact-line-height')) p.style.setProperty('--exact-line-height', p.style.lineHeight);
+    }
+  }
   fitPageTables(root);
   sealHwpRowReserves(root);
   // Only native HWP import may bind a new witness. Reparsing an edited DOCX
@@ -344,39 +663,128 @@ export function importEditableHwp(source: EditableHwp, name: string): StudioDocu
       p.dataset.hwpBodyLine = encodeHwpBodyLine({ ...line, questionPair: typography ? { ...line.questionPair, typography } : undefined });
     }
   }
+  // The preview is imported again when switching to editing. Its frames
+  // must survive as-is, including any compatible continuous boundaries.
+  if (!root.querySelector(':scope > [data-section-content]')) {
+    const markers = [...root.querySelectorAll<HTMLElement>(':scope > [data-section-page]')];
+    if (markers.length) {
+      const pages = [source.page, ...markers.map(marker => JSON.parse(marker.dataset.sectionPage!) as PageSettings)];
+      placeSectionFrames(root, root, pages, 'hwp');
+    }
+  }
   return { format: 'word-studio', version: 1, id: crypto.randomUUID(), title: name.replace(/\.(hwp|hwpx)$/i, ''),
     content: parseDocumentHtml(root.innerHTML), page: source.page, comments: [], updatedAt: new Date().toISOString() };
 }
 
 export async function previewEditableHwp(source: EditableHwp, name: string, onProgress?: HwpProgressReporter, signal?: AbortSignal): Promise<EditableHwp> {
+  const { overflowFits, ...ordinary } = source;
+  const first = await measureEditableHwp(ordinary, name, onProgress, signal);
+  // Leave working layouts alone. A different font can make the same grid
+  // or last line overflow elsewhere. Try the measured source spacing once,
+  // and keep it only when it restores the exact count without new warnings.
+  if (!overflowFits?.length || !ordinary.originalPages || !first.editorPages ||
+      first.editorPages <= ordinary.originalPages || useWindowsHwpMetrics()) return first;
+  signal?.throwIfAborted();
+  try {
+    const html = applyOverflowFits(ordinary.html, overflowFits);
+    if (!html || html === ordinary.html) return first;
+    const retry = await measureEditableHwp({ ...ordinary, html }, name, onProgress, signal);
+    signal?.throwIfAborted();
+    return retry.editorPages === ordinary.originalPages &&
+      retry.warnings.every(warning => first.warnings.includes(warning)) ? retry : first;
+  } catch (error) {
+    // The first layout is usable even if the optional measurement fails.
+    signal?.throwIfAborted();
+    if (error instanceof Error && error.name === 'AbortError') throw error;
+    return first;
+  }
+}
+
+async function measureEditableHwp(source: EditableHwp, name: string, onProgress?: HwpProgressReporter, signal?: AbortSignal): Promise<EditableHwp> {
   signal?.throwIfAborted();
   if (onProgress) { onProgress({ label: 'Word 편집 형식과 서식을 준비하는 중…' }); await paintHwpProgress(); signal?.throwIfAborted(); }
   const doc = importEditableHwp(source, name);
   const html = generateHTML(doc.content, editorExtensions);
   const { pageTargets, ...original } = source;
   const hwpBreaks = pageTargets && { targets: pageTargets, omitted: new Set<number>() };
+  let fittedMarkup: string | undefined;
   const measure = async (markup: string, guides?: typeof hwpBreaks) => {
     const layout = await createPrintLayout(markup, doc.page, onProgress, signal,
-      { paintHwpCellLines: false, interactive: !!signal, hwpBreaks: guides });
-    try { return { ...original, html: markup, editorPages: layout.pages, warnings: [...new Set([...source.warnings, ...layout.warnings])] }; }
+      { ...wordLayoutOptions(doc), nativeDesktop: !!window.wordDesktop, interactive: !!signal, hwpBreaks: guides });
+    try {
+      if (guides && guides === hwpBreaks && useWindowsHwpMetrics() && source.originalPages && layout.pages > source.originalPages)
+        fittedMarkup = fitWindowsTerminalSpacing(markup, layout.element, guides.targets);
+      return { ...original, html: markup, editorPages: layout.pages, warnings: [...new Set([...source.warnings, ...layout.warnings])] };
+    }
     finally { layout.dispose(); }
   };
   const measured = await measure(html, hwpBreaks);
+  if (!hwpBreaks && source.originalPages === 1 && measured.editorPages === 2) {
+    const root = document.createElement('div');
+    root.innerHTML = html;
+    // A native single-sheet bulletin can run out of room for its final
+    // anchored grid on any platform. Never touch a sheet that already
+    // fits. Keep the original unless a second layout fits all rows.
+    const end = root.lastElementChild;
+    const measuredGrid = end?.matches('table[data-table-anchor][data-hwp-measured-grid]') &&
+      root.querySelector(':scope > table[data-hwp-inline-table-top]') && root.querySelector(':scope > p[data-hwp-source-wrap]');
+    if (end?.tagName === 'TABLE' && (measuredGrid || useWindowsHwpMetrics()) &&
+        !root.querySelector('[data-section-page],[data-page-break],[data-column-count]')) {
+      const blanks = [...root.querySelectorAll<HTMLElement>(':scope > p:empty')].filter(p =>
+        p.style.lineHeight.endsWith('px') && parseFloat(p.style.lineHeight) >= 8 && !p.dataset.hwpBodyLine);
+      if (blanks.length >= 2) {
+        for (const blank of blanks) {
+          blank.style.lineHeight = (parseFloat(blank.style.lineHeight) * .72) + 'px';
+          blank.style.setProperty('--exact-line-height', blank.style.lineHeight);
+        }
+        const fitted = await measure(root.innerHTML);
+        if (fitted.editorPages === 1) return fitted;
+      }
+    }
+  }
   if (!hwpBreaks) return measured;
-  const without = (all: boolean) => {
+  const without = (all: boolean, markup = html, breaks = hwpBreaks) => {
     const fragment = document.createElement('template');
-    fragment.innerHTML = html;
+    fragment.innerHTML = markup;
     const cuts = fragment.content.querySelectorAll('[data-page-break]');
-    if (cuts.length !== hwpBreaks.targets.length) return html;
+    if (cuts.length !== breaks.targets.length) return markup;
     cuts.forEach((cut, index) => {
-      if (hwpBreaks.omitted.has(index) || (all && hwpBreaks.targets[index])) cut.remove();
+      if (breaks.omitted.has(index) || (all && breaks.targets[index])) cut.remove();
     });
     return fragment.innerHTML;
   };
+  const remeasure = async (markup: string, targets: number[]) => {
+    const retry = { targets, omitted: new Set<number>() };
+    const candidate = await measure(markup, retry);
+    return retry.omitted.size ? measure(without(false, markup, retry)) : candidate;
+  };
+  if (fittedMarkup) {
+    const verified = await remeasure(fittedMarkup, hwpBreaks.targets);
+    if (verified.editorPages === source.originalPages) return verified;
+  }
   // Only retain breaks which are still needed after Word pagination.
   // Never remove a break explicitly authored in the HWP.
   const verified = hwpBreaks.omitted.size ? await measure(without(false)) : measured;
   if (source.originalPages && verified.editorPages > source.originalPages) {
+    // A paragraph can spill over a suggested boundary, causing every
+    // subsequent guide to be skipped even across explicit page breaks.
+    // Let the affected run flow naturally, then measure the later guides
+    // again on their own pages. A zero target is always an authored break.
+    const { targets, omitted } = hwpBreaks;
+    let last = targets.length - 1;
+    while (last >= 0 && (!targets[last] || omitted.has(last))) last--;
+    if (last >= 0 && targets[last + 1] === targets[last] + 1) {
+      let start = last, end = last + 1;
+      while (targets[start - 1]) start--;
+      while (targets[end]) end++;
+      if (targets.slice(end).some(Boolean)) {
+        const skip = new Set<number>();
+        for (let i = start; i < end; i++) skip.add(i);
+        const partial = without(false, html, { targets, omitted: skip });
+        const retry = await remeasure(partial, targets.filter((_, i) => !skip.has(i)));
+        if (retry.editorPages === source.originalPages) return retry;
+      }
+    }
     const natural = await measure(without(true));
     if (Math.abs(natural.editorPages - source.originalPages) < verified.editorPages - source.originalPages) return natural;
   }

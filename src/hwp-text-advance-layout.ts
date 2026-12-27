@@ -1,7 +1,7 @@
 import type { LayoutCheckpoint } from './editor-layout-task';
 import { hwpNestedCellFaceAttribute } from './hwp-nested-table-layout';
 import { characterScaleProperty, parseCharacterScale } from './character-scale';
-import { hwpBodyFallbackSelector, hwpCellFaceFallbackSelector, hwpCellWidthFallbackSelector, hwpCompactCellFace, hwpCompactHeaderFace, hwpShortCellLabel, hwpSingleBodyFace, hwpSourceSpacesAttribute, hwpSourceWrapAttribute, hwpWrapFingerprint, normalizeHwpWrapText, parseHwpSourceWrap, type HwpSourceWrap } from './hwp-text-advances';
+import { hwpBodyFallbackSelector, hwpCellFaceFallbackSelector, hwpCellWidthFallbackSelector, hwpCompactCellFace, hwpCompactHeaderFace, hwpShortCellExpression, hwpShortCellLabel, hwpSingleBodyFace, hwpSourceSpacesAttribute, hwpSourceWrapAttribute, hwpWrapFingerprint, normalizeHwpWrapText, parseHwpSourceWrap, type HwpSourceWrap } from './hwp-text-advances';
 import { parseHwpBodyLine } from './hwp-body-line';
 import { measuredHwpLineInk } from './hwp-line-ink';
 import { paragraphLineOffsets } from './paragraph-fragments';
@@ -33,7 +33,14 @@ function fontUnavailable(family: string, aliases: readonly string[] = sourceFace
   return missing;
 }
 
-type InlineAdjustment = { text: Text; from: number; to: number; style: string; hangul: boolean };
+export function missingHwpSerifBodyFace() {
+  return fontUnavailable('휴먼명조');
+}
+
+type InlineAdjustment = { text: Text; from: number; to: number; style: string; hangul: boolean; base: number; delta: number };
+function advanceStyle(hangul: boolean, value: number) {
+  return `${hangul ? 'letter' : 'word'}-spacing:${value}px`;
+}
 type ParagraphAdjustment = { paragraph: HTMLElement; runs: InlineAdjustment[] };
 
 export function hwpSourceAdvanceParagraph(paragraph: HTMLElement, allowPrintFragment = false, allowPrintTerminal = false) {
@@ -97,8 +104,9 @@ function createAdvanceMeasurements() {
           const hangul = match[0][0] !== ' ', width = hangul ? measured.hangul : measured.space;
           const delta = size * (hangul ? 1 : .5) - width;
           if (!(width > 0) || Math.abs(delta) < 1 / 64) continue;
-          const style = hangul ? `letter-spacing:${(parseFloat(css.letterSpacing) || 0) + delta}px` : `word-spacing:${delta}px`;
-          runs.push({ text, from: match.index!, to: match.index! + match[0].length, style, hangul });
+          const base = hangul ? parseFloat(css.letterSpacing) || 0 : 0;
+          const style = advanceStyle(hangul, base + delta);
+          runs.push({ text, from: match.index!, to: match.index! + match[0].length, style, hangul, base, delta });
         }
         if (runs.length) programs.set(paragraph, runs);
       }
@@ -166,8 +174,16 @@ function bodyContinuationOffset(paragraph: HTMLElement, paper: SourcePaper, para
   // text origin. Use its actual edge when the paper and live flow round their
   // accumulated coordinates independently, within the normal fit tolerance.
   for (let sibling = paragraph.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
-    if (sibling.getBoundingClientRect().bottom < box.top) return;
-    if (!sibling.matches('p') || sibling.getBoundingClientRect().top >= box.top) continue;
+    const bounds = sibling.getBoundingClientRect();
+    if (bounds.bottom < box.top) return;
+    // A manual page break has the same measured end as a paragraph
+    // gutter. Only use it if it actually spans the current paper edge.
+    if (sibling.matches('.page-break[data-page-break="true"]')) {
+      const shift = (bounds.bottom - box.top) / scale - topMargin;
+      if (bounds.top < box.top && bounds.bottom <= paragraphTop && Math.abs(shift) <= .5) return shift;
+      return;
+    }
+    if (!sibling.matches('p') || bounds.top >= box.top) continue;
     for (const widget of sibling.querySelectorAll('.pagination-cell-gap.ProseMirror-widget[aria-hidden="true"]')) {
       const gutter = widget.getBoundingClientRect();
       const shift = (gutter.bottom - box.top) / scale - topMargin;
@@ -179,7 +195,7 @@ function bodyContinuationOffset(paragraph: HTMLElement, paper: SourcePaper, para
 
 /** A measured paragraph can share a top-level native cell with a child
  * table. Validate the paragraph and cell widths before growing its flow. */
-function sourceContainerText(paragraph: HTMLElement) {
+export function sourceContainerText(paragraph: HTMLElement, scale = 1) {
   if (!hwpSourceAdvanceParagraph(paragraph)) return false;
   const cell = paragraph.parentElement;
   if (!(cell instanceof HTMLTableCellElement) || cell.tagName !== 'TD' ||
@@ -187,14 +203,15 @@ function sourceContainerText(paragraph: HTMLElement) {
   const row = cell.parentElement as HTMLTableRowElement, table = cell.closest('table');
   if (!table || table.parentElement?.closest('table') || table.rows.length !== 1 || row.cells.length !== 1 ||
       row.dataset.rowSplit !== 'allow' || row.dataset.wordRowRule === 'exact' ||
-      table.matches('[data-word-table-width-auto="true"]') || !cell.querySelector(':scope > table')) return false;
+      table.matches('[data-word-table-width-auto="true"]') || !(scale > 0 && Number.isFinite(scale)) ||
+      !cell.querySelector(':scope > table, :scope > .tableWrapper > table')) return false;
   const source = parseHwpSourceWrap(paragraph.getAttribute(hwpSourceWrapAttribute));
   if (!source?.cellWidth || hwpWrapFingerprint(paragraph.textContent || '') !== source.fingerprint ||
       !(parseFloat(getComputedStyle(paragraph).textIndent) < 0)) return false;
   const css = getComputedStyle(cell);
   const tolerance = (parseFloat(css.borderLeftWidth) || 0) + (parseFloat(css.borderRightWidth) || 0) + .05 + 1 / 15;
-  return Math.abs(cell.getBoundingClientRect().width - source.cellWidth.outer) <= tolerance &&
-    Math.abs(paragraph.getBoundingClientRect().width - source.cellWidth.text) <= tolerance;
+  return Math.abs(cell.getBoundingClientRect().width / scale - source.cellWidth.outer) <= tolerance &&
+    Math.abs(paragraph.getBoundingClientRect().width / scale - source.cellWidth.text) <= tolerance;
 }
 
 export function sourceFlowAllowance(paragraph: HTMLElement, paper?: SourcePaper) {
@@ -228,17 +245,39 @@ function sourceFlowCandidate(program: ParagraphAdjustment, allowance: number, co
   const metadata = parseHwpSourceWrap(paragraph.getAttribute(hwpSourceWrapAttribute));
   const box = paragraph.getBoundingClientRect();
   if (!metadata || !runs.length || paragraphLineOffsets(paragraph).length + 2 !== metadata.ends.length) return;
-  const restore = replaceRuns(runs);
-  const after = paragraph.getBoundingClientRect();
-  const sourceLinesFit = exactEnds === 'container' || exactEnds === 'body' && metadata.origin
-    ? matchesStoredWrap(paragraph, paragraph.textContent || '', metadata.ends)
-    : paragraphLineOffsets(paragraph).length + 1 === metadata.ends.length;
-  if (after.width !== box.width || after.height <= box.height || after.height > allowance ||
-      !contains(paragraph) || !sourceLinesFit) {
+  // A substitute face can need only part of the measured adjustment:
+  // punctuation, digits and spaces do not all have the same advance.
+  // In an intact container, interpolate between its natural and full
+  // advances. Only the exact original breaks may change the line count.
+  const exact = exactEnds === 'container' || exactEnds === 'body' && metadata.origin;
+  const text = paragraph.textContent || '';
+  const steps = exactEnds === 'container' && metadata.ends.length <= 8 &&
+    text.length <= 512 && runs.every(run => run.delta > 0) ? 9 : 1;
+  let lo = 0, hi = 1;
+  for (let i = 0; i < steps; i++) {
+    const amount = i === 0 ? 1 : (lo + hi) / 2;
+    const trial = i === 0 ? runs : runs.map(run =>
+      ({ ...run, style: advanceStyle(run.hangul, run.base + amount * run.delta) }));
+    const restore = replaceRuns(trial);
+    const after = paragraph.getBoundingClientRect();
+    const offsets = paragraphLineOffsets(paragraph);
+    const ends = metadata.ends;
+    let difference = ends.length - (offsets.length + 1);
+    if (exact) {
+      for (let j = 0; j < Math.min(offsets.length, ends.length - 1); j++) {
+        const diff = normalizeHwpWrapText(text.slice(0, offsets[j])).length - ends[j];
+        if (diff) { difference = diff; break; }
+      }
+    }
+    if (!difference && (!exact || normalizeHwpWrapText(text).length === ends.at(-1)) &&
+        after.width === box.width && after.height > box.height && after.height <= allowance && contains(paragraph))
+      return { runs: trial, restore, baseHeight: box.height };
     restore();
-    return;
+    if (!difference) return;
+    if (difference > 0) lo = amount;
+    else hi = amount;
+    if (lo === hi) return;
   }
-  return { runs, restore, baseHeight: box.height };
 }
 
 function restoreSingleBodyLine(paragraph: HTMLElement, paper: SourcePaper, native: HwpSourceWrap, range: Range) {
@@ -371,7 +410,8 @@ export async function prepareHwpSourceFlow(root: HTMLElement) {
     return preserve(() => { restoreWidth(); restoreRuns(); }, true);
   }
 
-  return { restoreMissingWrap, preserveSplitCellWrap, missingSingleBodyFace, missingCompactCellFace, missingCompactHeaderFace };
+  return { restoreMissingWrap, preserveSplitCellWrap, missingSingleBodyFace, missingCompactCellFace, missingCompactHeaderFace,
+    missingSerifBodyFace: availability.get('휴먼명조') === true };
 }
 
 function geometry(paragraph: HTMLElement) {
@@ -482,13 +522,15 @@ export function sourceCellWidthAdjustment(paragraph: HTMLElement, scale = 1, act
 export function shortHwpCellWidthParagraph(paragraph: HTMLElement) {
   const cell = paragraph.parentElement;
   if (!(cell instanceof HTMLTableCellElement) || cell.tagName !== 'TD' ||
-      cell.rowSpan !== 1 || cell.colSpan !== 1 || cell.children.length !== 1 ||
+      cell.colSpan !== 1 || cell.children.length !== 1 ||
       cell.closest('table')?.parentElement?.closest('td,th') || paragraph.closest(unsupported) ||
       paragraph.querySelector('img,svg,br:not(.ProseMirror-trailingBreak),sup,sub,[data-docx-tab],[data-word-overlap]') ||
       paragraph.style.transform) return false;
   const text = paragraph.textContent ?? '';
   const reference = parseHwpSourceWrap(paragraph.dataset.hwpSourceWrap);
-  return !!reference?.cellWidth && reference.ends.length === 1 && hwpShortCellLabel(text) &&
+  const label = cell.rowSpan === 1 ? hwpShortCellLabel(text) : cell.rowSpan === 2 &&
+    paragraph.style.textAlign === 'center' && hwpShortCellExpression(text);
+  return !!reference?.cellWidth && reference.ends.length === 1 && label &&
     reference.ends[0] === text.length && reference.fingerprint === hwpWrapFingerprint(text);
 }
 
@@ -496,7 +538,7 @@ function tryShortCellWidth(paragraph: HTMLElement, adjustment: HwpCellWidthAdjus
   const text = paragraph.textContent ?? '';
   const box = paragraph.getBoundingClientRect();
   const width = parseFloat(getComputedStyle(paragraph).width) + adjustment.delta;
-  if (!hwpShortCellLabel(text) || !(width > 0) || matchesStoredWrap(paragraph, text, [text.length])) return;
+  if ((!hwpShortCellLabel(text) && !hwpShortCellExpression(text)) || !(width > 0) || matchesStoredWrap(paragraph, text, [text.length])) return;
   const prior = paragraph.style.width;
   paragraph.style.width = `${width}px`;
   const restore = () => { paragraph.style.width = prior; };
@@ -713,7 +755,10 @@ export async function layoutHwpSourceAdvances(root: HTMLElement, checkpoint?: La
 export type HwpSourceAdvanceRun = { from: number; to: number; style: string };
 export type HwpSourceAdvancePlan = { runs: HwpSourceAdvanceRun[]; baseHeight?: number; widthDelta?: number };
 
-export async function planHwpSourceAdvanceDecorations(root: HTMLElement, allowances: ReadonlyMap<HTMLElement, number>,
+// A one-cell container may flow onto the next sheet, but the nested
+// boxes make it unsafe to accept a different set of line endings.
+export type HwpFlowAllowance = number | 'container';
+export async function planHwpSourceAdvanceDecorations(root: HTMLElement, allowances: ReadonlyMap<HTMLElement, HwpFlowAllowance>,
   widths: ReadonlyMap<HTMLElement, HwpCellWidthAdjustment>, mixedRuns: ReadonlySet<HTMLElement>, checkpoint?: LayoutCheckpoint) {
   const programs = await candidates(root, checkpoint);
   const offsets = new Map<Text, number>();
@@ -767,7 +812,9 @@ export async function planHwpSourceAdvanceDecorations(root: HTMLElement, allowan
     if (pause) await pause;
     const allowance = allowances.get(program.paragraph);
     if (!allowance) continue;
-    const candidate = sourceFlowCandidate(program, allowance, contained, 'body');
+    const candidate = allowance === 'container'
+      ? sourceFlowCandidate(program, Infinity, contained, 'container')
+      : sourceFlowCandidate(program, allowance, contained, 'body');
     if (candidate) {
       candidate.restore();
       flow.add(program.paragraph);

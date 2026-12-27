@@ -1,5 +1,8 @@
 import { rowCanContinue, rowSplitPolicy } from './row-split-policy';
 import type { EditorView } from '@tiptap/pm/view';
+import { DOMSerializer, type Node as ModelNode } from '@tiptap/pm/model';
+import { matchingHwpSplitRow, splitRowPartsForBody, splitRowTailHeight } from './hwp-split-row-minimum';
+import { printedHwpContainerHeight } from './hwp-row-reserve';
 import { Decoration } from '@tiptap/pm/view';
 
 import { measureParagraphLines } from './editor-lines';
@@ -8,6 +11,44 @@ import { measuredNestedHeadSpace } from './editor-nested-row-projection';
 import { cssPixels } from './hwp-cell-line';
 import { hwpWrapFingerprint, parseHwpSourceWrap } from './hwp-text-advances';
 import { unpaintedHwpCellExcess } from './table-fragments';
+// A nested HWP grid can have a smaller physical minimum on its two
+// sheets than the stored unsplit row. Validate exactly the same content
+// as print, without live table wrappers, gap widgets or caret separators.
+const containerHeights = new WeakMap<ModelNode, number | undefined>();
+function editorContainerHeight(view: EditorView, row: HTMLTableRowElement, pos: number) {
+  if (!row.dataset.hwpRowReserve?.startsWith('2 ')) return;
+  const table = row.closest('table');
+  if (!table || table.rows.length !== 1 || table.parentElement?.closest('td,th')) return;
+  const next = (table.closest('.tableWrapper') ?? table).nextElementSibling;
+  if (!next?.matches('[data-page-break],.page-break') && !(next?.matches('p') && !next.textContent &&
+      !next.querySelector(':not(br.ProseMirror-trailingBreak)') && next.nextElementSibling?.matches('[data-page-break],.page-break'))) return;
+  const node = view.state.doc.nodeAt(pos);
+  if (!node || node.type.name !== 'tableRow') return;
+  if (!containerHeights.has(node)) {
+    const copy = document.createElement('table');
+    copy.append(DOMSerializer.fromSchema(node.type.schema).serializeNode(node));
+    containerHeights.set(node, printedHwpContainerHeight(copy.rows[0]));
+  }
+  return containerHeights.get(node);
+}
+
+// Resolve the header from the model. The editor's table view can omit the
+// continuation attribute and add caret or gap nodes to the measured DOM.
+function editorSplitMinimum(view: EditorView, row: HTMLTableRowElement, pos: number, scale: number,
+    bodyHeight: number, available: number, minimum: number) {
+  if (!row.dataset.hwpSplitRowMinimum || row.cells.length !== 2 || available <= 0 ||
+      row.closest('table')?.closest('td,th,[data-column-count]') ||
+      row.querySelector('br:not(.ProseMirror-trailingBreak)')) return;
+  const table = view.state.doc.resolve(pos).parent, header = table.firstChild;
+  if (table.type.name !== 'table' || header?.childCount !== 2 ||
+      header.firstChild?.type.name !== 'tableHeader' || header.lastChild?.type.name !== 'tableHeader') return;
+  const widths = [...row.cells].map(c => c.getBoundingClientRect().width * 15 / scale);
+  const model = view.state.doc.nodeAt(pos);
+  const proof = model && matchingHwpSplitRow(model.toJSON(), widths, minimum);
+  const parts = proof && splitRowPartsForBody(proof, table.attrs.hwpTableContinuation, bodyHeight);
+  if (parts) return available + splitRowTailHeight(parts, available);
+}
+
 type Reference = { id: string; page: number };
 type Geometry = { origin: number; scale: number; top: number; bottom: number; height: number; extra: number; removed: { top: number; height: number }[]; repeatAt?: (page: number) => number; measureRepeatAt?: (page: number) => number; continuationHeaders?: HTMLTableRowElement[]; longProtectedGroup?: boolean; references?: { id: string; top: number }[]; reserveAt?: (page: number, own?: Reference[]) => number };
 
@@ -17,6 +58,10 @@ type Geometry = { origin: number; scale: number; top: number; bottom: number; he
 export function paginateCellRow(view: EditorView, row: HTMLTableRowElement, rowPos: number, geometry: Geometry) {
   if (row.querySelector('img[data-image-floating]')) return null;
   const g = geometry, stride = g.height + 24;
+  // A split row can have thousands of marked runs. A Range per run
+  // would stay live during all following widget and fragment mutations.
+  // measureParagraphLines always sets both endpoints before each read.
+  const range = document.createRange();
   const naturalY = (y: number) => {
     const value = (y - g.origin) / g.scale;
     return value - g.removed.filter(r => r.top < value - .5).reduce((sum, r) => sum + r.height, 0);
@@ -165,7 +210,7 @@ export function paginateCellRow(view: EditorView, row: HTMLTableRowElement, rowP
             return true;
           }
           if (!block.matches('p,h1,h2,h3,h4,h5,h6,pre')) return [...block.children].every(child => visit(child as HTMLElement));
-          const lines = measureParagraphLines(view, block, naturalY);
+          const lines = measureParagraphLines(view, block, naturalY, range);
           const blockOffset = extra;
           for (const [index, line] of lines.entries()) {
             if (line.bottom - line.top > g.height - g.top - g.bottom) return false;
@@ -245,7 +290,19 @@ export function paginateCellRow(view: EditorView, row: HTMLTableRowElement, rowP
       // Repeated cell padding consumes existing minimum-height reserve. Only
       // space between row fragments extends that reserve; actual content can
       // still require a taller row when there is no spare height.
-      let extra = Math.max(physicalGaps, flowedContentBottom - naturalBottom, 0);
+      const observed = physicalGaps && current === row ? editorContainerHeight(view, current, pos) : undefined;
+      const minimumGaps = observed === undefined ? physicalGaps : physicalGaps + observed - rowBox.height / g.scale;
+      const contentGrowth = flowedContentBottom - naturalBottom;
+      let extra = Math.max(minimumGaps, contentGrowth, 0);
+      if (canShareHead && (!physicalGaps || gutters.size === 1 && startingGutter !== undefined)) {
+        const available = startPage * stride + g.height - g.bottom - reserve(startPage) - (naturalTop + g.extra + offset);
+        const measured = rowBox.height / g.scale;
+        const split = measured > available + .5
+          ? editorSplitMinimum(view, current, pos, g.scale, bodyHeight, available, minHeight) : undefined;
+        // If only blank space crosses the cut, the loop below adds the
+        // paper gap. Content crossing it has already inserted the gutter.
+        if (split !== undefined) extra = Math.max((startingGutter ?? 0) + split - measured, contentGrowth);
+      }
       // A form may reserve blank space below its last paragraph. That space
       // continues on the next sheet too: paper margins and repeated headings
       // must not silently consume the stored minimum row height.
@@ -260,6 +317,7 @@ export function paginateCellRow(view: EditorView, row: HTMLTableRowElement, rowP
       }
       // Page gutters must not consume a form's saved minimum row height. Keep
       // that reserve, and measure again against the original height next time.
+      extra = Math.max(0, extra);
       const height = rowBox.height / g.scale + extra;
       decorations.push(Decoration.node(pos, pos + view.state.doc.nodeAt(pos)!.nodeSize, {
         class: 'pagination-split-row', style: `--pagination-row-height:${height}px;--pagination-source-row-height:${current.style.height || 'auto'}`,
@@ -307,6 +365,7 @@ function mergedRowFlow(view: EditorView, rows: HTMLTableRowElement[], geometry: 
     const measured = measuredMergedFragments(view, rows, g);
     if (measured) return measured;
   }
+  const range = document.createRange();
   const decorations: Decoration[] = [], signatures: string[] = [], offsets = [0], topOffsets: number[] = [], pageGaps: number[] = [];
   const collapsed = rows[0].closest('table') && getComputedStyle(rows[0].closest('table')!).borderCollapse === 'collapse';
   const borderFactor = collapsed ? .5 : 1;
@@ -348,7 +407,7 @@ function mergedRowFlow(view: EditorView, rows: HTMLTableRowElement[], geometry: 
       // Nested tables wholly inside one row fragment remain editable atomic
       // blocks. Their internal cell traversal is not a sequence of text lines.
       const measured = atomic ? [{ top: y(box.top), bottom: y(box.bottom), before: 0, after: 0, pos: () => blockPosition(block) }]
-        : measureParagraphLines(view, block, y), css = getComputedStyle(block);
+        : measureParagraphLines(view, block, y, range), css = getComputedStyle(block);
       return measured.map((line, n) => ({ ...line, block, atomic,
         marginTop: n === 0 ? parseFloat(css.marginTop) || 0 : 0,
         marginBottom: n === measured.length - 1 ? parseFloat(css.marginBottom) || 0 : 0,

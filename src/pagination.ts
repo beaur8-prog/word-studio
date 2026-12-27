@@ -5,7 +5,7 @@ import { canMeasureMergedFragments } from './editor-merged-fragments';
 import { canSplitProtectedMergedRows, protectedTablePlacement } from './table-fragments';
 import { editorLayoutResume, editorLayoutSuspended } from './editor-layout-task';
 import { wordFlowHasWrappingAnchors, wordKeepParagraph, wordKeepPrefixHeight } from './word-keep-policy';
-import { prefersIntactCenteredRow, rowCanContinue, rowSplitPolicy } from './row-split-policy';
+import { prefersIntactHwpMerge, prefersIntactCenteredRow, rowCanContinue, rowSplitPolicy } from './row-split-policy';
 import { matchesHwpIntactTopRow } from './hwp-intact-row';
 import { documentScale } from './document-scale';
 import { Extension } from '@tiptap/core';
@@ -15,12 +15,14 @@ import type { Node as PMNode } from '@tiptap/pm/model';
 import { imageOutsidePaper, imageFloating } from './image-floating';
 import { paginateCellRow, paginateMergedRows } from './editor-cell-pagination';
 import { layoutColumns } from './column-layout';
+import { editorRelatedTables } from './hwp-related-table-editor';
 import { layoutTableAnchors, tableFollowingParagraph } from './table-anchor';
 import { hwpTableTopGap } from './table-anchor-data';
 import { layoutEditorHwpCenteredBorders } from './hwp-centered-table-borders';
 import { paginateParagraph } from './editor-paragraph-pagination';
 import { paragraphFitBottom } from './paragraph-fit';
-import { editorSourceBodyEnd } from './hwp-body-end-editor';
+import { editorHwpNoteEnd, type EditorNoteEnd } from './hwp-note-end-editor';
+import { editorLineTopGap, editorSourceBodyEnd } from './hwp-body-end-editor';
 import { wholeListItem } from './list-fragments';
 import { canHideEmptyPageLine, hiddenEmptyLineClass } from './page-empty-lines';
 
@@ -54,7 +56,7 @@ function continuationHeaderHeight(table: HTMLTableElement, headers: HTMLTableRow
 /** Use real block/row geometry. A form is often one large table cell containing
  * paragraphs and nested tables, so treating only top-level nodes as indivisible
  * blocks lets text run straight through page margins. */
-function pieces(view: EditorView, usableHeight: number, scale: number, removed: { top: number; height: number }[], root: PMNode, start: number, domRoot: HTMLElement, canPlaceProtectedTable: (table: HTMLTableElement) => boolean) {
+function pieces(view: EditorView, usableHeight: number, scale: number, removed: { top: number; height: number }[], root: PMNode, start: number, domRoot: HTMLElement, pairs: ReadonlyMap<HTMLElement, number>, canPlaceProtectedTable: (table: HTMLTableElement) => boolean) {
   const origin = domRoot.getBoundingClientRect().top;
   const result: Piece[] = [];
   const rect = (element: HTMLElement) => {
@@ -68,6 +70,11 @@ function pieces(view: EditorView, usableHeight: number, scale: number, removed: 
     if (!dom?.getBoundingClientRect) return;
     if (node.type.name === 'table' && (dom.classList.contains('table-overlay-active') || dom.querySelector(':scope > .table-overlay-active'))) return;
     const box = rect(dom);
+    const pair = pairs.get(dom);
+    if (pair !== undefined) {
+      if (pair) result.push({ pos, end: pos + node.nodeSize, top: box.top, height: pair });
+      return;
+    }
     // Print continues a list at item boundaries. Measuring the outer list
     // as one block pushes fitting items off the current sheet. Keep each
     // item atomic here so its marker and paragraph move together.
@@ -206,6 +213,8 @@ export const Pagination = Extension.create({
         // waits during IME composition, but the composition must remain visible.
         return mapped.remove(mapped.find().filter(decoration => {
           const spec = decoration.spec;
+          if (spec.hwpNoteEnd) return true;
+          if (spec.hwpScaleNode) return tr.doc.nodeAt(decoration.from) !== spec.hwpScaleNode;
           if (spec.hwpBodyEndNode) return tr.doc.nodeAt(decoration.from) !== spec.hwpBodyEndNode ||
             tr.doc.resolve(decoration.from).nodeBefore !== spec.hwpBodyEndPredecessor;
           if (!spec.hiddenEmptyLine) return false;
@@ -216,6 +225,7 @@ export const Pagination = Extension.create({
       props: { decorations: state => key.getState(state) },
       view(view) {
         let scheduled = 0, signature = '', lastDocument: PMNode | undefined;
+        let previousGaps = new Map<number, number>();
         const overlays = document.createElement('div'); overlays.className = 'pagination-headers'; overlays.setAttribute('aria-hidden', 'true');
         const centeredBorderStyle = document.createElement('style'); document.head.append(centeredBorderStyle);
         const calculate = () => {
@@ -237,6 +247,7 @@ export const Pagination = Extension.create({
             view.dom.classList.add('pagination-measuring-cells');
             try {
             const dec: Decoration[] = [], signatures: string[] = [];
+            const gaps = new Map<number, number>();
             const repeated: { header: RepeatingHeader; top: number; left: number; width: number }[] = [];
             const contexts: { node: PMNode; start: number; dom: HTMLElement; sheet: HTMLElement }[] = [];
             view.state.doc.forEach((node, pos) => {
@@ -261,6 +272,7 @@ export const Pagination = Extension.create({
               const suppressBottomSpacing = (context.sheet.dataset.suppressBottomSpacing ?? sheet.dataset.suppressBottomSpacing) !== 'false';
               const hiddenEmptyLines = new Map<number, number>();
               const origin = context.dom.getBoundingClientRect().top, scale = documentScale(context.dom);
+              const pairs = editorRelatedTables(view, context.node, context.start, context.dom, scale, usable, dec, signatures);
               const removed = [...context.dom.querySelectorAll<HTMLElement>('.pagination-gap,.page-break,.column-break,.section-break')].map(el => {
                 const r = el.getBoundingClientRect(); return { top: (r.top - origin) / scale, height: r.height / scale };
               });
@@ -282,8 +294,11 @@ export const Pagination = Extension.create({
                   assigned.set(ref.id, ref.page); const ids = onPage.get(ref.page) || new Set<string>(); ids.add(ref.id); onPage.set(ref.page, ids);
                 }
               };
+              const noteEnds = new Map<number, EditorNoteEnd>();
               const reserve = (page: number, candidate: { id: string; page: number }[]) => {
                 const ids = new Set([...(onPage.get(page) || []), ...candidate.filter(ref => ref.page === page).map(ref => ref.id)]);
+                const native = noteEnds.get(page);
+                if (native && ids.size === native.notes.size && [...ids].every(id => native.notes.has(id))) return native.reserve;
                 // Match the printed note group: 12px separation, 1px rule,
                 // 6px padding and a 4px gap before each note.
                 return ids.size ? 19 + [...ids].reduce((sum, id) => sum + 4 + (noteNodes.get(id)?.height || 0), 0) : 0;
@@ -305,7 +320,7 @@ export const Pagination = Extension.create({
               const uniformTableBody = context.sheet.dataset.uniformTablePageBody === 'true';
               const paper = { width: context.sheet.clientWidth, height: h, top, bottom };
               const canPlaceTable = (table: HTMLTableElement) => uniformTableBody && canPlaceProtectedTable(table, paper);
-              const flow = pieces(view, usable, scale, removed, context.node, context.start, context.dom, canPlaceTable);
+              const flow = pieces(view, usable, scale, removed, context.node, context.start, context.dom, pairs, canPlaceTable);
               // Print removes automatically-created trailing blank sheets.
               // Retain the empty paragraphs in the model, but do not insert
               // page gaps for them until they contain text or an object.
@@ -394,7 +409,7 @@ export const Pagination = Extension.create({
                 // once its notes (including references near its end) follow
                 // it. Expand only that item into the existing paragraph flow.
                 if (piece.listItem && !wholeListItem(piece.height, usable - reserve(page, refs.map(ref => ({ ...ref, page }))))) {
-                  const children = pieces(view, usable, scale, removed, piece.listItem, piece.pos + 1, context.dom, canPlaceTable);
+                  const children = pieces(view, usable, scale, removed, piece.listItem, piece.pos + 1, context.dom, pairs, canPlaceTable);
                   queue.splice(index, 1, ...children); index--; continue;
                 }
 
@@ -409,7 +424,9 @@ export const Pagination = Extension.create({
                 }
                 // A permitted merge may be shorter than a whole sheet but
                 // still need a row-boundary break after preceding content.
-                if (piece.mergedRows && y + piece.height > end + .5) {
+                if (piece.mergedRows && y + piece.height > end + .5 &&
+                    !(piece.header && prefersIntactHwpMerge(piece.mergedRows) &&
+                      piece.height + measureRepeatAt(page + 1) + reserve(page + 1, []) <= usable + .5)) {
                   const protectedRows = piece.protectedRows === true;
                   const header = protectedRows ? piece.protectedHeader : undefined;
                   const measureHeader = (target: number) => target > page && header ? header.height + header.topGap : 0;
@@ -448,6 +465,19 @@ export const Pagination = Extension.create({
                     const nativeEmptyLine = hideEmptyLines && hiddenEmptyLines.get(page) === 2;
                     fitHeight -= Math.max(0, paragraph.getBoundingClientRect().bottom -
                       paragraphFitBottom(paragraph, suppressBottomSpacing, nativeEmptyLine)) / scale;
+                    if (suppressBottomSpacing && paragraph instanceof HTMLParagraphElement &&
+                        paragraph.dataset.hwpSourceWrap?.includes('"noteTerminal"') &&
+                        !onPage.has(page) && refs.length === 2 && refs.every(ref => ref.page === page)) {
+                      const stories = refs.map(ref => view.nodeDOM(noteNodes.get(ref.id)!.pos));
+                      const native = editorHwpNoteEnd(paragraph, stories, scale, y - page * stride - top, usable);
+                      if (native) {
+                        dec.push(Decoration.node(piece.pos, piece.end, { 'data-hwp-editor-note-end': 'true',
+                          style: 'transform:' + native.transform }, { hwpNoteEnd: true }));
+                        noteEnds.set(page, native);
+                        signatures.push('hwp-note-end:' + piece.pos + ':' + native.transform + ':' + native.reserve);
+                        fitHeight = end - y;
+                      }
+                    }
                     if (suppressBottomSpacing && paragraph instanceof HTMLParagraphElement &&
                         (y + fitHeight > end + .5 || paragraph.dataset.hwpEditorBodyEnd === 'true') && paragraph.dataset.hwpBodyLayout === 'mixed-top' && !piece.references?.length && !reserve(page, [])) {
                       const prior = queue[index - 1], previous = prior && view.nodeDOM(prior.pos);
@@ -494,7 +524,17 @@ export const Pagination = Extension.create({
                   if (row && table && firstRow && getComputedStyle(table).borderCollapse === 'collapse')
                     tableEdge = Math.max(0, (row.getBoundingClientRect().top - table.getBoundingClientRect().top) / scale);
                   const tableTopGap = firstRow && table ? hwpTableTopGap(table.dataset.hwpTableTopGap) ?? 0 : 0;
-                  const gap = Math.max(0, Math.ceil((destination * stride + top + repeat(piece.header, destination) - y + tableEdge + tableTopGap) * 64) / 64);
+                  const space = piece.columns || piece.explicit ? 0 :
+                    editorLineTopGap(view.nodeDOM(piece.pos), totalCount + destination + 1, top, scale);
+                  const measured = Math.max(0, Math.ceil((destination * stride + top + repeat(piece.header, destination) -
+                    y + tableEdge + tableTopGap + space) * 64) / 64);
+                  // At large page offsets the transformed DOM rectangles can
+                  // alternate by one CSS layout unit after each redraw. Reuse
+                  // only an unchanged document's gap, including it in extra so
+                  // rounding at one boundary cannot drift into later pages.
+                  const previous = lastDocument === view.state.doc ? previousGaps.get(piece.pos) : undefined;
+                  const gap = previous !== undefined && Math.abs(previous - measured) <= 1 / 64 ? previous : measured;
+                  gaps.set(piece.pos, gap);
                   if (piece.explicit) dec.push(Decoration.node(piece.pos, piece.end, { style: `height:${gap}px` }));
                   else dec.push(Decoration.widget(piece.pos, () => {
                     const el = document.createElement(piece.columns ? 'tr' : 'div');
@@ -517,6 +557,19 @@ export const Pagination = Extension.create({
                 let y = page * stride + h - bottom - reserve(page, []) + 12, first = true;
                 for (const id of ids) {
                   const note = noteNodes.get(id)!;
+                  const native = noteEnds.get(page), placement = native?.notes.get(id);
+                  if (native && placement) {
+                    const style = 'position:absolute;margin:0;border:0;padding:0;top:' +
+                      (globalTop + page * stride + top + placement.top) + 'px;left:' + (globalLeft + left) +
+                      'px;width:' + native.width + 'px;font:' + placement.font + ';' + placement.separator;
+                    dec.push(Decoration.node(note.pos, note.end, { class: 'pagination-footnote hwp-note-end', style },
+                      { hwpNoteEnd: true }));
+                    dec.push(Decoration.node(note.pos + 1, note.end - 1, { 'data-hwp-footnote-label': placement.label },
+                      { hwpNoteEnd: true }));
+                    placedNotes.add(id);
+                    signatures.push('hwp-note:' + id + ':' + style);
+                    continue;
+                  }
                   if (!first) y += 4;
                   dec.push(Decoration.node(note.pos, note.end, { class: 'pagination-footnote',
                     style: `position:absolute;top:${globalTop + y}px;left:${globalLeft + left}px;width:${width}px;margin:0;border:${first ? '1px solid #77818b' : '0'};border-width:${first ? '1px 0 0' : '0'};padding:${first ? '10px 0 0' : '0'}` }));
@@ -532,18 +585,24 @@ export const Pagination = Extension.create({
             }
             sheet.dataset.pages = String(totalCount); sheet.dispatchEvent(new CustomEvent('pagecount', { bubbles: true, detail: totalCount }));
             if (!overlays.isConnected) sheet.append(overlays);
-            overlays.replaceChildren(...repeated.map(item => {
+            // Avoid detaching the entire set of repeated rows for every
+            // layout transaction. These nodes are visual copies, outside
+            // the editor document, and still follow edits to the source.
+            repeated.forEach((item, index) => {
               const box = document.createElement('div'); box.className = 'tiptap';
               Object.assign(box.style, { position: 'absolute', top: `${item.top}px`, left: `${item.left}px`, width: `${item.width}px`, minHeight: '0', padding: '0' });
               const table = item.header.table.cloneNode(false) as HTMLTableElement;
               table.style.width = `${item.width}px`; table.style.margin = '0';
               const columns = item.header.table.querySelector(':scope > colgroup'); if (columns) table.append(columns.cloneNode(true));
               const body = document.createElement('tbody'); body.append(...item.header.rows.map(row => row.cloneNode(true))); table.append(body); box.append(table);
-              return box;
-            }));
+              const old = overlays.children[index];
+              if (!old) overlays.append(box);
+              else if (!old.isEqualNode(box)) old.replaceWith(box);
+            });
+            while (overlays.children.length > repeated.length) overlays.lastElementChild!.remove();
             const next = signatures.join('|');
             if (signature !== next || lastDocument !== view.state.doc) {
-              signature = next; lastDocument = view.state.doc;
+              previousGaps = gaps; signature = next; lastDocument = view.state.doc;
               dispatchLayoutDecorations(view, key, DecorationSet.create(view.state.doc, dec));
             }
             } finally { view.dom.classList.remove('pagination-measuring-cells'); }

@@ -5,6 +5,8 @@ import { RASTER_DATA } from '../document-html';
 import { rasterizeHwpObject } from './object-preview';
 import type { PageSettings } from '../types';
 import { alignStackedIllustrations, applyHwpFlow, restoreCellBackdrop } from './import-flow';
+import { useWindowsHwpMetrics } from './layout-platform';
+import { overflowFits, type PendingFits } from './measured-flow';
 
 /** Rasterize only the parser's explicit equation and shape previews. The common image
  * importer continues to reject arbitrary SVGs and external image resources. */
@@ -26,8 +28,12 @@ export async function prepareEditableHwp(source: EditableHwp, onProgress?: HwpPr
     const page = await preparePage(JSON.parse(marker.getAttribute(attribute)!));
     marker.setAttribute(attribute, JSON.stringify(page));
   }
-  const pageTargets = applyHwpFlow(root.content);
-  return { ...result, pageTargets, html: root.innerHTML, page: await preparePage(result.page), warnings: [...warnings] };
+  const windows = useWindowsHwpMetrics();
+  const pending: PendingFits | undefined = !windows && result.originalPages ? new Map() : undefined;
+  const pageTargets = applyHwpFlow(root.content, windows, pending);
+  const fits = pending && overflowFits(root.content, pending);
+  return { ...result, pageTargets, html: root.innerHTML, page: await preparePage(result.page),
+    warnings: [...warnings], ...(fits?.length && { overflowFits: fits }) };
 }
 
 async function prepareBody(source: EditableHwp, onProgress?: HwpProgressReporter, signal?: AbortSignal): Promise<EditableHwp> {

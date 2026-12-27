@@ -28,9 +28,14 @@ function rowEdges(rows: HTMLTableRowElement[], inline: boolean, continuation: bo
     for (const cell of row.cells) {
       skipSpans();
       const css = getComputedStyle(cell);
-      if ((!inline && !continuation && cell.children.length !== 1) ||
-          cell.rowSpan < 1 || index + cell.rowSpan > rows.length || !cell.children.length ||
-          [...cell.children].some(child => child.tagName !== 'P') ||
+      // A page boundary inside a continued cell is a view decoration.
+      // Counting it as content disables inset correction for the entire
+      // table on the second layout, accumulating a half-stroke per edge.
+      const children = [...cell.children].filter(child => !(continuation &&
+        child.matches('span.pagination-cell-gap.ProseMirror-widget')));
+      if ((!inline && !continuation && children.length !== 1) ||
+          cell.rowSpan < 1 || index + cell.rowSpan > rows.length || !children.length ||
+          children.some(child => child.tagName !== 'P') ||
           !allowedBorders.includes(css.borderTopStyle) || !allowedBorders.includes(css.borderBottomStyle) ||
           !cell.style.paddingTop.endsWith('px') || !cell.style.paddingBottom.endsWith('px')) return null;
       const end = column + cell.colSpan;
@@ -48,6 +53,17 @@ function rowEdges(rows: HTMLTableRowElement[], inline: boolean, continuation: bo
     result.push(cells);
   }
   return result;
+}
+
+// Editor inset rules use original row and cell indices. Fragment probes
+// contain a different subset of rows and can split a rowspan into more cells.
+// Freeze each source inset before the copy changes position.
+export function copyHwpCenteredInsets(source: HTMLTableRowElement, copy: HTMLTableRowElement) {
+  for (let i = 0; i < source.cells.length; i++) {
+    const css = getComputedStyle(source.cells[i]);
+    copy.cells[i].style.setProperty(topPadding, css.paddingTop);
+    copy.cells[i].style.setProperty(bottomPadding, css.paddingBottom);
+  }
 }
 
 /** The repeated header now shares a stroke with a different body row.
@@ -99,9 +115,21 @@ export function layoutEditorHwpCenteredBorders(root: HTMLElement, style: HTMLSty
     if (!table.dataset.hwpBorderScope) table.dataset.hwpBorderScope = String(++nextTableScope);
     if (table.dataset.hwpCenteredBordersActive !== 'true') table.dataset.hwpCenteredBordersActive = 'true';
     const scope = `table[data-hwp-centered-borders-active="true"][data-hwp-border-scope="${table.dataset.hwpBorderScope}"]`;
+    // Long continued tables usually share one inset pair. Match that
+    // pair once and reserve positional selectors for the exceptions.
+    // Partial projections (entry rows) must never style unrelated cells.
     const selectors = new Map<string, string[]>();
+    // A merged row carried to the next page adds a view-only top inset.
+    // Preserve that offset even under a more specific per-cell rule.
+    const padding = (top: string, bottom: string) =>
+      `padding-top:var(--pagination-visible-padding, ${top})!important;padding-bottom:${bottom}!important`;
+    const common = table.dataset.hwpCenteredBorders === 'continuation'
+      ? insets[0] : undefined;
+    if (common) rules.push(`${scope}>:is(tbody,thead)>tr:where(:not(.ProseMirror-widget,.pagination-gap))>:where(th,td)` +
+      `{${padding(common.top, common.bottom)}}`);
     for (const { row, column, top, bottom } of insets) {
-      const properties = `padding-top:${top}!important;padding-bottom:${bottom}!important`;
+      if (common && top === common.top && bottom === common.bottom) continue;
+      const properties = padding(top, bottom);
       const group = selectors.get(properties) ?? [];
       group.push(`${scope}>:is(tbody,thead)>tr:nth-child(${row + 1} of :not(.ProseMirror-widget,.pagination-gap))>:nth-child(${column + 1})`);
       selectors.set(properties, group);

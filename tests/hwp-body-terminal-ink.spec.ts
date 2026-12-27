@@ -290,3 +290,37 @@ test('unchanged HWP body runs retain their measured nodes across repeated table-
   expect(result).toMatchObject({ initialRuns: 5, sameNodes: true, sameBox: true, afterRuns: 0, hardBreaks: 1 });
   expect(result.text).toBe(result.expected);
 });
+
+test('HWP top-aligned lines keep the same ink descent when split into runs', async ({ page }) => {
+  await page.goto('/');
+  const values = await page.evaluate(async () => {
+    const { paragraphFitBottom } = await import('/src/paragraph-fit');
+    const p = document.body.appendChild(document.createElement('p'));
+    p.dataset.hwpBodyLayout = 'top';
+    p.style.cssText = 'position:absolute;top:0;width:2.2em;word-break:break-all;margin:0;' +
+      'font:16px/28px "Noto Serif KR"';
+    await document.fonts.load('16px "Noto Serif KR"', '목록추출');
+    const samples: number[][] = [];
+    for (const size of [14, 15, 16, 17, 18]) {
+      p.style.fontSize = size + 'px';
+      p.innerHTML = '목록추출';
+      const line = document.createRange();
+      line.selectNodeContents(p.firstChild!);
+      const count = line.getClientRects().length;
+      const joined = paragraphFitBottom(p);
+      p.innerHTML = '<span>목록</span><span>추출</span>';
+      const split = paragraphFitBottom(p);
+      const height = p.getBoundingClientRect().bottom;
+      p.innerHTML = '<u>목록추출</u>';
+      samples.push([count, joined, split, height, paragraphFitBottom(p)]);
+    }
+    p.remove();
+    return samples;
+  });
+  for (const [count, joined, split, height, decorated] of values) {
+    expect(count).toBe(2);
+    expect(joined).toBeLessThan(height);
+    expect(split).toBeCloseTo(joined, 3);
+    expect(decorated).toBe(height);
+  }
+});

@@ -43,6 +43,16 @@ export function editableHeaderStories(doc: HwpDocument, definitions: HeaderDefin
         // Native tables used as inline header/footer content inherit their
         // owning paragraph's alignment. A block TABLE needs explicit margins.
         if (tables.length === 1 && !entities((content.slice(0, tables[0].start) + content.slice(tables[0].end)).replace(/<[^>]*>/g, '')).trim()) {
+          // A standalone inline table ends the story. The line leading
+          // added between body objects has no following line here. Keep
+          // the native outer margin, without enlarging every body inset.
+          const { open, start, end } = tables[0];
+          if (start === 0 && end === content.length && open.includes('data-hwp-inline-table-top=')) {
+            const gaps = [...open.matchAll(/margin-bottom:([\d.]+)px;/g)];
+            if (gaps.length === 2 && Number(gaps[1][1]) > Number(gaps[0][1])) {
+              content = content.slice(0, gaps[1].index) + content.slice(gaps[1].index! + gaps[1][0].length);
+            }
+          }
           const id = definition.xml.match(/<hp:p\b[^>]*paraPrIDRef="(\d+)"/)?.[1];
           const info = strFromU8(copy['Contents/header.xml']);
           const props = info.match(new RegExp(`<hh:paraPr\\b[^>]*\\bid="${id}"[^>]*>[\\s\\S]*?<\\/hh:paraPr>`))?.[0];
@@ -55,6 +65,26 @@ export function editableHeaderStories(doc: HwpDocument, definitions: HeaderDefin
     if (result.size !== plain.length) throw Error('일부 머리말·꼬리말 본문을 변환하지 못했습니다.');
     return result;
   } finally { isolated.free(); }
+}
+
+/** Word reserves a small gap above page numbers. Fit a single native
+ * footer inside the actual footer band when HWP has used its outer
+ * margin for the trailing leading. Keep the field and font editable. */
+export function fitPageNumberFooter(html: string, xml: string, available: number) {
+  const trimmed = html.replace(/<p\b(?![^>]*\b(?:id|data-docx-bookmark|data-note-reference)=)[^>]*><\/p>\s*$/i, '');
+  if (trimmed === html || !/^\s*<p\b/.test(trimmed) || (trimmed.match(/<p\b/g) ?? []).length !== 1 ||
+      (trimmed.match(/data-page-number="PAGE"/g) ?? []).length !== 1 ||
+      /[^\s\d\/\-–—.()]/.test(trimmed.replace(/<[^>]+>/g, '')) ||
+      /<(?:table|img|br|svg|sup|sub)\b|data-(?:note-reference|docx-tab)/.test(trimmed)) return trimmed;
+  const lines = xml.match(/<hp:lineseg\b[^>]*>/g);
+  if (lines?.length !== 2) return trimmed;
+  const value = (line: string, name: string) => Number(line.match(new RegExp(`\\s${name}="(\\d+)"`))?.[1]) / 75;
+  const height = value(lines[0], 'textheight'), pitch = height + value(lines[0], 'spacing');
+  const fit = Math.floor((available - 2.1) * 15) / 15;
+  if (!(value(lines[0], 'vertpos') === 0 && Math.abs(value(lines[1], 'vertpos') - pitch) < .1 &&
+        fit >= height + 1 && fit < pitch && pitch - fit <= pitch * .2)) return trimmed;
+  return trimmed.replace(/^\s*<p\b[^>]*>/, tag => tag.replace(/line-height:([\d.]+)px/g,
+    (css, amount) => Math.abs(Number(amount) - pitch) < .1 ? 'line-height:' + fit + 'px' : css));
 }
 
 /** The reader's plain header text joins paragraphs with LF. Seed the first
@@ -126,6 +156,11 @@ export function headerLayer(root: any, kind: string): any | undefined {
   return root?.child ? headerLayer(root.child, kind) : undefined;
 }
 
+function pageNumberHtml(family: string) {
+  const font = 'font-family:' + family + ';font-size:10pt;color:#000000';
+  return `<p style="${font};text-align:center;line-height:10pt;margin:0"><span style="${font}">- </span><span data-page-number="PAGE" style="${font}">1</span><span style="${font}"> -</span></p>`;
+}
+
 /** A section-start pageNum control paints outside the body, even when the
  * source has no footer story. Match the ordinary decimal source and its
  * first native page before representing it as a live footer field. */
@@ -163,11 +198,46 @@ export function initialPageNumberStory(doc: HwpDocument, controls: readonly { li
         style?.fontFamily !== '함초롬돋움' || !Number.isFinite(style.fontSize) || Math.abs(style.fontSize - 40 / 3) > .01 ||
         style.color !== '#000000' || style.bold || style.italic || !Number.isFinite(run.bbox?.height) ||
         Math.abs(run.bbox.height - style.fontSize) > .01) return;
-    const font = 'font-family:함초롬돋움;font-size:10pt;color:#000000';
-    return `<p style="${font};text-align:center;line-height:10pt;margin:0"><span style="${font}">- </span><span data-page-number="PAGE" style="${font}">1</span><span style="${font}"> -</span></p>`;
+    return pageNumberHtml('함초롬돋움');
   } catch {
     // The native footer is corroboration; the rest of the conversion can proceed without it.
   }
+}
+
+// A hidden cover can have its own unrelated starting number. Only use
+// a single Word PAGE field if the following pages all show the same
+// centred, consecutively numbered footer and no other footer content.
+export function pageNumberAfterCover(doc: HwpDocument, controls: readonly { list: number; para: number; ctrlId: string }[]) {
+  const positions = controls.filter(c => c.ctrlId === 'pgnp');
+  if (positions.length !== 1 || positions[0].list || positions[0].para || doc.getSectionCount() !== 1 ||
+      !controls.some(c => c.ctrlId === 'pghd' && !c.list && !c.para) ||
+      controls.some(c => ['foot', 'pgct'].includes(c.ctrlId))) return;
+  const count = doc.pageCount();
+  if (count < 3) return;
+  try {
+    let family = '';
+    for (let index = 0; index < count; index++) {
+      const page = JSON.parse(doc.getPageInfo(index));
+      const area = page.footerArea;
+      if (!area || !Number.isFinite(area.y) || index && page.pageNumber !== index) return;
+      const runs = JSON.parse(doc.getPageTextLayout(index)).runs.filter((run: any) =>
+        run.y >= area.y - .2 && run.text?.trim());
+      if (!index) {
+        if (runs.length) return;
+        continue;
+      }
+      const run = runs[0];
+      if (runs.length !== 1 || run.text !== '- ' + index + ' -' || run.paraIdx != null ||
+          run.bold || run.italic || run.underline || run.strikethrough || run.textColor !== '#000000' ||
+          ![run.x, run.w, run.y, run.h, run.fontSize, area.x, area.width, area.height].every(Number.isFinite) ||
+          Math.abs(run.x + run.w / 2 - area.x - area.width / 2) > .2 || run.y + run.h > area.y + area.height ||
+          Math.abs(run.fontSize - 40 / 3) > .1 || typeof run.fontFamily !== 'string' ||
+          !/^[가-힣A-Za-z][가-힣A-Za-z0-9 ]{0,39}$/.test(run.fontFamily) ||
+          family && run.fontFamily !== family) return;
+      family = run.fontFamily;
+    }
+    return pageNumberHtml(family);
+  } catch { return; }
 }
 
 /** A printed page restart can become a DOCX section at an existing page

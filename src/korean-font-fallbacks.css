@@ -1,7 +1,36 @@
+/* Match the native Batang ascent and descent (879/1024 and 145/1024).
+ * HWP supplies the line spacing separately. Keep
+ * the original glyphs, point sizes and advances of the bundled family.
+ * Apply the metrics only to measured HWP text without a native serif. */
+@font-face {
+  font-family: "Studio HWP Serif";
+  src: url("@fontsource/noto-serif-kr/files/noto-serif-kr-korean-400-normal.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+  ascent-override: 85.83984375%;
+  descent-override: 14.16015625%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: "Studio HWP Serif";
+  src: url("@fontsource/noto-serif-kr/files/noto-serif-kr-korean-700-normal.woff2") format("woff2");
+  font-weight: 700;
+  font-display: swap;
+  ascent-override: 85.83984375%;
+  descent-override: 14.16015625%;
+  line-gap-override: 0%;
+}
+:is(.tiptap, .document-furniture) :is([data-hwp-cell-line], [data-hwp-body-line], [data-hwp-source-wrap],
+    [data-hwp-grid-row], [data-hwp-source-spaces], [data-hwp-korean-serif-strut],
+    p:has(> [data-hwp-latin-font]), [data-hwp-latin-font]) {
+  --hwp-serif-fallback: "Studio HWP Serif", "Noto Serif KR";
+}
+
 /* View-only fallback for a single requested Korean serif family. Installed
  * originals win; a verified local serif precedes the bundled cross-platform
  * fallback. Keep requested names, point sizes and DOCX untouched. Exact CSS
  * declaration boundaries leave authored fallback lists and BatangChe alone. */
+.tiptap p[data-hwp-cell-serif],
 :is(.tiptap, .document-furniture) [style*='font-family:휴먼명조;' i],
 :is(.tiptap, .document-furniture) [style$='font-family:휴먼명조' i],
 :is(.tiptap, .document-furniture) [style*='font-family:"휴먼명조";' i],
@@ -10,7 +39,7 @@
 :is(.tiptap, .document-furniture) [style$='font-family: 휴먼명조' i],
 :is(.tiptap, .document-furniture) [style*='font-family: "휴먼명조";' i],
 :is(.tiptap, .document-furniture) [style$='font-family: "휴먼명조"' i] {
-  font-family: "휴먼명조", "Studio Korean Serif", "Noto Serif KR", serif !important;
+  font-family: "휴먼명조", "Studio Korean Serif", var(--hwp-serif-fallback, "Noto Serif KR"), serif !important;
 }
 :is(.tiptap, .document-furniture) [style*='font-family:한양신명조;' i],
 :is(.tiptap, .document-furniture) [style$='font-family:한양신명조' i],
@@ -20,17 +49,26 @@
 :is(.tiptap, .document-furniture) [style$='font-family: 한양신명조' i],
 :is(.tiptap, .document-furniture) [style*='font-family: "한양신명조";' i],
 :is(.tiptap, .document-furniture) [style$='font-family: "한양신명조"' i] {
-  font-family: "한양신명조", "Studio Korean Serif", "Noto Serif KR", serif !important;
+  font-family: "한양신명조", "Studio Korean Serif", var(--hwp-serif-fallback, "Noto Serif KR"), serif !important;
 }
-/* Keep the authored Korean serif face in a printed column. For native
- * Hangul export, only the measured terminal pair uses these advances. */
-.tiptap p:is([data-hwp-column-serif-print], [data-hwp-column-end-source], :has([data-hwp-column-tail])) [data-hwp-latin-font^='["HY신명조",']:is(
+/* Only the paragraph supplies this exact grid line. Retain the inline
+ * glyph boxes and their shared text baseline, including during selection. */
+.tiptap p[data-hwp-grid-strut] > span { --exact-line-height: 0px; }
+[data-hwp-windows-hy] {
+  --hwp-column-serif: "Noto Serif KR", "Studio Korean Serif";
+}
+/* Use the same HY serif fallback in live two-column text and its printed
+ * fragments. The native Hangul writer only measures the terminal pair. */
+:is(
+  .tiptap.ProseMirror [data-column-count="2"] > p,
+  .tiptap p:is([data-hwp-column-serif-print], [data-hwp-column-end-source], :has([data-hwp-column-tail]))
+) [data-hwp-latin-font^='["HY신명조",']:is(
   [style*='font-family:HY신명조;'], [style$='font-family:HY신명조'],
   [style*='font-family: HY신명조;'], [style$='font-family: HY신명조'],
   [style*='font-family:"HY신명조";'], [style$='font-family:"HY신명조"'],
   [style*='font-family: "HY신명조";'], [style$='font-family: "HY신명조"']
 ) {
-  font-family: "HY신명조", "Studio Korean Serif", "Noto Serif KR", serif !important;
+  font-family: "HY신명조", var(--hwp-column-serif, "Studio Korean Serif", var(--hwp-serif-fallback, "Noto Serif KR")), serif !important;
 }
 :is(.tiptap, .document-furniture) [style*='font-family:함초롬바탕;' i],
 :is(.tiptap, .document-furniture) [style$='font-family:함초롬바탕' i],
@@ -40,7 +78,7 @@
 :is(.tiptap, .document-furniture) [style$='font-family: 함초롬바탕' i],
 :is(.tiptap, .document-furniture) [style*='font-family: "함초롬바탕";' i],
 :is(.tiptap, .document-furniture) [style$='font-family: "함초롬바탕"' i] {
-  font-family: "함초롬바탕", "Studio Korean Serif", "Noto Serif KR", serif !important;
+  font-family: "함초롬바탕", "Studio Korean Serif", var(--hwp-serif-fallback, "Noto Serif KR"), serif !important;
 }
 :is(.tiptap, .document-furniture) [style*='font-family:바탕;' i],
 :is(.tiptap, .document-furniture) [style$='font-family:바탕' i],
@@ -50,7 +88,7 @@
 :is(.tiptap, .document-furniture) [style$='font-family: 바탕' i],
 :is(.tiptap, .document-furniture) [style*='font-family: "바탕";' i],
 :is(.tiptap, .document-furniture) [style$='font-family: "바탕"' i] {
-  font-family: "바탕", "Studio Korean Serif", "Noto Serif KR", serif !important;
+  font-family: "바탕", "Studio Korean Serif", var(--hwp-serif-fallback, "Noto Serif KR"), serif !important;
 }
 :is(.tiptap, .document-furniture) [style*='font-family:Batang;' i],
 :is(.tiptap, .document-furniture) [style$='font-family:Batang' i],
@@ -60,7 +98,7 @@
 :is(.tiptap, .document-furniture) [style$='font-family: Batang' i],
 :is(.tiptap, .document-furniture) [style*='font-family: "Batang";' i],
 :is(.tiptap, .document-furniture) [style$='font-family: "Batang"' i] {
-  font-family: "Batang", "Studio Korean Serif", "Noto Serif KR", serif !important;
+  font-family: "Batang", "Studio Korean Serif", var(--hwp-serif-fallback, "Noto Serif KR"), serif !important;
 }
 :is(.tiptap, .document-furniture) [style*='font-family:HCR Batang;' i],
 :is(.tiptap, .document-furniture) [style$='font-family:HCR Batang' i],
@@ -70,10 +108,10 @@
 :is(.tiptap, .document-furniture) [style$='font-family: HCR Batang' i],
 :is(.tiptap, .document-furniture) [style*='font-family: "HCR Batang";' i],
 :is(.tiptap, .document-furniture) [style$='font-family: "HCR Batang"' i] {
-  font-family: "HCR Batang", "Studio Korean Serif", "Noto Serif KR", serif !important;
+  font-family: "HCR Batang", "Studio Korean Serif", var(--hwp-serif-fallback, "Noto Serif KR"), serif !important;
 }
 
 /* HWP body struts keep both authored script faces ahead of our fallback. */
 .tiptap p[data-hwp-korean-serif-strut="true"][data-exact-line-height]:not(:is(td, th, li, blockquote, [data-document-textbox], [data-column-count], [data-document-note]) p) {
-  font-family: "휴먼명조", "Palatino Linotype", "Studio Korean Serif", "Noto Serif KR", serif !important;
+  font-family: "휴먼명조", "Palatino Linotype", "Studio Korean Serif", var(--hwp-serif-fallback, "Noto Serif KR"), serif !important;
 }

@@ -1,4 +1,6 @@
+import { layoutHwpReservedHeader } from './hwp-reserved-header';
 import { layoutHwpMergedTails } from './hwp-row-reserve';
+import { layoutTallCellBreaks } from './hwp-tall-cell-lines';
 import { layoutHwpCellInk } from './hwp-cell-ink-layout';
 import { fitHwpColumnRuns, layoutJustifiedCellRuns } from './hwp-column-run-layout';
 import { alignHwpMeasuredGrid } from './hwp-measured-grid';
@@ -18,7 +20,7 @@ import { layoutWordCellSpacing } from './word-cell-spacing';
 import { layoutWordAutoFitTables } from './word-table-autofit';
 import { preparePrintFonts, type PrintFontRequest } from './print-fonts';
 import { wordKeepChains, wordKeepParagraph, wordKeepPrefixHeight, wordFlowHasWrappingAnchors, wordWidowSplitBounds } from './word-keep-policy';
-import { prefersIntactCenteredRow, rowSplitPolicy } from './row-split-policy';
+import { prefersIntactHwpMerge, prefersIntactCenteredRow, rowSplitPolicy } from './row-split-policy';
 import { matchesHwpIntactTopRow } from './hwp-intact-row';
 import { layoutTextBoxes } from './textbox-frame';
 import { keepShortWordParagraphTogether, paragraphLineOffsets, paragraphTextWalker, prepareParagraphEnds, splitText } from './paragraph-fragments';
@@ -29,7 +31,7 @@ import { layoutTabs } from './document-tabs';
 import { layoutWordLines, markWordReferenceDensity, layoutWordListLines, markMeasuredWordSymbolItems } from './word-line-metrics';
 import { layoutWordContextualSpacing } from './word-contextual-spacing';
 import { layoutWordListLabels } from './word-list-labels';
-import { layoutHwpCellLines } from './hwp-cell-line-metrics';
+import { layoutHwpCellLines, matchHwpCellStruts, type HwpPrintCellCache } from './hwp-cell-line-metrics';
 import { layoutHwpAuthoredCellTerminals } from './hwp-authored-cell-terminal';
 import { layoutCellCharacterScale } from './cell-character-scale';
 import { layoutHwpInlineTextBoxLines } from './hwp-inline-textbox-print';
@@ -37,6 +39,7 @@ import { hwpFloatingBoxFontFallback, hwpFloatingBoxProofSelector, layoutHwpFloat
 import { layoutNestedHwpHangingScale } from './hwp-nested-hanging-layout';
 import { layoutHwpSourceAdvances, layoutShortHwpCellWidths, layoutMixedHwpCellRuns, prepareHwpSourceFlow } from './hwp-text-advance-layout';
 import { layoutHwpPaintedHangingLines, layoutHwpAuthoredHangingCellScale, layoutHwpCellWidthFallbacks, layoutHwpCompactCellFaces, layoutHwpExpandedCellRows, layoutHwpFittedCellLineEnds, layoutHwpScaledCellLines, layoutHwpSingleCellLines, layoutHwpSourceCellLines, markHwpSourceCellLineGroups, preserveHwpCellLinesBeforeSplit, restoreHwpContinuedTableLines, sourceLineBoundaries } from './hwp-source-cell-lines';
+import { measuredHwpPageCut } from './hwp-page-cut';
 import { clearSourceBodyEndPaint, layoutHwpAuthoredBodyLines, layoutHwpBodyLines, restoreHwpHangingBodyFlow, restoreHwpBodyBeforeKeptTable, restoreHwpBodyBeforePageBreak, sourceAuthoredTailInkBottom, sourceBodyEndBottom, sourceForcedBodyEndBottom } from './hwp-body-line-metrics';
 import { sanitizeImportedHtml } from './document-html';
 import { layoutColumns, columnGroupFits } from './column-layout';
@@ -96,6 +99,7 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
   }
   markSourceColumnTails(source);
   if (!wordLayout.hwpNativeExport) {
+    if (wordLayout.paintHwpCellLines !== false) matchHwpCellStruts(source);
     // The native writer uses its own font metrics. Limit its browser
     // measurements to the terminal pair that has stored source geometry.
     for (const paragraph of source.querySelectorAll<HTMLElement>(
@@ -172,10 +176,14 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
     noteGap = layoutHwpFootnotes(footnotes) ?? 12;
   }
   function refreshNotes() {
-    if (!content?.isConnected) return;
+    // A note-free document always uses the body height set by newPage.
+    // Do not force a full table layout before each candidate row.
+    if (!noteBodies.size || !content?.isConnected) return;
     const current = content.closest('.print-page')!;
-    const fullBottom = content.getBoundingClientRect().top + Number(content.dataset.bodyHeight);
     const references = [...content.querySelectorAll<HTMLElement>('[data-note-reference]')];
+    // One footnote elsewhere in a long document must not force reflow of
+    // each tentative row here. Still clear any reserve from a rejected row.
+    const fullBottom = references.length ? content.getBoundingClientRect().top + Number(content.dataset.bodyHeight) : 0;
     let ids = [...new Set(references
       .filter(el => el.getBoundingClientRect().top < fullBottom - .5).map(el => el.dataset.noteReference!))]
       .filter(id => !deferredNotes.has(id) && noteBodies.has(id) && ![...host.querySelectorAll<HTMLElement>('.print-footnotes [data-document-note]')].some(el => el.dataset.documentNote === id && el.closest('.print-page') !== current));
@@ -254,12 +262,13 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
     Object.assign(footnotes.style, { left: `${margins.left * PX}px`, right: `${margins.right * PX}px`, bottom: `${bottom}px` });
     paper.append(footnotes);
   }
+  const cellMetrics: HwpPrintCellCache = new WeakMap();
   function fits() {
     refreshNotes();
     layoutTableAnchors(content);
     layoutWordAutoFitTables(content, true);
     layoutWordLines(content, referenceDensity);
-    layoutHwpCellLines(content);
+    layoutHwpCellLines(content, cellMetrics);
     layoutHwpBodyLines(content, wordLayout.paintHwpCellLines !== false);
     layoutTabs(content);
     if (windowsDensity && !referenceDensity) reserveWordTabbedStruts(content, tabbedStruts);
@@ -495,6 +504,8 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
     if (wordLayout.paintHwpCellLines !== false) {
       layoutHwpContainerTerminal(table);
       layoutHwpCellInk(table);
+      if (table.querySelector('td > p[data-hwp-source-wrap]:not([data-hwp-cell-line])'))
+        layoutTallCellBreaks(table, content.getBoundingClientRect().height);
       layoutHwpMergedTails(table);
     }
     // An earlier layout change can already have moved the preceding
@@ -524,8 +535,13 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
       ? table.rows[continuationProof.row] : undefined;
     // A split row's measured last paragraph can also determine the height
     // on first import. Complete first-fragment evidence takes precedence.
+    // A witnessed HWP continuation already supplies the fixed column
+    // grid that a DOCX round trip would add. Use the same line checks on
+    // both sides of the save, including the original split-cell proof.
+    const fixedGrid = table.hasAttribute('data-word-table-layout') ||
+      !!continuationProof?.overhang && !wordLayout.hwpNativeExport;
     const cellFlow = !firstFragment && table.querySelector(':scope > colgroup > col')
-      ? (table.hasAttribute('data-word-table-layout') ? 'reopened-grid' : 'split-row-end') : undefined;
+      ? (fixedGrid ? 'reopened-grid' : 'split-row-end') : undefined;
     table.remove();
     const rows = Array.from(table.rows);
     const rowIndices = firstFragment?.rows === rows.length ? new WeakMap(rows.map((row, index) => [row, index])) : undefined;
@@ -620,6 +636,12 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
         const sourceIndex = rowIndices?.get(originals[index]);
         if (sourceIndex !== undefined) rowIndices!.set(row, sourceIndex);
       });
+      // Test the native first cut while its last row is still present.
+      // Otherwise a short line can fit into the tail of the sheet and
+      // split the empty part of an otherwise intact minimum-height row.
+      const atFirstCut = firstFragment && rowIndices && !finishedFirstFragment && group.length === 1 &&
+        rowIndices.get(group[0]) === firstFragment.row + 1 && group[0].hasAttribute('data-hwp-intact-top-row') &&
+        matchesHwpTableFragment(part.table, content, firstFragment, row => rowIndices.get(row));
       appendGroup(group);
       const verifiedPrior = nextFragment && firstFragment && rowIndices &&
         (rowIndices.get(group[0]) ?? -1) > firstFragment.row;
@@ -720,9 +742,10 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
       // cantSplit also governs oversized rows: move their start to a fresh
       // body before continuing them, rather than shrinking or filling a tail.
       let fitsIntactOnFreshPage = false;
-      if (!groupFits && i > 0 && group.length === 1 && (prefersIntactCenteredRow(group[0]) ||
-          wordLayout.paintHwpCellLines !== false && !firstFragment && headers.length > 0 &&
-          matchesHwpIntactTopRow(group[0], group[0].getBoundingClientRect().height, 1))) {
+      const intactMerge = headers.length > 0 && prefersIntactHwpMerge(group);
+      if (!groupFits && i > 0 && (intactMerge || group.length === 1 && (prefersIntactCenteredRow(group[0]) ||
+          wordLayout.paintHwpCellLines !== false && (!firstFragment || atFirstCut || verifiedPrior) && headers.length > 0 &&
+          matchesHwpIntactTopRow(group[0], group[0].getBoundingClientRect().height, 1)))) {
         const tableBox = part.table.getBoundingClientRect();
         const headerBottom = headers.length ? part.body.rows[headers.length - 1].getBoundingClientRect().bottom
           : part.body.rows[0].getBoundingClientRect().top;
@@ -731,7 +754,7 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
         const freshHeight = headerBottom - tableBox.top + headerGap + tableBox.bottom - rowTop;
         fitsIntactOnFreshPage = freshHeight <= content.getBoundingClientRect().height + .5;
       }
-      if (!groupFits && group.length === 1 && (rowSplitPolicy(group[0].dataset) === 'avoid' || fitsIntactOnFreshPage) &&
+      if (!groupFits && (group.length === 1 && rowSplitPolicy(group[0].dataset) === 'avoid' || fitsIntactOnFreshPage) &&
         (bodyRows > 0 || content.children.length > 1)) {
         group.forEach(row => row.remove());
         if (!bodyRows) part.table.remove();
@@ -767,6 +790,8 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
         const header = paper.querySelector<HTMLElement>('.print-header')!, footer = paper.querySelector<HTMLElement>('.print-footer .document-furniture')!;
         if (furniture.headerHtml) header.innerHTML = sanitizeImportedHtml(furniture.headerHtml).html; else header.textContent = furniture.header;
         if (furniture.footerHtml) footer.innerHTML = sanitizeImportedHtml(furniture.footerHtml).html; else footer.textContent = furniture.footer;
+        const blank = paper.dataset.keepBlank === 'true' && content.childElementCount === 1 ? content.firstElementChild : null;
+        layoutHwpReservedHeader(header, blank, element.nextElementSibling, Number(paper.dataset.margin));
         paper.querySelector('.print-automatic-number')?.remove();
         if (furniture.pageNumbers && !header.querySelector('[data-page-number]') && !footer.querySelector('[data-page-number]')) {
           const number = document.createElement('span'); number.className = 'print-automatic-number'; number.textContent = String(printedNumber); footer.parentElement!.append(number);
@@ -777,10 +802,15 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
       }
       const meaningful = content.textContent?.trim() || content.querySelector('img,table,[data-note-reference]');
       const previousPaper = content.closest<HTMLElement>('.print-page')!;
-      // A blank paragraph on an explicitly advanced sheet still precedes the
-      // numbered section. Removing that sheet moves every subsequent folio.
-      const numberedAfterBlank = next.pageNumberStart !== undefined && previousPaper.dataset.keepBlank === 'true' && content.childElementCount > 0;
-      if (!meaningful && !numberedAfterBlank) { previousPaper.remove(); pageNumber--; }
+      // An explicit page advance followed by one empty HWP line can
+      // reserve the final sheet of a section, even without a folio reset.
+      // Don't turn an automatically overflowed line or an empty section
+      // into an additional page.
+      const hwpBlankSheet = !sectionJustStarted && next.hideEmptyLines && next.hwpHorizontalMargins &&
+        content.childElementCount === 1 && content.firstElementChild?.matches('p[data-exact-line-height]');
+      const keepBlank = previousPaper.dataset.keepBlank === 'true' && content.childElementCount > 0 &&
+        (next.pageNumberStart !== undefined || hwpBlankSheet);
+      if (!meaningful && !keepBlank) { previousPaper.remove(); pageNumber--; }
       if (next.breakType === 'oddPage' || next.breakType === 'evenPage') {
         const target = next.breakType === 'oddPage' ? 1 : 0;
         if ((pageNumber + 1) % 2 !== target) { newPage(true); sectionPage = 0; }
@@ -980,8 +1010,8 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
         (wordLayout.paintHwpCellLines !== false || wordLayout.hwpNativeExport) && element instanceof HTMLParagraphElement)
       fitsPage = restoreHwpBodyBeforePageBreak(element, fits, !wordLayout.hwpNativeExport);
     if (fitsPage && hwpSourceFlow && element instanceof HTMLParagraphElement) {
-      const hanging = hwpSourceFlow.missingSingleBodyFace && wordLayout.paintHwpCellLines !== false &&
-        restoreHwpHangingBodyFlow(element);
+      const hanging = wordLayout.paintHwpCellLines !== false &&
+        restoreHwpHangingBodyFlow(element, hwpSourceFlow.missingSingleBodyFace, hwpSourceFlow.missingSerifBodyFace);
       const restore = hanging || hwpSourceFlow.restoreMissingWrap(element);
       if (restore && !fits()) { restore(); fits(); }
     }
@@ -1001,6 +1031,7 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
       const offsets = paragraphLineOffsets(element);
       const bodyHeight = content.getBoundingClientRect().height;
       const lineCount = offsets.length + 1;
+      const cut = measuredHwpPageCut(element, Number(content.parentElement?.dataset.page), lineCount);
       const keepTogether = keepShortWordParagraphTogether(element, lineCount, bodyHeight);
       const bounds = wrappingAnchors ? undefined : wordWidowSplitBounds(element, lineCount, bodyHeight, 1, () => offsets[0]);
       // Offset zero is the cut following line one.
@@ -1015,6 +1046,17 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
         a.remove();
       }
       if (best) {
+        if (cut && best === offsets[cut.head - 1] && (cut.style || best !== cut.offset)) {
+          const candidate = element.cloneNode(true) as HTMLElement;
+          if (cut.style) {
+            candidate.dataset.wordCellScaleHanging = 'true';
+            candidate.style.cssText += ';' + cut.style;
+          }
+          const [head, tail] = splitText(candidate, cut.offset);
+          content.append(head);
+          if (fits()) { newPage(); yield* append(tail); return; }
+          head.remove();
+        }
         const [a, b] = splitText(element, best);
         content.append(a); newPage(); yield* append(b); return;
       }

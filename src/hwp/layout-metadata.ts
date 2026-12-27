@@ -1,3 +1,4 @@
+import { readHwpxPictureCrops, type HwpxPictureCrops } from './object-image-sizes';
 import * as CFB from 'cfb';
 import JSZip from 'jszip';
 import { Inflate } from 'fflate';
@@ -7,6 +8,7 @@ import { hwpCellRasterSource, isHwpCellRasterBrightness, type HwpCellRasterPictu
 export type HwpParagraphLayout = { pageBreak: boolean; columnBreak: boolean; pageNumberStart?: number; hideFirstPageNumber?: boolean; columns?: { count: number; space: number; balance?: boolean }; lineSpacings?: number[] };
 export type HwpLayoutMetadata = { paragraphs: Record<string, HwpParagraphLayout>; warnings: string[];
   fontSpace?: boolean[]; latinFaces?: (string | undefined)[];
+  hwpxPictureCrops?: HwpxPictureCrops;
   hwpxCellFontSpace?: boolean[]; hwpxCellRasterFills?: Record<number, HwpCellRasterPicture>; conversionBlock?: string };
 const LIMIT = 32 * 1024 * 1024;
 const columns = (count: number, gap: number) => count >= 1 && count <= 12 && gap >= 0 && gap <= 75000
@@ -261,11 +263,15 @@ export async function readHwpLayoutMetadata(bytes: Uint8Array, hwpx = false): Pr
       const zip = await JSZip.loadAsync(bytes);
       const layout = await hwpxLayoutParts(zip);
       const { sections, header } = layout;
+      let crops: HwpxPictureCrops | undefined = new Map();
       for (const [section, file] of sections.entries()) {
         const size = (file as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize ?? LIMIT + 1;
         if (size > LIMIT) throw new Error('HWPX section metadata exceeds budget');
-        Object.assign(output.paragraphs, parseHwpxSection(await file.async('string'), section));
+        const xml = await file.async('string');
+        Object.assign(output.paragraphs, parseHwpxSection(xml, section));
+        if (crops && !readHwpxPictureCrops(xml, crops)) crops = undefined;
       }
+      if (crops?.size) output.hwpxPictureCrops = crops;
       if (header && ((header as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize ?? LIMIT + 1) <= LIMIT) {
         const xml = await header.async('string').catch(() => '');
         try { output.hwpxCellFontSpace = readHwpxFontSpace(xml); }

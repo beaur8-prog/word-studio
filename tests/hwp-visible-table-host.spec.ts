@@ -83,3 +83,35 @@ test('a floating HWP table can follow a complete host on the preceding sheet', a
   expect(result.samePage).toBeUndefined();
   expect(result.clippedHost).toBeUndefined();
 });
+
+test('a visible HWP question stays ahead of a repeated survey grid only at the measured offset', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { sourceHostBeforeFloatingTable } = await import('/src/hwp/paragraph-layout.ts');
+    return ['title', 'note', 'moved', 'different cell', 'missing copy', 'overlap', 'second line',
+      'different control', 'different column', 'earlier row'].map(mode => {
+      const top = 100, gap = mode === 'note' ? 46 : 32;
+      const line = { baseline: 17, height: 20, spacing: 12, verticalPosition: 50 };
+      const props = { textWrap: 'TopAndBottom', vertRelTo: 'Para', vertAlign: 'Top', vertOffset: (gap - 2) * 75,
+        horzRelTo: mode === 'different column' ? 'Page' : 'Column', pageBreak: 2, restrictInPage: true,
+        allowOverlap: mode === 'overlap', repeatHeader: true };
+      const boxes = [
+        { pageIndex: 2, y: top + gap + (mode === 'moved' ? 1 : 0), row: 0, cellIdx: 0 },
+        { pageIndex: 2, y: top + (mode === 'earlier row' ? 10 : gap + 25), row: 1, cellIdx: 1 },
+        { pageIndex: 3, y: 52, row: 0, cellIdx: mode === 'different cell' ? 1 : 0 },
+      ];
+      if (mode === 'missing copy') boxes[2].row = 2;
+      const pitches = new Map([['page:0:1', 2], ['top:0:1', top], ['lines:0:1', 1]]);
+      if (mode === 'second line') pitches.set('cross-page:0:1', 1);
+      const doc = {
+        getTableProperties: () => JSON.stringify(props),
+        getParagraphLineMetrics: () => JSON.stringify({ stored: true, controlCount: 1, lines: [line],
+          tables: [{ index: mode === 'different control' ? 1 : 0, inline: false, outerTop: 2 }] }),
+        getTableCellBboxes: () => JSON.stringify(boxes),
+        getPageInfo: () => JSON.stringify({ marginTop: 40, marginHeader: 10, columns: [{}] }),
+      };
+      return sourceHostBeforeFloatingTable(doc, 0, 1, 0, pitches);
+    });
+  });
+  expect(result).toEqual([true, true, ...Array(8).fill(false)]);
+});

@@ -10,7 +10,7 @@ const failureDialog = (page: Page) => page.getByRole('dialog', { name: '현재 �
 // Exercise renderer behavior with controllable disk failures and latency.
 async function desktop(page: Page) {
   await page.addInitScript(() => {
-    const state = { fail: false, held: false, writes: [] as string[], files: [] as string[], result: 'success', release: null as null | (() => void) };
+    const state = { fail: false, held: false, writes: [] as string[], files: [] as File[], result: 'success', release: null as null | (() => void) };
     (window as any).testDisk = state;
     (window as any).wordDesktop = {
       platform: 'test', readRecovery: async () => [], setTheme: () => {}, onMenu: () => () => {},
@@ -19,10 +19,10 @@ async function desktop(page: Page) {
         if (state.held) await new Promise<void>(resolve => { state.release = resolve; });
         state.writes.push(serialized); return true;
       },
-      saveFile: async (payload: { data: Uint8Array }) => {
+      saveFile: async (payload: { name: string; data: Uint8Array }) => {
         if (state.result === 'cancel') return false;
         if (state.result === 'error') throw new Error('disk full');
-        state.files.push(new TextDecoder().decode(payload.data)); return true;
+        state.files.push(new File([payload.data], payload.name)); return true;
       },
     };
   });
@@ -90,7 +90,14 @@ test('cancelled or failed file saves retain the dialog; successful save preserve
   await failureDialog(page).getByRole('button', { name: '파일로 저장 후 계속' }).click();
   await expect(failureDialog(page)).toHaveCount(0);
   await expect(editor(page)).toHaveText('SECOND DOCUMENT');
-  const file = await page.evaluate(() => JSON.parse((window as any).testDisk.files[0]));
+  const file = await page.evaluate(async () => {
+    const { importFile } = await import('/src/document-io.ts');
+    const [saved] = (window as any).testDisk.files as File[];
+    if (!saved.name.endsWith('.docx')) throw new Error('Expected a DOCX save');
+    const { parseDocumentHtml } = await import('/src/extensions.ts');
+    const { document, html } = await importFile(saved);
+    return { title: document.title, content: html === undefined ? document.content : parseDocumentHtml(html) };
+  });
   expect(file.title).toBe('A');
   expect(JSON.stringify(file.content)).toContain('UNSAVED IMPORTANT CONTENT');
 });

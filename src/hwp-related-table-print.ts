@@ -5,7 +5,7 @@ import {
 import { pageMargins, paperDimensions, type PageSettings } from './types';
 
 const close = (a: number, b: number, tolerance = .75) => Math.abs(a - b) <= tolerance;
-const gridWidths = (table: HTMLTableElement) =>
+export const gridWidths = (table: HTMLTableElement) =>
   Array.from(table.querySelectorAll<HTMLTableColElement>(':scope > colgroup > col'), col => parseFloat(col.style.width));
 
 function pixels(value: string) {
@@ -41,11 +41,14 @@ function stillMatchesPair(table: HTMLTableElement, member: HwpRelatedTableLayout
   return [...table.rows].every(row => row.cells.length === 1) && hwpRelatedTableToken(paragraphs) === member.text;
 }
 
-function rowMargins(table: HTMLTableElement, proof: HwpRelatedTableLayout) {
-  const widths = gridWidths(table);
-  const row = table.rows[proof.row];
-  if (table.rows.length !== proof.rows || widths.length !== 2 || widths.some((width, col) => !close(width, proof.rowWidths[col])) ||
-    row?.cells.length !== 2) return;
+export function relatedTableMargins(proof: HwpRelatedTableLayout, bodyWidth: number, bodyHeight: number,
+  left: HTMLTableElement, carrier: Element | null, right: HTMLTableElement,
+  row: HTMLTableRowElement | undefined, rows: number, widths: number[]) {
+  if (!close(bodyWidth, proof.bodyWidth, .2) || !close(bodyHeight, proof.bodyHeight, .2) ||
+      !isEmptyCarrier(carrier) || !carrier.hasAttribute('data-exact-line-height') ||
+      !stillMatchesPair(left, proof.pair[0]) || !stillMatchesPair(right, proof.pair[1]) ||
+      rows !== proof.rows || widths.length !== 2 || widths.some((width, col) => !close(width, proof.rowWidths[col])) ||
+      row?.cells.length !== 2) return;
   const changes = new Map<HTMLParagraphElement, number>();
   for (const [column, cell] of Array.from(row.cells).entries()) {
     const before = proof.before[column];
@@ -55,7 +58,8 @@ function rowMargins(table: HTMLTableElement, proof: HwpRelatedTableLayout) {
       if (!(node instanceof HTMLParagraphElement) || hwpRelatedParagraphToken(node.textContent ?? '') !== text ||
         node.querySelectorAll('br').length !== breaks ||
         node.querySelector('img,svg,table,[data-page-number],[data-note-reference],[data-docx-tab],[data-docx-bookmark]') ||
-        (parseFloat(node.style.marginTop) || 0) !== 0 || (parseFloat(node.style.marginBottom) || 0) !== 0 ||
+        (parseFloat(node.style.marginTop) && !close(pixels(node.style.marginTop), gap, .05)) ||
+        (parseFloat(node.style.marginBottom) || 0) !== 0 ||
         (!close(pixels(node.style.lineHeight), pitch, .12) &&
           (index !== before.length - 1 || !close(pixels(node.style.lineHeight), font, .12)))) return;
       changes.set(node, gap);
@@ -76,14 +80,12 @@ export function layoutHwpRelatedTables(source: HTMLElement, initialPage: PageSet
     const [width, height] = paperDimensions(settings), margin = pageMargins(settings);
     const bodyWidth = (width - margin.left - margin.right) * 96 / 25.4;
     const bodyHeight = (height - margin.top - margin.bottom) * 96 / 25.4;
-    if (!close(bodyWidth, proof.bodyWidth, .2) || !close(bodyHeight, proof.bodyHeight, .2)) continue;
     const carrier = left.nextElementSibling, previousCarrier = left.previousElementSibling;
     const right = carrier?.nextElementSibling;
     const preceding = isEmptyCarrier(previousCarrier) ? previousCarrier.previousElementSibling : previousCarrier;
-    if (!(right instanceof HTMLTableElement) || !(preceding instanceof HTMLTableElement) ||
-      !isEmptyCarrier(carrier) || !carrier.hasAttribute('data-exact-line-height') ||
-      !stillMatchesPair(left, proof.pair[0]) || !stillMatchesPair(right, proof.pair[1])) continue;
-    const margins = rowMargins(preceding, proof);
+    if (!(right instanceof HTMLTableElement) || !(preceding instanceof HTMLTableElement)) continue;
+    const margins = relatedTableMargins(proof, bodyWidth, bodyHeight, left, carrier, right,
+      preceding.rows[proof.row], preceding.rows.length, gridWidths(preceding));
     if (!margins) continue;
 
     // Preserve the validated logical input's rounded table grid and indent.

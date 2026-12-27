@@ -73,10 +73,10 @@ export const hwpGridRowHeightNamespace = 'urn:wordstudio:hwp-grid-row-height:1';
 export class PreservedTableRow extends TableRow {
   constructor(options: ITableRowOptions, private readonly gridHeight?: number, private readonly continued = false,
     private readonly reserve?: string, private readonly intact = false, private readonly intactTopRow?: string,
-    private readonly splitMinimum?: string) { super(options); }
+    private readonly splitMinimum?: string, private readonly sourceMinimum?: string) { super(options); }
   prepForXml(context: Parameters<TableRow['prepForXml']>[0]) {
     const result = super.prepForXml(context), children = result?.['w:tr'];
-    if ((this.gridHeight === undefined && !this.continued && !this.intact && !this.reserve && !this.intactTopRow && !this.splitMinimum) || !Array.isArray(children)) return result;
+    if ((this.gridHeight === undefined && !this.continued && !this.intact && !this.reserve && !this.intactTopRow && !this.splitMinimum && !this.sourceMinimum) || !Array.isArray(children)) return result;
     let attrs = children.find((entry: any) => entry && '_attr' in entry)?._attr;
     if (!attrs) { attrs = {}; children.unshift({ _attr: attrs }); }
     const flags: Record<string, string> = {};
@@ -84,6 +84,7 @@ export class PreservedTableRow extends TableRow {
     if (this.continued) flags['wsr:continued'] = '1';
     if (this.reserve) flags['wsr:reserve'] = this.reserve;
     if (this.intact) flags['wsr:intact'] = '1';
+    if (this.sourceMinimum) flags['wsr:sourceMinimum'] = this.sourceMinimum;
     if (this.splitMinimum) flags['wsr:splitMinimum'] = this.splitMinimum;
     if (this.intactTopRow) flags['wsr:intactTop'] = this.intactTopRow;
     Object.assign(attrs, {

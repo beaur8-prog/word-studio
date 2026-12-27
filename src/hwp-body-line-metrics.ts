@@ -10,11 +10,13 @@ import { followsWithHwpColumnBreak, measureHwpColumnEnd } from './hwp-column-end
 import { measureSourceColumnEnd, sourceColumnPaintStyle, sourceColumnTail, type SourceColumnPlacement } from './hwp-column-source-layout';
 import { documentScale } from './document-scale';
 import { paragraphLineOffsets } from './paragraph-fragments';
-import { horizontalInkFits, lineOpportunities, sourceLineBoundaries } from './hwp-source-cell-lines';
-import { hwpSingleBodyFace, hwpWrapFingerprint, normalizeHwpWrapText, parseHwpSourceWrap } from './hwp-text-advances';
-import { matchesStoredWrap } from './hwp-text-advance-layout';
+import { tallCellBreaks } from './hwp-tall-cell-lines';
+import { horizontalInkFits, insertSourceBreaks, lineOpportunities, sourceLineBoundaries } from './hwp-source-cell-lines';
+import { hwpCircledItem, hwpSingleBodyFace, hwpWrapFingerprint, normalizeHwpWrapText, parseHwpSourceWrap } from './hwp-text-advances';
+import { matchesStoredWrap, missingHwpSerifBodyFace } from './hwp-text-advance-layout';
 import { measuredHwpInkLines, measuredHwpLineInk, retainedTextBands } from './hwp-line-ink';
 import { imageFloating } from './image-floating';
+import { useWindowsHwpMetrics } from './hwp/layout-platform';
 
 // A view-only page spacer carries line-height:0; it is not an authored
 // run override and must not disable the paragraph's native line policy.
@@ -66,10 +68,9 @@ function applyStoredMixedPitch(paragraph: HTMLElement, line: HwpBodyLine) {
 
 /** Apply the source advance without moving the visible glyphs. This
  * keeps browser fallback leading from accumulating before a column break. */
-function applyStoredMixedColumnPitch(paragraph: HTMLElement, line: HwpBodyLine) {
+function storedColumnHeight(paragraph: HTMLElement, line: HwpBodyLine) {
   const proof = line.columnSingle;
   if (!proof || paragraph.style.height || !paragraph.parentElement?.matches('[data-column-count="2"]') ||
-      !paragraph.closest('.print-content') ||
       paragraph.matches('[data-print-paragraph-fragment],[data-print-soft-end],[data-paragraph-border-box],[data-word-paragraph-bottom-border]') ||
       paragraph.querySelector('a,[id],mark,u,s,del,[data-flow-widget]') ||
       hwpWrapFingerprint(paragraph.textContent ?? '') !== proof.fingerprint) return;
@@ -80,39 +81,96 @@ function applyStoredMixedColumnPitch(paragraph: HTMLElement, line: HwpBodyLine) 
   const box = boxes[0], difference = box.height / scale - line.base;
   const tolerance = .05 + 1 / 15 + 2 / 64;
   if (Math.abs(box.width / scale - indent - proof.width) > tolerance ||
-      difference <= 1 / 64 || difference > line.base - line.font || paragraphLineOffsets(paragraph).length) return;
+      difference <= 1 / 64 || difference > line.base - line.font) return;
+  // Windows outline fonts can have disjoint box tops on one baseline.
+  // A single apparent break is safe only if the ink probe below confirms
+  // one baseline for every nonempty run and all ink fits the source line.
+  const offsets = paragraphLineOffsets(paragraph);
+  if (offsets.length && (offsets.length !== 1 || !useWindowsHwpMetrics())) return;
   const ink = measuredHwpLineInk(paragraph, scale, line.font, true);
   if (!ink || ink.top < box.top || ink.bottom > box.top + line.base * scale ||
       !horizontalInkFits(paragraph, document.createRange(), { left: box.left + indent * scale, right: box.right })) return;
-  paragraph.style.height = `${line.base}px`;
-  paragraph.dataset.hwpStoredMixedPitch = 'true';
+  return line.base;
+}
+
+// Ink probes insert a baseline marker. Keep those mutations outside
+// ProseMirror, where they could disturb the selection or trigger a reparse.
+type ColumnPitch = { width: number; natural: number; height?: number };
+function editorColumnHeight(p: HTMLElement, line: HwpBodyLine, node: ModelNode, cache: WeakMap<ModelNode, ColumnPitch>) {
+  if (p.dataset.hwpBodyLayout !== 'true' || p.parentElement?.dataset.columnCount !== '2' ||
+      p.querySelector('[id],br,img,[data-flow-widget]') || !useWindowsHwpMetrics()) return;
+  const active = p.dataset.hwpEditorMixedPitch === 'true';
+  if (!active && p.style.height) return;
+  const scale = documentScale(p), boxes = p.getClientRects();
+  if (boxes.length !== 1 || !scale) return;
+  const width = boxes[0].width / scale, actual = boxes[0].height / scale;
+  if (!active && actual <= line.base + 1 / 64) return;
+  const cached = cache.get(node);
+  if (cached && Math.abs(cached.width - width) < 1 / 64 &&
+      Math.abs((active ? line.base : cached.natural) - actual) < 1 / 32) return cached.height;
+  const host = document.createElement('div');
+  host.className = 'tiptap';
+  host.dataset.columnCount = '2';
+  host.style.cssText = 'position:fixed;left:-100000px;top:0;visibility:hidden;pointer-events:none;min-height:0';
+  const copy = p.cloneNode(true) as HTMLElement;
+  copy.style.removeProperty('height');
+  delete copy.dataset.hwpEditorMixedPitch;
+  copy.style.width = width + 'px';
+  host.append(copy);
+  document.body.append(host);
+  try {
+    const natural = copy.getBoundingClientRect().height;
+    if (!active && Math.abs(natural - actual) > .1) return;
+    const height = storedColumnHeight(copy, line);
+    cache.set(node, { width, natural, height });
+    return height;
+  } finally { host.remove(); }
 }
 
 /** Keep the native two-line strut at the unchanged width when the
  * laid-out lines already clear its lower edge. */
-function storedPairHeight(paragraph: HTMLElement, line: HwpBodyLine, active = false) {
+function hasMixedBodyLines(paragraph: HTMLElement, line: HwpBodyLine) {
+  const wrap = paragraph.dataset.hwpSourceWrap;
+  return !!wrap && (line.align === 'mixed-top' && wrap.includes('"authoredBodyLines"') ||
+    !line.align && !line.storedSingleLine && wrap.includes('"mixedBodyPitches"'));
+}
+
+function storedBodyHeight(paragraph: HTMLElement, line: HwpBodyLine, active = false) {
   const pair = line.mixedLinePair, uniform = line.storedUniformPair;
-  if (!pair && !uniform || paragraph.dataset.hwpBodyLayout !== (uniform ? 'mixed-top' : 'true') ||
+  const measured = !pair && !uniform && hasMixedBodyLines(paragraph, line);
+  if (!pair && !uniform && !measured || paragraph.dataset.hwpBodyLayout !== (line.align === 'mixed-top' ? 'mixed-top' : 'true') ||
       paragraph.style.height && !active ||
       paragraph.matches('[data-print-paragraph-fragment],[data-paragraph-border-box],[data-word-paragraph-bottom-border]') ||
       paragraph.querySelector('a,[id],mark,u,s,del')) return;
   const source = parseHwpSourceWrap(paragraph.dataset.hwpSourceWrap), text = paragraph.textContent ?? '';
-  if (!source?.bodyWidth || source.ends.length !== 2 || source.fingerprint !== hwpWrapFingerprint(text) ||
-      source.ends[1] !== normalizeHwpWrapText(text).length) return;
-  // The native pair consumes the same pitch on both lines. During page
-  // fitting the browser can wrap at a different word from the final source
-  // projection. Only compact the unchanged two-line text when its boxes fit.
-  if (paragraphLineOffsets(paragraph).length !== 1) return;
+  if (!source?.bodyWidth || source.fingerprint !== hwpWrapFingerprint(text) ||
+      source.ends.at(-1) !== normalizeHwpWrapText(text).length) return;
+  // A fallback can add empty leading to a line with different run sizes.
+  // Longer paragraphs need an independent witness for each line pitch.
+  const count = source.ends.length, grid = source.authoredBodyLines, pitches = source.mixedBodyPitches;
+  if (uniform || pair) {
+    if (count !== 2) return;
+  } else if (pitches) {
+    if (line.align || Math.abs(pitches[0] - line.base) > .07) return;
+  } else if (!grid || grid.pageCut || grid.terminalInk || count < 3 || count > 10 ||
+      Math.abs(grid.size - line.font) > .07 || Math.abs(grid.pitch - line.base) > .07 ||
+      Math.abs(grid.width - source.bodyWidth) > .15) return;
+  if (paragraphLineOffsets(paragraph).length + 1 !== count) return;
   const box = paragraph.getBoundingClientRect(), style = getComputedStyle(paragraph), scale = documentScale(paragraph);
-  const indent = parseFloat(style.textIndent) || 0, height = pair ? pair[0].pitch + pair[1].pitch : 2 * line.base;
+  const indent = parseFloat(style.textIndent) || 0, height = pair ? pair[0].pitch + pair[1].pitch :
+    pitches ? pitches.reduce((a, b) => a + b, 0) : count * line.base;
   const difference = box.height / scale - height;
-  const maxLeadingDifference = uniform ? 2 + 1 / 16 : 1;
+  const maxLeadingDifference = uniform || measured ? 2 + 1 / 16 : 1;
+  if (measured && (paragraph.closest('li,td,th,[data-column-count],[data-document-note],[data-document-textbox]') ||
+      paragraph.querySelector(viewFurniture) || Math.abs(parseFloat(style.marginLeft) + indent) > .1 || parseFloat(style.marginRight))) return;
+  if (measured && grid && (Math.abs(indent + grid.hanging) > .1 || Math.abs(parseFloat(style.fontSize) - grid.size) > .07)) return;
   if (style.textAlign !== 'justify' || style.direction !== 'ltr' || style.writingMode !== 'horizontal-tb' ||
       style.transform !== 'none' || indent > 0 || Math.abs(box.width / scale - indent - source.bodyWidth) > .15 ||
       (active ? Math.abs(difference) > 1 / 64 : difference <= 1 / 64 || difference > maxLeadingDifference)) return;
   const range = document.createRange();
   const walker = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
   let seen = false;
+  const advances = measured ? new Array<number>(count).fill(0) : undefined;
   while (walker.nextNode()) {
     const text = walker.currentNode;
     if (!text.textContent?.trim()) continue;
@@ -120,12 +178,24 @@ function storedPairHeight(paragraph: HTMLElement, line: HwpBodyLine, active = fa
     for (const glyphs of range.getClientRects()) {
       if (!(glyphs.width > 0 && glyphs.height > 0)) continue;
       seen = true;
+      if (advances) {
+        const center = ((glyphs.top + glyphs.bottom) / 2 - box.top) / scale;
+        let index = 0, edge = pitches?.[0] ?? line.base;
+        while (index < count && center >= edge) {
+          index++;
+          edge += pitches?.[index] ?? line.base;
+        }
+        if (index >= count || !text.parentElement) return;
+        const advance = parseFloat(getComputedStyle(text.parentElement).fontSize) * line.percent / 100;
+        advances[index] = Math.max(advance, advances[index]);
+      }
       // Uniform mixed-top runs can have font boxes above their actual
       // paint. Compacting below does not change their original top position.
-      if ((!uniform && glyphs.top < box.top) || glyphs.bottom > box.top + height * scale ||
+      if ((line.align !== 'mixed-top' && glyphs.top < box.top) || glyphs.bottom > box.top + height * scale ||
           glyphs.left < box.left + indent * scale - .0625 || glyphs.right > box.right + .0625) return;
     }
   }
+  if (advances && !advances.every((v, i) => Math.abs(v - (pitches?.[i] ?? line.base)) <= .08)) return;
   if (seen) return height;
 }
 
@@ -242,15 +312,22 @@ export function layoutHwpBodyLines(root: HTMLElement, paintSourcePairs = false) 
     // retains its font size and supplies its own percentage line box.
     p.style.lineHeight = '0';
     applyStoredMixedPitch(p, line);
-    if (paintSourcePairs && line.columnSingle) applyStoredMixedColumnPitch(p, line);
-    else if (paintSourcePairs && line.storedUniformPair) {
-      const height = storedPairHeight(p, line);
+    if (paintSourcePairs && (line.columnSingle || line.storedUniformPair || hasMixedBodyLines(p, line))) {
+      const height = line.columnSingle ? (p.closest('.print-content') ? storedColumnHeight(p, line) : undefined) : storedBodyHeight(p, line);
       if (height !== undefined) {
         p.style.height = `${height}px`;
         p.dataset.hwpStoredMixedPitch = 'true';
       }
     } else if (paintSourcePairs) layoutStoredMixedPair(p, line);
   }
+}
+
+// A left-aligned list can start with the original item or a line too
+// early after another short item. A late start or a partial-line shift
+// (for example after a table) gives no evidence of room for a new line.
+// Use the paper-coordinate tolerance on both axes, in unscaled CSS px.
+function circledItemFits(text: string, topDelta: number, pitch: number) {
+  return hwpCircledItem(text) && (Math.abs(topDelta) <= .6 || topDelta <= -pitch / 2);
 }
 
 /** Recover an original body line only while its text, hanging indent and
@@ -284,7 +361,8 @@ export function restoreHwpAuthoredBodyLines(paragraph: HTMLParagraphElement, pla
   // advance to a paragraph already below its source start compounds drift.
   // Account for source tenths, a DOCX twip and both CSS layout edges.
   if (placement === 'originalTop' && (relativeTop > .05 + 1 / 15 + 2 / 64 || relativeTop <= -authored.pitch)) return;
-  if (style.textAlign !== 'justify' || Math.abs(hanging - authored.hanging) > .1 ||
+  if (authored.alignment === 'left' && !circledItemFits(text, relativeTop, authored.pitch)) return;
+  if (style.textAlign !== (authored.alignment ?? 'justify') || Math.abs(hanging - authored.hanging) > .1 ||
       Math.abs(parseFloat(style.marginLeft) - hanging) > .1 || parseFloat(style.marginRight) ||
       Math.abs(parseFloat(style.fontSize) - authored.size) > .07 || Math.abs(pitch - authored.pitch) > .2 ||
       Math.abs(bounds.width - authored.width) > .6 || Math.abs(box.left - hanging - paper.left - origin.x) > .6 ||
@@ -299,13 +377,7 @@ export function restoreHwpAuthoredBodyLines(paragraph: HTMLParagraphElement, pla
     const grouped = lineOpportunities(paragraph, boundaries, range);
     for (const marker of grouped.querySelectorAll('wbr')) marker.replaceWith(document.createElement('br'));
     paragraph.replaceChildren(grouped);
-  } else {
-    for (const boundary of boundaries.slice(1, -1).reverse()) {
-      range.setStart(boundary.node, boundary.at);
-      range.collapse(true);
-      range.insertNode(document.createElement('br'));
-    }
-  }
+  } else insertSourceBreaks(boundaries, range);
   const restore = () => {
     paragraph.innerHTML = before;
     if (policy) layoutHwpBodyLines(paragraph, true);
@@ -373,10 +445,22 @@ function priorFootnoteHasReservedSpace(mark: HTMLElement, paragraph: HTMLElement
     .some(note => note.dataset.documentNote === mark.dataset.noteReference && note.getBoundingClientRect().height > 0);
 }
 
+// Word may choose the first bullet's font for the paragraph on import.
+// Verify the Korean script face in the actual text as well as the mark.
+function measuredSerifBody(p: HTMLElement) {
+  if (!/^"?(?:휴먼명조|한양신명조)"?(?:,|$)/.test(p.style.fontFamily)) return false;
+  if (p.querySelector('[data-hwp-latin-font^=\'["휴먼명조",\']')) return true;
+  // A uniform Korean paragraph has no Latin script override to retain.
+  // Require its sole run and paragraph to name exactly the same face.
+  const run = p.querySelector<HTMLElement>(':scope > span:only-child');
+  return p.style.fontFamily === '휴먼명조' && run?.style.fontFamily === p.style.fontFamily &&
+    run.textContent === p.textContent && !run.querySelector(':not(br[data-hwp-editor-break],span[data-hwp-body-run])');
+}
+
 /** Measure the wrapping of an intact hanging paragraph before placing its
  * siblings. Its width and type still determine its original line ends if
  * an earlier paragraph has changed the vertical position on this sheet. */
-export function restoreHwpHangingBodyFlow(paragraph: HTMLParagraphElement) {
+export function restoreHwpHangingBodyFlow(paragraph: HTMLParagraphElement, missingSingle = true, missingSerif = false) {
   const body = paragraph.parentElement;
   if (!paragraph.dataset.hwpSourceWrap?.includes('"authoredBodyLines"') ||
       paragraph.hasAttribute('data-print-paragraph-fragment') ||
@@ -384,7 +468,9 @@ export function restoreHwpHangingBodyFlow(paragraph: HTMLParagraphElement) {
   for (const mark of body.querySelectorAll<HTMLElement>(unsafeAuthoredBodyFlow))
     if (!priorFootnoteHasReservedSpace(mark, paragraph, body)) return;
   const primary = (element: HTMLElement) => getComputedStyle(element).fontFamily.split(',')[0].trim().replace(/^['"]|['"]$/g, '');
-  if (primary(paragraph) !== hwpSingleBodyFace) return;
+  const numbered = paragraph.style.textAlign === 'left' && hwpCircledItem(paragraph.textContent ?? '');
+  if (!(numbered || missingSingle && primary(paragraph) === hwpSingleBodyFace ||
+        missingSerif && measuredSerifBody(paragraph))) return;
   return restoreHwpAuthoredBodyLines(paragraph, 'sameSheet');
 }
 
@@ -718,6 +804,66 @@ function sameColumnBounds(a: ColumnBounds, b: ColumnBounds, tolerance: number) {
     Math.abs(a.room - b.room) <= tolerance && Math.abs(a.width - b.width) <= tolerance &&
     Math.abs(a.height - b.height) <= tolerance;
 }
+type EditorBodyBreaks = { width: number; cuts?: number[] };
+
+// A hanging body paragraph can occupy one fewer line in the local
+// fallback font. Confirm each original line on a copy before inserting
+// view-only breaks. The paragraph, not its neighbours, owns the breaks.
+function editorBodyBreaks(p: HTMLElement, node: ModelNode, line: HwpBodyLine,
+  cache: WeakMap<ModelNode, EditorBodyBreaks>, missingSerif: () => boolean, sheet: (page: number) => DOMRect | undefined) {
+  if (!p.dataset.hwpSourceWrap?.includes('"authoredBodyLines"') || !p.parentElement?.matches('.tiptap,.section-editable') ||
+      (line.align !== 'top' && line.align !== 'mixed-top') || line.storedUniformPair || line.bodyEndFit ||
+      p.style.textAlign !== 'left' && !p.style.fontFamily.includes(hwpSingleBodyFace) && !(measuredSerifBody(p) && missingSerif())) return;
+  const css = getComputedStyle(p), width = parseFloat(css.width);
+  const previous = cache.get(node);
+  if (previous && !previous.cuts && Math.abs(previous.width - width) <= 1 / 64) return;
+  const proof = parseHwpSourceWrap(p.dataset.hwpSourceWrap), source = proof?.authoredBodyLines;
+  if (!proof || !source || source.terminalInk ||
+      hwpWrapFingerprint(node.textContent) !== proof.fingerprint ||
+      !(Math.abs(width + source.hanging - source.width) < .2) ||
+      css.textAlign !== (source.alignment ?? 'justify') || Math.abs(parseFloat(css.fontSize) - source.size) > .07 ||
+      Math.abs(parseFloat(css.marginLeft) - source.hanging) > .1 ||
+      Math.abs(parseFloat(css.textIndent) + source.hanging) > .1 || parseFloat(css.marginRight) ||
+      Math.abs(line.font - source.size) > .07 || Math.abs(line.base - source.pitch) > .2 ||
+      proof.ends.length > 10 || p.querySelector('img,a,[data-flow-widget],[data-docx-tab],[data-document-field]')) return;
+  const active = p.hasAttribute('data-hwp-editor-breaks');
+  if (!active && (!p.dataset.hwpBodyLayout ||
+      Math.abs(parseFloat(css.height) - (proof.ends.length - 1) * line.base) > .2)) return;
+  const paper = sheet(source.origin.page), scale = documentScale(p), box = p.getBoundingClientRect();
+  const bottom = Number(p.closest<HTMLElement>('[data-bottom-margin]')?.dataset.bottomMargin);
+  if (!paper || !Number.isFinite(bottom) || box.top < paper.top ||
+      source.alignment === 'left' && !circledItemFits(node.textContent, (box.top - paper.top) / scale - source.origin.y, source.pitch) ||
+      Math.abs((box.left - paper.left) / scale - source.hanging - source.origin.x) > .6 ||
+      (paper.bottom - box.top) / scale - bottom < proof.ends.length * line.base - .5) return;
+  if (previous?.cuts && Math.abs(previous.width - width) <= 1 / 64) return previous.cuts;
+  const result: EditorBodyBreaks = { width };
+  cache.set(node, result);
+  const host = document.createElement('div');
+  host.className = 'tiptap';
+  host.style.cssText = 'position:fixed;left:-50000px;top:0;visibility:hidden;pointer-events:none;padding:0;width:' +
+    (width + source.hanging) + 'px';
+  const copy = p.cloneNode(true) as HTMLParagraphElement;
+  for (const mark of copy.querySelectorAll('br[data-hwp-editor-break]')) mark.remove();
+  if (copy.textContent !== node.textContent || copy.querySelector('br')) return;
+  host.append(copy); document.body.append(host);
+  try {
+    layoutHwpBodyLines(copy, true);
+    if (paragraphLineOffsets(copy).length + 2 !== proof.ends.length) return;
+    const boundaries = sourceLineBoundaries(copy, proof.ends.slice(0, -1));
+    if (!boundaries || normalizeHwpWrapText(node.textContent).length !== proof.ends.at(-1)) return;
+    const range = document.createRange();
+    insertSourceBreaks(boundaries, range);
+    layoutHwpBodyLines(copy, true);
+    const cuts = boundaries.slice(1, -1).map(boundary => boundary.offset);
+    const offsets = paragraphLineOffsets(copy);
+    if (Math.abs(copy.getBoundingClientRect().height - proof.ends.length * line.base) > .2 ||
+        offsets.length !== cuts.length || offsets.some((offset, i) => offset !== cuts[i] + 1 + i) ||
+        !horizontalInkFits(copy, range, host.getBoundingClientRect())) return;
+    result.cuts = cuts;
+    return cuts;
+  } finally { host.remove(); }
+}
+
 export const hwpBodyLineMetricsKey = new PluginKey('hwpBodyLineMetrics');
 export const HwpBodyLineMetrics = Extension.create({
   name: 'hwpBodyLineMetrics',
@@ -740,13 +886,30 @@ export const HwpBodyLineMetrics = Extension.create({
       if (!tr.docChanged) return mapped;
       // Restore natural room as soon as this paragraph's content or formatting
       // changes, including the first transaction of a composed edit.
-      return mapped.remove(mapped.find().filter(decoration => decoration.spec.mixedPitchNode &&
+      const owned = mapped.find(undefined, undefined, spec => spec.hwpBreakOwner || spec.mixedPitchNode);
+      return mapped.remove(owned.filter(decoration => decoration.spec.hwpBreakOwner ?
+        tr.doc.resolve(decoration.from).parent !== decoration.spec.hwpBreakOwner :
         tr.doc.nodeAt(decoration.from) !== decoration.spec.mixedPitchNode));
     } },
     props: { decorations: state => hwpBodyLineMetricsKey.getState(state) },
     view(view) {
       let frame = 0, signature = '', lastDocument = view.state.doc;
+      let bodyBreaks = new WeakMap<ModelNode, EditorBodyBreaks>();
       let sourceColumns = new WeakMap<ModelNode, CachedColumn>();
+      let columnPitches = new WeakMap<ModelNode, ColumnPitch>();
+      let serifMissing: boolean | undefined;
+      let probe: Promise<boolean> | undefined;
+      const missingSerif = () => {
+        if (!probe) {
+          const pending = probe = missingHwpSerifBodyFace();
+          pending.then(missing => {
+            if (view.isDestroyed || pending !== probe) return;
+            serifMissing = missing;
+            if (missing) schedule();
+          });
+        }
+        return serifMissing === true;
+      };
       const schedule = () => {
         // Pagination and resize can dispatch again before this frame runs.
         if (frame || editorLayoutSuspended()) return;
@@ -754,6 +917,13 @@ export const HwpBodyLineMetrics = Extension.create({
           frame = 0;
           if (editorLayoutSuspended() || !view.dom.isConnected || view.composing) return;
           const decorations: Decoration[] = [], values: string[] = [];
+          const addBreaks = (node: ModelNode, pos: number, cuts: number[]) => {
+            for (const offset of cuts) decorations.push(Decoration.widget(pos + 1 + offset, () => {
+              const br = document.createElement('br');
+              br.dataset.hwpEditorBreak = 'true';
+              return br;
+            }, { side: -1, key: 'hwp-body-' + offset, hwpBreakOwner: node }));
+          };
           let papers: DOMRect[] | undefined;
           view.state.doc.descendants((node, pos) => {
             if (node.type.name === 'paragraph' && node.attrs.hwpInlineTableSpaces && /^ +$/.test(node.textContent)) {
@@ -763,7 +933,23 @@ export const HwpBodyLineMetrics = Extension.create({
             }
             // Nodes without a body policy can include an entire table or
             // section. Avoid serializing those descendants just to reject it.
-            if (!node.attrs.hwpBodyLine) return;
+            if (!node.attrs.hwpBodyLine) {
+              if (!node.attrs.hwpSourceWrap || node.attrs.hwpCellLine || node.type.name !== 'paragraph' ||
+                  !node.content.content.every(child => child.isText)) return;
+              const p = view.nodeDOM(pos);
+              if (!(p instanceof HTMLParagraphElement)) return;
+              // Print uses the text frame, excluding the current section's
+              // margins. A section can change both orientation and paper size.
+              const frame = p.closest<HTMLElement>('[data-page-height]')?.dataset;
+              const available = Number(frame?.pageHeight) - Number(frame?.margin ?? 0) - Number(frame?.bottomMargin ?? 0);
+              const result = tallCellBreaks(p, available, bodyBreaks.get(node));
+              if (result) bodyBreaks.set(node, result);
+              if (result?.cuts) {
+                addBreaks(node, pos, result.cuts);
+                values.push(pos + ':cell-breaks:' + result.cuts.join('-'));
+              }
+              return;
+            }
             const line = hwpBodyTextLine(node.toJSON()); if (!line || line.terminalPage || line.terminalColumn) return;
             const dom = view.nodeDOM(pos);
             if (!(dom instanceof HTMLElement)) return;
@@ -824,10 +1010,25 @@ export const HwpBodyLineMetrics = Extension.create({
               }
               return;
             }
+            const cuts = editorBodyBreaks(dom, node, line, bodyBreaks, missingSerif, page => {
+              papers ??= [...(view.dom.closest('.document-stack')?.querySelectorAll('.section-paper,.paper-backgrounds .paper') ?? [])]
+                .map(paper => paper.getBoundingClientRect()).filter(box => box.height > 0);
+              return papers[page - 1];
+            });
+            if (cuts) {
+              decorations.push(Decoration.node(pos, pos + node.nodeSize, {
+                'data-hwp-editor-breaks': 'true', style: `line-height:${line.base}px`,
+              }, { mixedPitchNode: node }));
+              addBreaks(node, pos, cuts);
+              values.push(pos + ':body-breaks:' + cuts.join('-'));
+              return;
+            }
             if (!eligible(dom, line)) return;
             let style = line.align === 'top' ? `line-height:${line.base}px` : `line-height:0;--hwp-body-ratio:${line.percent / 100}`;
             if (line.align === 'mixed-top') style += `;--hwp-body-ink-offset:${(line.font - line.base) / 2}px`;
-            const mixedPitch = storedPairHeight(dom, line, dom.dataset.hwpEditorMixedPitch === 'true');
+            const mixedPitch = line.columnSingle
+              ? editorColumnHeight(dom, line, node, columnPitches)
+              : storedBodyHeight(dom, line, dom.dataset.hwpEditorMixedPitch === 'true');
             if (mixedPitch !== undefined) style += `;height:${mixedPitch}px`;
             decorations.push(Decoration.node(pos, pos + node.nodeSize,
               { 'data-hwp-body-layout': line.paperHeading ? 'paper-heading' : line.align ?? 'true', style,
@@ -846,7 +1047,10 @@ export const HwpBodyLineMetrics = Extension.create({
           }
         });
       };
-      const fontsChanged = () => { sourceColumns = new WeakMap(); schedule(); };
+      const fontsChanged = () => {
+        probe = undefined; serifMissing = undefined;
+        bodyBreaks = new WeakMap(); sourceColumns = new WeakMap(); columnPitches = new WeakMap(); schedule();
+      };
       document.fonts.addEventListener('loadingdone', fontsChanged);
       document.addEventListener(editorLayoutResume, schedule);
       schedule();

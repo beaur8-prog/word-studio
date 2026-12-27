@@ -331,8 +331,16 @@ test('a recorded HWP body origin tolerates only layout rounding in the live edit
       const differentPaper = sourceFlowAllowance(p, { ...calibrated, index:3 }) ?? null;
       gutter.style.height = '27px';
       const wrongGutter = sourceFlowAllowance(p, calibrated) ?? null;
+      const cut = document.createElement('div');
+      cut.className = 'page-break';
+      cut.dataset.pageBreak = 'true';
+      cut.style.cssText = 'position:absolute;top:-20px;height:29.7px;padding:0;border:none';
+      prior.replaceWith(cut);
+      const anchoredBreak = sourceFlowAllowance(p, calibrated) ?? null;
+      cut.style.height = '27px';
+      const wrongBreak = sourceFlowAllowance(p, calibrated) ?? null;
       p.append(' 변경');
-      return { ...result, anchored, differentPaper, wrongGutter, changedText: measure(.13) };
+      return { ...result, anchored, differentPaper, wrongGutter, anchoredBreak, wrongBreak, changedText: measure(.13) };
     } finally { host.remove(); }
   });
   expect(allowance.sameOrigin).toBe(allowance.available);
@@ -343,6 +351,8 @@ test('a recorded HWP body origin tolerates only layout rounding in the live edit
   expect(allowance.anchored).toBe(allowance.available);
   expect(allowance.differentPaper).toBeNull();
   expect(allowance.wrongGutter).toBeNull();
+  expect(allowance.anchoredBreak).toBe(allowance.available);
+  expect(allowance.wrongBreak).toBeNull();
   expect(allowance.changedText).toBeNull();
 });
 
@@ -936,13 +946,14 @@ test('a retained HWP cell line keeps the same cut after the editor inserts its s
   }
 });
 
-test('a short source label recovers one line without changing its table width', async ({ page }) => {
+for (const expression of [false, true])
+test(`a short source label recovers one line without changing its table width in a ${expression ? 'merged heading' : 'regular cell'}`, async ({ page }) => {
   await page.goto('/');
-  const result = await page.evaluate(async () => {
+  const result = await page.evaluate(async expression => {
     const { layoutShortHwpCellWidths } = await import('/src/hwp-text-advance-layout.ts');
     const { hwpWrapFingerprint } = await import('/src/hwp-text-advances.ts');
     const { paragraphLineOffsets } = await import('/src/paragraph-fragments.ts');
-    const label = '예제문구';
+    const label = expression ? '(D+F)/G' : '예제문구';
     const host = document.createElement('div');
     host.className = 'tiptap';
     host.style.cssText = 'position:fixed;left:0;top:0;font:16px/20px sans-serif';
@@ -959,7 +970,12 @@ test('a short source label recovers one line without changing its table width', 
           <tbody><tr><td style="padding:2px;border:1px solid black"><p style="margin:0;line-height:20px;font-size:16px;">
           </p></td></tr></tbody></table>`;
         const table = host.querySelector('table')!, cell = table.rows[0].cells[0], paragraph = cell.querySelector('p')!;
-        paragraph.textContent = style === 'edited' ? '예제문장' : label;
+        if (expression) {
+          cell.rowSpan = 2;
+          table.insertRow();
+          paragraph.style.textAlign = 'center';
+        }
+        paragraph.textContent = style === 'edited' ? (expression ? '(C+F)/G' : '예제문장') : label;
         const before = cell.getBoundingClientRect();
         paragraph.dataset.hwpSourceWrap = JSON.stringify({ fingerprint: hwpWrapFingerprint(label), ends: [label.length],
           cellWidth: { outer: before.width - moved, text: advance + (style === 'would overflow' ? 4 : .05) } });
@@ -975,13 +991,13 @@ test('a short source label recovers one line without changing its table width', 
       };
       return { original: measure('original'), edited: measure('edited'), resized: measure('resized'), overflow: measure('would overflow') };
     } finally { host.remove(); }
-  });
+  }, expression);
   expect(result.original.original).toBe(1);
   expect(result.original.wrapping).toBe(0);
   expect(result.original.rowHeight[1]).toBeLessThan(result.original.rowHeight[0]);
   expect(result.original.widthUnchanged).toBe(true);
   expect(result.original.inkInside).toBe(true);
-  expect(result.original.text).toBe('예제문구');
+  expect(result.original.text).toBe(expression ? '(D+F)/G' : '예제문구');
   for (const control of [result.edited, result.resized, result.overflow]) {
     expect(control.changed).toBe(false);
     expect(control.widthUnchanged).toBe(true);
@@ -1355,3 +1371,245 @@ test('HWPX rows use stored line ends without changing authored character scaling
     mode, lines:(mode === 'valid' || mode === 'merged') ? 1 : 0, delta:(mode === 'valid' || mode === 'merged') ? 24 : 0, text:'AA BB CC', scale:'95',
   })));
 });
+
+test('a nested HWP table allows the same verified line recovery in the zoomed editor and print', async ({ page }) => {
+  await page.goto('/');
+  const checks = await page.evaluate(async () => {
+    const { sourceContainerText } = await import('/src/hwp-text-advance-layout');
+    const { hwpWrapFingerprint } = await import('/src/hwp-text-advances');
+    const host = document.createElement('div');
+    host.style.cssText = 'position:absolute;top:0;left:0;transform-origin:0 0';
+    document.body.append(host);
+    const text = '한 줄 안에 들어갈 수 있는 네 가지 기준과 상세한 설명';
+    try {
+      return ['print', 'editor', 'zoom out', 'wrong scale', 'width', 'text', 'fixed', 'no table', 'no indent'].map(mode => {
+        const scale = mode === 'print' ? 1 : mode === 'zoom out' ? .8 : 1.25;
+        host.style.transform = 'scale(' + scale + ')';
+        const nested = '<table><tr><td>참고 기준</td></tr></table>';
+        host.innerHTML = '<table style="border-collapse:collapse;table-layout:fixed;width:340px">' +
+          '<tr data-row-split="allow"><td style="padding:0"><p data-hwp-source-spaces="true" ' +
+          'style="margin:0 0 0 20px;text-indent:-20px">' + text + '</p>' +
+          (mode === 'print' ? nested : mode === 'no table' ? '' : '<div class="tableWrapper">' + nested + '</div>') +
+          '</td></tr></table>';
+        const p = host.querySelector('p')!;
+        p.dataset.hwpSourceWrap = JSON.stringify({ fingerprint: hwpWrapFingerprint(text), ends: [10, text.replace(/\s/g, '').length],
+          cellWidth: { outer: 340, text: mode === 'width' ? 326 : 320 } });
+        if (mode === 'text') p.append('수정');
+        if (mode === 'fixed') host.querySelector('tr')!.dataset.wordRowRule = 'exact';
+        if (mode === 'no indent') p.style.textIndent = '0';
+        return sourceContainerText(p, mode === 'wrong scale' ? 1 : scale);
+      });
+    } finally { host.remove(); }
+  });
+  expect(checks).toEqual([true, true, true, ...Array(6).fill(false)]);
+});
+
+test('an intact hanging body can recover a missing line in the editor without adding a hard break', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.locator('.document-stack .ProseMirror').evaluate(async element => {
+    const { documentScale } = await import('/src/document-scale.ts');
+    const { hwpSingleBodyFace, hwpWrapFingerprint, normalizeHwpWrapText } = await import('/src/hwp-text-advances.ts');
+    const editor = (element as HTMLElement & { editor: import('@tiptap/core').Editor }).editor;
+    const settle = async () => { for (let i = 0; i < 8; i++) await new Promise(requestAnimationFrame); };
+    const head = '한글 문단 첫 줄', text = head + ' 원래 다음 줄에 있는 항목';
+    const p = () => element.querySelector('p')!;
+    const write = (proof?: Record<string, unknown>) => {
+      const paragraph = document.createElement('p');
+      paragraph.style.cssText = 'font-family:"' + hwpSingleBodyFace + '";font-size:15pt;line-height:32px;' +
+        'margin:0 0 0 40px;text-indent:-40px;text-align:justify';
+      paragraph.dataset.hwpBodyLine = '2 160 20 32';
+      paragraph.dataset.exactLineHeight = 'true';
+      if (proof) paragraph.dataset.hwpSourceWrap = JSON.stringify(proof);
+      paragraph.textContent = text;
+      editor.chain().setMeta('addToHistory', false).setContent(paragraph.outerHTML).run();
+    };
+    write();
+    await settle();
+    const box = p().getBoundingClientRect(), scale = documentScale(p());
+    const paper = element.closest('.document-stack')!.querySelector('.paper-backgrounds .paper')!.getBoundingClientRect();
+    const width = box.width / scale + 40, origin = { page: 1,
+      x: (box.left - paper.left) / scale - 40, y: (box.top - paper.top) / scale };
+    const proof = { fingerprint: hwpWrapFingerprint(text),
+      ends: [head, text].map(s => normalizeHwpWrapText(s).length),
+      authoredBodyLines: { width, origin, hanging: 40, size: 20, pitch: 32 } };
+    const breaks = () => p().querySelectorAll('br[data-hwp-editor-break]').length;
+    write({ ...proof, authoredBodyLines: { ...proof.authoredBodyLines, width: width + 10 } });
+    await settle();
+    const resized = breaks();
+    write(proof);
+    await settle();
+    const before = breaks(), height = p().getBoundingClientRect().height / documentScale(p());
+    const savedBreak = editor.getHTML().includes('<br'), content = editor.state.doc.textContent;
+    editor.view.dispatch(editor.state.tr.insertText('x', 3));
+    const immediate = breaks();
+    await settle();
+    const edited = breaks();
+    editor.commands.undo();
+    await settle();
+    return { resized, before, height, savedBreak, content, text, immediate, edited, undo: breaks() };
+  });
+  expect(result).toMatchObject({ resized: 0, before: 1, savedBreak: false, immediate: 0, edited: 0, undo: 1 });
+  expect(result.height).toBeCloseTo(64, 0);
+  expect(result.content).toBe(result.text);
+});
+
+test('a mixed HWP bullet uses the missing body face only until it is available', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.locator('.document-stack .ProseMirror').evaluate(async element => {
+    const { documentScale } = await import('/src/document-scale.ts');
+    const { hwpWrapFingerprint, normalizeHwpWrapText } = await import('/src/hwp-text-advances.ts');
+    const { missingHwpSerifBodyFace } = await import('/src/hwp-text-advance-layout.ts');
+    const editor = (element as HTMLElement & { editor: import('@tiptap/core').Editor }).editor;
+    const missing = await missingHwpSerifBodyFace();
+    const first = '◦ 한글 문단 첫 줄', text = first + ' 원래 다음 줄에 있는 항목';
+    const p = () => element.querySelector('p')!;
+    const count = () => p().querySelectorAll('br[data-hwp-editor-break]').length;
+    const settle = async () => { for (let i = 0; i < 9; i++) await new Promise(requestAnimationFrame); };
+    const paragraph = document.createElement('p');
+    paragraph.style.cssText = 'font-family:한양신명조;font-size:15pt;line-height:32px;margin:0 0 0 40px;text-indent:-40px;text-align:justify';
+    paragraph.dataset.hwpBodyLine = '2 160 20 32';
+    paragraph.dataset.exactLineHeight = 'true';
+    const body = document.createElement('span');
+    body.style.fontFamily = '휴먼명조';
+    body.dataset.hwpLatinFont = JSON.stringify(['휴먼명조', 'Palatino Linotype']);
+    body.textContent = text.slice(2);
+    paragraph.append('◦ ', body);
+    const write = () => editor.chain().setMeta('addToHistory', false).setContent(paragraph.outerHTML).run();
+    write();
+    await settle();
+    const box = p().getBoundingClientRect(), scale = documentScale(p());
+    const paper = element.closest('.document-stack')!.querySelector('.paper-backgrounds .paper')!.getBoundingClientRect();
+    paragraph.dataset.hwpSourceWrap = JSON.stringify({
+      fingerprint: hwpWrapFingerprint(text), ends: [first, text].map(s => normalizeHwpWrapText(s).length),
+      authoredBodyLines: { width: box.width / scale + 40, hanging: 40, size: 20, pitch: 32,
+        origin: { page: 1, x: (box.left - paper.left) / scale - 40, y: (box.top - paper.top) / scale } },
+    });
+    write();
+    await settle();
+    const before = count(), stored = editor.getHTML().includes('<br');
+    editor.view.dispatch(editor.state.tr.insertText('X', 4));
+    const edited = count();
+    write();
+    await settle();
+    const restored = count();
+    const face = new FontFace('휴먼명조', 'url("/src/assets/fonts/texgyreadventor-regular.otf")');
+    document.fonts.add(face);
+    try {
+      await face.load();
+      await document.fonts.ready;
+      await settle();
+      return { missing, before, stored, edited, restored, available: count(), intact: editor.state.doc.textContent === text };
+    } finally { document.fonts.delete(face); }
+  });
+  expect(result).toMatchObject({ before: Number(result.missing), stored: false, edited: 0,
+    restored: Number(result.missing), available: 0, intact: true });
+});
+
+test('a centred HWPX merged cell uses only measured spare leading above and below its unchanged text', async ({ page }) => {
+  await page.goto('/');
+  const results = await page.evaluate(async () => {
+    const { layoutHwpExpandedCellRows } = await import('/src/hwp-source-cell-lines');
+    const { hwpWrapFingerprint } = await import('/src/hwp-text-advances');
+    const { measuredHwpInkAtLineOffsets } = await import('/src/hwp-line-ink');
+    const { paragraphLineOffsets } = await import('/src/paragraph-fragments');
+    const host = document.createElement('div');
+    host.className = 'tiptap';
+    host.style.cssText = 'position:absolute;left:10px;top:10px;width:160px';
+    document.body.append(host);
+    try {
+      return ['original', 'edited', 'changed-merge', 'manual', 'limit'].map(mode => {
+        host.innerHTML = '<table style="width:150px;table-layout:fixed;border-collapse:collapse">' +
+          '<colgroup><col style="width:30px"><col style="width:60px"><col style="width:60px"></colgroup>' +
+          '<tbody><tr><td style="border:0;padding:0;font:16px/24px monospace">1</td>' +
+          '<td colspan="2" style="border:0;padding:4px;vertical-align:middle">' +
+          '<p style="font:16px/40px monospace;min-height:0;margin:0">AA</p>' +
+          '<p style="font:16px/24px monospace;min-height:0;margin:0"><span style="--word-character-scale:95">AA </span>BB CC</p>' +
+          '</td></tr></tbody></table>';
+        const table = host.querySelector('table')!;
+        const row = table.rows[0], cell = row.cells[1];
+        const [first, last] = [...cell.querySelectorAll('p')];
+        const target = row.getBoundingClientRect().height + 14;
+        last.dataset.hwpSourceWrap = JSON.stringify({
+          fingerprint: hwpWrapFingerprint(last.textContent!), ends: [4, 6],
+          expandedRowHeight: target, expandedMergedSpan: mode === 'changed-merge' ? 3 : 2,
+          expandedMergedTail: { leading: mode === 'limit' ? 5 : 12,
+            story: hwpWrapFingerprint(JSON.stringify([first.textContent, last.textContent])) },
+          cellWidth: { outer: cell.getBoundingClientRect().width, text: last.getBoundingClientRect().width },
+        });
+        if (mode === 'edited') first.textContent = 'BB';
+        if (mode === 'manual') first.style.marginTop = '1px';
+        layoutHwpExpandedCellRows(table);
+        const ink = (p: HTMLParagraphElement) => measuredHwpInkAtLineOffsets(p, paragraphLineOffsets(p),
+          parseFloat(getComputedStyle(p).lineHeight), true);
+        const head = ink(first), end = ink(last), bounds = cell.getBoundingClientRect();
+        return { above: parseFloat(first.style.marginTop) < 0, below: parseFloat(last.style.marginBottom) < 0,
+          lines: end?.length, fits: head?.length === 1 && head[0].top >= bounds.top + 4 - 1 / 64 &&
+            end?.every(line => line.bottom <= bounds.bottom - 4 + 1 / 64),
+          height: Math.abs(row.getBoundingClientRect().height - target) < .04 };
+      });
+    } finally { host.remove(); }
+  });
+  expect(results[0]).toEqual({ above: true, below: true, lines: 2, fits: true, height: true });
+  expect(results.slice(1).every(r => !r.above)).toBe(true);
+  expect(results[1].below || results[2].below || results[4].below).toBe(false);
+});
+
+// In the narrower case a full space and a full em move two glyphs.
+// Only a partial advance restores the measured break. The fractional
+// width must also survive the editor's detached measurement.
+for (const [outer, inset] of [[365, 15], [348, 14.921875]]) {
+  test(`a live cell page gap cannot invalidate a recovered hanging line at ${outer}px`, async ({ page }) => {
+    await page.goto('/');
+    const installed = await page.evaluate(async () => {
+      try { await new FontFace('HWP gutter test face', 'local("한양중고딕")').load(); return true; }
+      catch { return false; }
+    });
+    test.skip(installed, 'The source font already supplies native advances');
+    const values = await page.locator('.document-stack .ProseMirror').evaluate(async (root, { outer, inset }) => {
+      const { Plugin, PluginKey } = await import('/node_modules/.vite/deps/@tiptap_pm_state.js');
+      const { Decoration, DecorationSet } = await import('/node_modules/.vite/deps/@tiptap_pm_view.js');
+      const { parseDocumentHtml } = await import('/src/extensions.ts');
+      const { hwpWrapFingerprint } = await import('/src/hwp-text-advances.ts');
+      const { sourceContainerText } = await import('/src/hwp-text-advance-layout.ts');
+      const { documentScale } = await import('/src/document-scale.ts');
+      const editor = (root as HTMLElement & { editor: import('@tiptap/core').Editor }).editor;
+      const text = '가 나 다 라 마 바 사 아 자 차 카 타 파';
+      const html = document.createElement('div');
+      html.innerHTML = '<table><tbody><tr data-row-split="allow"><td colwidth="' + outer + '" style="padding:0;border:none">' +
+        '<p data-hwp-source-spaces="true" data-exact-line-height="true" style="margin:0 0 0 ' + inset + 'px;text-indent:-15px;font:20px 한양중고딕;line-height:32px">' +
+        '<span style="font-family:한양중고딕;font-size:20px">' + text + '</span></p>' +
+        '<table><tr><td colwidth="120"><p>참고</p></td></tr></table></td></tr></tbody></table>';
+      html.querySelector('p')!.dataset.hwpSourceWrap = JSON.stringify({
+        fingerprint: hwpWrapFingerprint(text), ends: [12, 13], cellWidth: { outer, text: outer - inset },
+      });
+      const key = new PluginKey('cellGapQA');
+      editor.registerPlugin(new Plugin({ key, props: { decorations(state) {
+        const marks = [];
+        state.doc.descendants((node, pos) => {
+          if (!node.isText || node.text !== text) return;
+          marks.push(Decoration.widget(pos + text.length - 1, () => {
+            const gap = document.createElement('span');
+            gap.className = 'pagination-cell-gap';
+            gap.style.cssText = 'display:block;height:190px;line-height:0';
+            return gap;
+          }, { side: -1, key: 'native-gap', ignoreSelection: true }));
+        });
+        return DecorationSet.create(state.doc, marks);
+      } } }));
+      try {
+        editor.chain().setMeta('addToHistory', false).setContent(parseDocumentHtml(html.innerHTML)).run();
+        await document.fonts.ready;
+        const frames = [];
+        for (let i = 0; i < 14; i++) {
+          await new Promise(requestAnimationFrame);
+          const p = root.querySelector('td > p')!;
+          frames.push([p.textContent === text, sourceContainerText(p, documentScale(root)),
+            p.querySelectorAll('.pagination-cell-gap.ProseMirror-widget').length,
+            p.hasAttribute('data-hwp-source-flow-base-height')]);
+        }
+        return frames.slice(-4);
+      } finally { editor.unregisterPlugin(key); }
+    }, { outer, inset });
+    expect(values).toEqual(Array(4).fill([true, true, 1, true]));
+  });
+}

@@ -65,8 +65,19 @@ export function layoutFurnitureImages(paper: HTMLElement) {
   materializeFurnitureTableGrids(paper);
   prepareDrawingGroupAnchors(paper);
   prepareStaticTextBoxes(paper);
+  positionFloatingImages(paper);
+  // Source tabs can separate a floating logo from its title or page fields.
+  // Resolve them after drawings leave the text flow, in every paper/story.
+  for (const story of paper.querySelectorAll<HTMLElement>('.document-furniture')) layoutTabs(story);
+  layoutTextBoxes(paper);
+}
+
+function positionFloatingImages(paper: HTMLElement) {
+  const images = paper.querySelectorAll<HTMLImageElement>('.document-furniture img[data-image-floating]');
+  // Avoid forcing a document layout on every page for a text-only story.
+  if (!images.length) return;
   const scale = documentScale(paper), sheet = paper.getBoundingClientRect();
-  for (const image of paper.querySelectorAll<HTMLImageElement>('.document-furniture img[data-image-floating]')) {
+  for (const image of images) {
     const geometry = imageFloating(image.dataset.imageFloating); if (!geometry) continue;
     const x = geometry.horizontalPosition, y = geometry.verticalPosition;
     image.style.position = 'absolute'; image.style.margin = '0'; image.style.maxWidth = 'none';
@@ -78,8 +89,4 @@ export function layoutFurnitureImages(paper: HTMLElement) {
     if (y.relative === 'page' && y.offset !== undefined) image.style.top = `${y.offset / 9525 - (rect.top - sheet.top) / scale}px`;
     else if (y.relative === 'paragraph' && y.offset !== undefined) image.style.top = `${y.offset / 9525}px`;
   }
-  // Source tabs can separate a floating logo from its title or page fields.
-  // Resolve them after drawings leave the text flow, in every paper/story.
-  for (const story of paper.querySelectorAll<HTMLElement>('.document-furniture')) layoutTabs(story);
-  layoutTextBoxes(paper);
 }

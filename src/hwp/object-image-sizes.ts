@@ -2,6 +2,55 @@ import type { HwpDocument } from '@rhwp/core';
 import { strFromU8, unzipSync } from 'fflate';
 import { elementRanges } from './markup-ranges';
 
+type PictureGeometry = {
+  width: number; height: number; originalWidth: number; originalHeight: number;
+  cropLeft: number; cropTop: number; cropRight: number; cropBottom: number;
+};
+type Crop = [number, number, number, number];
+export type HwpxPictureCrops = Map<string, Crop | null>;
+
+function cropKey(p: PictureGeometry) {
+  return [p.width, p.height, p.originalWidth, p.originalHeight,
+    p.cropLeft, p.cropTop, p.cropRight, p.cropBottom].join('/');
+}
+
+// HWPX clip endpoints refer to the embedded bitmap (imgDim). After
+// replacing an image the shape's orgSz can still describe the old one.
+// The engine reports margins relative to orgSz, clamped at zero. Match
+// all eight numbers and reject conflicting clips with identical margins.
+export function readHwpxPictureCrops(xml: string, crops: HwpxPictureCrops) {
+  if (!xml.includes(':imgClip')) return true;
+  for (const { inner } of elementRanges(xml, 'hp:pic')) {
+    if (crops.size >= 10_000) return false;
+    const numbers = new Map<string, number>();
+    for (const tag of inner.matchAll(/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<hp:(orgSz|sz|imgDim|imgClip)\b[^>]*>/g)) {
+      if (!tag[1]) continue;
+      for (const attr of tag[0].matchAll(/\s([a-z]+)\s*=\s*(["'])(\d+)\2/g)) {
+        numbers.set(tag[1] + '.' + attr[1], Number(attr[3]));
+      }
+    }
+    const n = (tag: string, name: string) => numbers.get(tag + '.' + name) ?? NaN;
+    const width = n('sz', 'width'), height = n('sz', 'height');
+    const originalWidth = n('orgSz', 'width'), originalHeight = n('orgSz', 'height');
+    const w = n('imgDim', 'dimwidth'), h = n('imgDim', 'dimheight');
+    const left = n('imgClip', 'left'), right = n('imgClip', 'right');
+    const top = n('imgClip', 'top'), bottom = n('imgClip', 'bottom');
+    if (![width, height, originalWidth, originalHeight, w, h].every(s => s > 0 && s <= 1_000_000) ||
+        !(left < right && right <= w && top < bottom && bottom <= h)) continue;
+    const key = cropKey({ width, height, originalWidth, originalHeight, cropLeft: left, cropTop: top,
+      cropRight: Math.max(0, originalWidth - right), cropBottom: Math.max(0, originalHeight - bottom) });
+    const clip: Crop = [left / w, top / h, (w - right) / w, (h - bottom) / h];
+    const prior = crops.get(key);
+    crops.set(key, prior === null || prior?.some((v, i) => v !== clip[i]) ? null : clip);
+  }
+  return true;
+}
+
+export function pictureCrop(p: PictureGeometry, crops?: HwpxPictureCrops): Crop {
+  return crops?.get(cropKey(p)) ?? [p.cropLeft / p.originalWidth, p.cropTop / p.originalHeight,
+    p.cropRight / p.originalWidth, p.cropBottom / p.originalHeight];
+}
+
 // The print layer exposes the watermark preset but omits its actual opacity.
 // Only read numeric paint data from RHWP's own SVG, never render foreign markup.
 export function watermarkOpacities(svg: string) {

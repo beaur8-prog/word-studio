@@ -12,7 +12,13 @@ import { wordLanguageTag } from './types';
 export const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 export const all = (root: Element | Document, tag: string) => Array.from(root.getElementsByTagNameNS(W, tag));
 export const val = (el: Element | undefined, key = 'val') => el?.getAttributeNS(W, key) ?? '';
-export const child = (root: Element | undefined, name: string) => root && Array.from(root.children).find(el => el.localName === name);
+// Reading the run and cell properties of a large converted HWP performs
+// many direct lookups on the same XML nodes. Stop at the first match
+// without copying every sibling into a new array for each property.
+export function child(root: Element | undefined, name: string): Element | undefined {
+  for (let el = root?.firstElementChild; el; el = el.nextElementSibling)
+    if (el.localName === name) return el;
+}
 export const hex = (value: string) => /^[\da-f]{6}$/i.test(value) ? `#${value}` : '';
 export function ancestor(element: Element, name: string): Element | null {
   let parent = element.parentElement;

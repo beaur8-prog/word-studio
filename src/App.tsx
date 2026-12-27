@@ -79,6 +79,7 @@ import {
 import { editorExtensions, parseDocumentHtml } from "./extensions";
 import { UpdateCenter, UpdateStatus, useStudioUpdates } from './UpdateCenter';
 import { TableContextMenu } from './TableContextMenu';
+import { layoutHwpReservedHeader } from './hwp-reserved-header';
 import { HwpReader } from './hwp/HwpReader';
 import { importEditableHwp } from './hwp/editing';
 import { HwpProgressPanel } from './hwp/ProgressPanel';
@@ -669,8 +670,16 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
         stack.querySelectorAll<HTMLElement>('.paper').forEach(layoutFurnitureImages);
         const margins = pageMargins(page), px = 96 / 25.4;
         const scale = documentScale(stack);
-        const occupied = (selector: string, distance: number) => Math.max(0, ...[...stack.querySelectorAll<HTMLElement>(selector)].map(el =>
-          el.textContent?.trim() || el.querySelector('img,table') ? distance * px + el.getBoundingClientRect().height / scale + 2 : 0));
+        const sections = root.querySelectorAll<HTMLElement>('.section-break[data-section-page]');
+        const changes = new Map(paperStories.map((item, i) => [item.index, item.settings.breakType === 'continuous' ? sections[i] : undefined]));
+        const occupied = (selector: string, distance: number) => Math.max(0, ...[...stack.querySelectorAll<HTMLElement>(selector)].map((el, i) => {
+          if (selector === '.paper-header') {
+            const marker = changes.get(i), line = marker?.previousElementSibling;
+            const blank = line?.previousElementSibling?.matches('[data-page-break],.page-break') ? line : null;
+            if (layoutHwpReservedHeader(el, blank, marker?.nextElementSibling ?? null, margins.top * px, scale)) return 0;
+          }
+          return el.textContent?.trim() || el.querySelector('img,table') ? distance * px + el.getBoundingClientRect().height / scale + 2 : 0;
+        }));
         const story = {
           top: occupied('.paper-header', page.headerDistance ?? Math.max(0, margins.top / 2 - 3)),
           bottom: occupied('.paper-footer', page.footerDistance ?? Math.max(0, margins.bottom / 2 - 3)),
@@ -720,7 +729,10 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     setFailedTransition(null);
     transitioning.current = false;
     const id = doc.id || crypto.randomUUID();
-    disk.adopt({ ...doc, id }, unsaved, filename);
+    // The editor already shows the new document. Keep its save snapshot
+    // in sync even if Ctrl+S arrives before the next React render.
+    currentRef.current = { ...doc, id };
+    disk.adopt(currentRef.current, unsaved, filename);
     setDocumentId(id);
     setTitle(doc.title);
     setPage(doc.page);
@@ -951,7 +963,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       const blob = await withoutEditorReflow(() => exportDocx(doc, { interactive: true }));
       const limit = documentFileLimit(extension);
       if (blob.size > limit) throw new Error(`${extension.toUpperCase()} 파일이 ${limit / 1024 / 1024} MiB를 넘습니다. 그림을 줄이거나 문서를 나눠 주세요.`);
-      const name = `${title.replace(/[<>:"/\\|?*]/g, "-") || "문서"}.${extension}`;
+      const name = `${doc.title.replace(/[<>:"/\\|?*]/g, "-") || "문서"}.${extension}`;
       if (window.wordDesktop) {
         const result = await window.wordDesktop.saveFile({
           name, extension, mode, data: new Uint8Array(await blob.arrayBuffer()),

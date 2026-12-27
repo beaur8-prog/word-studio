@@ -1,6 +1,7 @@
 import { expect, type Page, type Locator } from '@playwright/test';
 import { Document, Packer, Paragraph, Table, TableRow, TableCell } from 'docx';
 import { readFile } from 'node:fs/promises';
+import JSZip from 'jszip';
 export async function fixture() {
   return Packer.toBuffer(new Document({ sections: [{ children: Array.from({ length: 5 }, (_, p) => [
     new Paragraph({ text: `ZOOM PAGE ${p + 1}`, pageBreakBefore: p > 0 }),
@@ -52,9 +53,20 @@ export async function assertInputs(page: Page, viewport: Locator) {
   expect(await page.evaluate(() => window.visualViewport?.scale)).toBe(1);
 }
 export async function saveModel(page: Page) {
-  const waiting = page.waitForEvent('download'); await page.keyboard.press('Control+s');
-  const download = await waiting, value = JSON.parse(await readFile((await download.path())!, 'utf8')); await download.delete();
-  return { content: value.content, page: value.page, comments: value.comments };
+  const waiting = page.waitForEvent('download');
+  await page.keyboard.press('ControlOrMeta+s');
+  const download = await waiting;
+  try {
+    expect(download.suggestedFilename()).toMatch(/\.docx$/i);
+    const archive = await JSZip.loadAsync(await readFile((await download.path())!));
+    // Compare the actual document, section geometry and comments. ZIP
+    // timestamps and modified dates change independently of the model.
+    const content = await archive.file('word/document.xml')!.async('string');
+    expect(content).toContain('w:sectPr');
+    return { content, comments: await archive.file('word/comments.xml')?.async('string') };
+  } finally {
+    await download.delete();
+  }
 }
 export async function pointOnPage(viewport: Locator, paper: Locator) {
   const element = await paper.elementHandle();

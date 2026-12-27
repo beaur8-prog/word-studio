@@ -330,8 +330,18 @@ export default function AndroidApp() {
   const shortcuts = useRef<(event: KeyboardEvent) => void>(() => {});
   shortcuts.current = event => {
     if (tabletAPI.current && editing && !presentation) return;
-    if (!(event.ctrlKey || event.metaKey) || event.isComposing || composing || document.querySelector('dialog[open]')) return;
+    if (!(event.ctrlKey || event.metaKey) || event.isComposing || composing || event.defaultPrevented) return;
     const key = event.key.toLowerCase();
+    if (document.querySelector('dialog[open]')) {
+      // The system print sheet may return the hardware keyboard to the
+      // WebView one frame before focus returns to the HWP toolbar.
+      if (key === 'p' && (event.target === window || event.target === document.body || event.target === document) &&
+          document.querySelector('.hwp-reader[open]') && !document.querySelector('dialog[open]:not(.hwp-reader)')) {
+        event.preventDefault();
+        window.dispatchEvent(new Event('studio-native-print'));
+      }
+      return;
+    }
     if (presentation && key !== 'p') return;
     if (!['s', 'o', 'n', 'f', 'p'].includes(key)) return;
     event.preventDefault();

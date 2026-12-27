@@ -5,7 +5,7 @@ import type { UnderlinedSpaces } from './source-underlined-spaces';
 import { hwpLatinFont, hwpLatinFontAttribute } from '../hwp-latin-font';
 import { characterScaleProperty } from '../character-scale';
 import type { HwpLatinPaintRange } from './source-mixed-latin';
-import { hwpSingleBodyFace, hwpSourceSpacesAttribute, hwpSourceWrapAttribute, hwpWrapFingerprint, normalizeHwpWrapText, parseHwpSourceWrap, type HwpSourceOrigin } from '../hwp-text-advances';
+import { hwpCircledItem, hwpSingleBodyFace, hwpSourceSpacesAttribute, hwpSourceWrapAttribute, hwpWrapFingerprint, normalizeHwpWrapText, parseHwpSourceWrap, type HwpSourceOrigin } from '../hwp-text-advances';
 
 /** The native HTML bridge combines script-specific faces into a CSS fallback
  * list and emits the base size. Recover the source character shape's face
@@ -73,7 +73,8 @@ export function preserveHwpSourceSpaces(html: string, text: string, runs: readon
   if (readLines && text.length <= 20000 && !/[\uD800-\uDFFF\ufffc]/u.test(text)) {
     try {
       const stored = JSON.parse(readLines());
-      const lines = stored.lines as { textStart: number; width?: number }[] | undefined;
+      const lines = stored.lines as { textStart: number; width?: number; verticalPosition: number;
+        height: number; textHeight: number; spacing: number; baseline: number }[] | undefined;
       const positions = lines?.map(line => line.textStart);
       const uniformBody = allowSingleBodyFallback && origin && recordBodyWidth && positions?.length === 1 &&
         text.length <= 160 && !/<(?:u|s|b|strong|em|i|a|sup|sub)\b/i.test(html) &&
@@ -89,9 +90,22 @@ export function preserveHwpSourceSpaces(html: string, text: string, runs: readon
           const width = lines?.[0]?.width;
           const bodyWidth = recordBodyWidth && width !== undefined && width > 0 && width <= 10000 &&
             lines?.every(line => line.width === width) ? width : undefined;
+          // The last line of a mixed paragraph can have smaller type.
+          // Retain its advance only when every stored vertical position
+          // agrees with the preceding line's font and percentage leading.
+          const mixedBodyPitches = origin && bodyWidth && lines && lines.length >= 3 && lines.length <= 10 &&
+            lines.some(line => line.height < lines[0].height - .06) &&
+            lines.every((line, i) => line.height >= 4 && line.height <= lines[0].height && line.height <= 120 &&
+              Math.abs(line.height - line.textHeight) < .06 && line.baseline > 0 && line.baseline <= line.height &&
+              line.spacing > 0 && line.spacing <= line.height * 3 &&
+              Math.abs(line.spacing - line.height * lines[0].spacing / lines[0].height) < .06 &&
+              (!i || Math.abs(line.verticalPosition - lines[i - 1].verticalPosition -
+                lines[i - 1].height - lines[i - 1].spacing) < .06))
+            ? lines.map(line => line.height + line.spacing) : undefined;
           if (!uniformBody || bodyWidth)
             reference = ` ${hwpSourceWrapAttribute}="${escape(JSON.stringify({ fingerprint: hwpWrapFingerprint(text), ends,
-              ...(origin && { origin }), ...(bodyWidth && { bodyWidth }), ...(uniformBody && { singleBodyFallback: true }) }))}"`;
+              ...(origin && { origin }), ...(bodyWidth && { bodyWidth }), ...(mixedBodyPitches && { mixedBodyPitches }),
+              ...(uniformBody && { singleBodyFallback: true }) }))}"`;
         }
       }
     } catch { /* A natural fallback remains available without stored layout. */ }
@@ -161,7 +175,7 @@ export function nativeLineTypography(doc: Pick<HwpDocument, 'getCharShapeRuns' |
   if (end === length) return hwpWrapFingerprint(JSON.stringify(shape));
 }
 
-type BodyLineWitness = { continuedBody?: boolean; origin: HwpSourceOrigin; hanging: number; terminalBodyBottom?: number; tailRightMargin?: number; nativeSingle?: string; painted: readonly { y: number; charStart?: number }[] };
+type BodyLineWitness = { alignment?: 'left'; continuedBody?: boolean; pageCut?: number; origin: HwpSourceOrigin; hanging: number; terminalBodyBottom?: number; tailRightMargin?: number; nativeSingle?: string; painted: readonly { y: number; charStart?: number }[] };
 type ColumnPaintLine = { y: number; h: number; page: number; charStart?: number };
 
 /** Record a complete authored paragraph from one physical text area. The
@@ -172,7 +186,8 @@ function preserveHwpMeasuredLineEnds(html: string, text: string, readLines: () =
       !/^<p\b[^>]*>[\s\S]*<\/p>$/i.test(html) || /<(?!\/?(?:p|span|strong|b|i|em|u)\b)/i.test(html)) return html;
   const literal = hwpRunText(html);
   const normalized = normalizeHwpWrapText(literal);
-  if (!normalized || normalized !== normalizeHwpWrapText(text)) return html;
+  if (!normalized || normalized !== normalizeHwpWrapText(text) ||
+      body?.alignment === 'left' && (!hwpCircledItem(literal) || !hwpCircledItem(text))) return html;
   try {
     const { stored, controlCount, lines } = JSON.parse(readLines()) as {
       stored: boolean; controlCount: number;
@@ -181,10 +196,13 @@ function preserveHwpMeasuredLineEnds(html: string, text: string, readLines: () =
     const singleNative = lines?.length === 1 ? body?.nativeSingle : undefined;
     if (!stored || controlCount || !lines || (!singleNative && lines.length < 2) || lines.length > 80 || lines[0].textStart !== 0) return html;
     const width = lines[0].width;
+    const reset = body?.continuedBody && body.pageCut && Number.isInteger(body.pageCut) &&
+      body.pageCut > 0 && body.pageCut < lines.length && !body.terminalBodyBottom &&
+      lines[body.pageCut]?.verticalPosition === 0 && literal === text ? body.pageCut : -1;
     if (!(width > 0 && width <= 10000) ||
         lines.some((line, index) => line.width !== width || !Number.isInteger(line.textStart) ||
           line.textStart >= text.length || (index > 0 && (line.textStart <= lines[index - 1].textStart ||
-            line.verticalPosition <= lines[index - 1].verticalPosition)))) return html;
+            index !== reset && line.verticalPosition <= lines[index - 1].verticalPosition)))) return html;
     const ends = [...lines.slice(1).map(line => normalizeHwpWrapText(text.slice(0, line.textStart)).length), normalized.length];
     if (ends.some((end, index) => end <= (index ? ends[index - 1] : 0))) return html;
     const fingerprint = hwpWrapFingerprint(literal);
@@ -195,12 +213,15 @@ function preserveHwpMeasuredLineEnds(html: string, text: string, readLines: () =
     if (body) {
       const size = lines[0].height, pitch = size + lines[0].spacing;
       if (body.painted.length !== lines.length || !(size > 0 && pitch > size) ||
-          lines.some((line, i) => line.textStart !== body.painted[i].charStart ||
-            Math.abs(line.height - size) > .04 || Math.abs(line.textHeight - size) > .04 ||
-            Math.abs(line.height + line.spacing - pitch) > .04 ||
-            i > 0 && (body.continuedBody ? lines.length !== 2 ||
-              Math.abs(line.verticalPosition - lines[i - 1].verticalPosition - pitch) > .04 :
-              Math.abs(body.painted[i].y - body.painted[i - 1].y - pitch) > .2))) return html;
+          body.continuedBody && reset < 0 && lines.length !== 2) return html;
+      for (const [i, line] of lines.entries()) {
+        if (line.textStart !== body.painted[i].charStart || !Number.isFinite(line.verticalPosition) ||
+            !Number.isFinite(body.painted[i].y) || !(Math.abs(line.height - size) <= .04) ||
+            !(Math.abs(line.textHeight - size) <= .04) || !(Math.abs(line.height + line.spacing - pitch) <= .04)) return html;
+        if (!i || i === reset) continue;
+        if (body.continuedBody && Math.abs(line.verticalPosition - lines[i - 1].verticalPosition - pitch) > .04) return html;
+        if ((!body.continuedBody || reset > 0) && Math.abs(body.painted[i].y - body.painted[i - 1].y - pitch) > .2) return html;
+      }
       const earlier = previous && parseHwpSourceWrap(decode(previous[1]));
       // The new proof carries its own physical position. It must leave any
       // already supported HWP source measurement available as it was.
@@ -216,7 +237,9 @@ function preserveHwpMeasuredLineEnds(html: string, text: string, readLines: () =
       geometry = singleNative ? { ...earlier, authoredNativeLine: { ...witness,
         top: lines[0].verticalPosition, ascent: lines[0].baseline, typography: singleNative } }
         : body.tailRightMargin ? { ...earlier, authoredTailInk: { ...witness, rightMargin: body.tailRightMargin } }
-        : { ...earlier, authoredBodyLines: { ...witness, ...(terminalInk && { terminalInk }) } };
+        : { ...earlier, authoredBodyLines: { ...witness, ...(terminalInk && { terminalInk }),
+            ...(body.alignment && { alignment: body.alignment }),
+            ...(reset > 0 && { pageCut: { head: reset, offset: lines[reset].textStart } }) } };
     } else {
       geometry = { columnWidth: width };
       const [first, last] = lines;

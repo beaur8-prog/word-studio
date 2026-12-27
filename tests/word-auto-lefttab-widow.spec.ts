@@ -91,6 +91,10 @@ test('Word automatic line spacing protects widow splits after a manual left tab'
     await expect(target).toContainText('LINE3');
     await page.evaluate(async () => { await document.fonts.ready; });
     await expect.poll(() => target.evaluate(p => p.style.lineHeight.endsWith('px'))).toBe(true);
+    // The preceding case may already have two pages. Wait for the new
+    // paragraph's tab stop to be measured before reading its field position.
+    await expect.poll(() => target.locator('[data-docx-tab]').evaluate(tab =>
+      parseFloat((tab as HTMLElement).style.width))).toBeGreaterThan(0);
   };
 
   // Measure this four-line paragraph once. Font availability and rounding

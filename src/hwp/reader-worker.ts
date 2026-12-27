@@ -74,7 +74,7 @@ scope.onmessage = async ({ data }) => {
           result = { svg, text };
         }
       } else if (action === 'editable') {
-        const editable = editableHwp(document, progress, layoutMetadata, false, 0, true);
+        const editable = editableHwp(document, progress, layoutMetadata, false, 0, true, data.windowsMetrics === true);
         progress({ label: '변환한 본문과 그림을 편집 화면으로 보내는 중…' });
         const htmlBytes = new TextEncoder().encode(editable.html).buffer;
         result = { page: editable.page, warnings: editable.warnings, htmlBytes, originalPages: document.pageCount() }; transfer.push(htmlBytes);

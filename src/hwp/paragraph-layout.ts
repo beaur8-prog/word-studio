@@ -1,5 +1,5 @@
 import type { HwpBodyPictureFlow } from '../image-floating';
-import { hwpShortCellLabel, hwpWrapFingerprint, normalizeHwpWrapText, type HwpSourceWrap } from '../hwp-text-advances';
+import { hwpShortCellExpression, hwpShortCellLabel, hwpWrapFingerprint, normalizeHwpWrapText, type HwpSourceWrap } from '../hwp-text-advances';
 import type { HwpDocument } from '@rhwp/core';
 import { encodeHwpBodyLine, type HwpBodyLine, type HwpStoredMixedLinePair } from '../hwp-body-line';
 import type { CellPath } from './cell-content';
@@ -66,6 +66,34 @@ export function sourcePreciseColumnPitch(doc: HwpDocument, section: number, para
   } catch { return false; }
 }
 
+// With one explicit break per line, a paragraph that continues on the
+// next page can be measured as a single block. Require both pages to
+// preserve the same width, pitch, and stored character positions.
+export function sourceSplitBodyWidth(doc: HwpDocument, section: number, paragraph: number,
+  painted: readonly HwpPaintedLine[], font: number, pitch: number, hanging: number) {
+  if (painted.length < 2 || painted.length > 10 || !(hanging > 0 && pitch > font && font > 0)) return;
+  const first = painted[0].page;
+  if (painted.at(-1)!.page !== first + 1) return;
+  try {
+    const { stored, controlCount, lines } = JSON.parse(doc.getParagraphLineMetrics(section, paragraph, '[]')) as
+      { stored: boolean; controlCount: number; lines: (StoredCellLine & { width: number })[] };
+    if (!stored || controlCount || lines?.length !== painted.length || lines[0].textStart !== 0) return;
+    const width = lines[0].width;
+    if (!(width > hanging * 2 && width < 10000)) return;
+    const papers = [first, first + 1].map(page => JSON.parse(doc.getPageInfo(page)));
+    if (!papers.every(p => p.columns?.length === 1 && Math.abs(p.bodyRight - p.bodyLeft - width) < .15)) return;
+    if (lines.every((line, i) => {
+      const ink = painted[i], previous = painted[i - 1];
+      return line.textStart === ink.charStart && Math.abs(line.width - width) < .05 &&
+        Math.abs(line.height - font) < .05 && Math.abs(line.textHeight - font) < .05 &&
+        Math.abs(ink.h - font) < .15 && Math.abs(line.height + line.spacing - pitch) < .05 &&
+        (!previous || line.textStart > lines[i - 1].textStart &&
+          (ink.page === previous.page ? Math.abs(ink.y - previous.y - pitch) < .15 :
+            ink.page === previous.page + 1 && Math.abs(ink.y - papers[1].marginTop - papers[1].marginHeader) < .15));
+    })) return width - hanging;
+  } catch { /* Unavailable line metrics leave the original spacing intact. */ }
+}
+
 /** Keep native paragraph policy separate from rendered font spacing. Word's
  * omitted autoSpaceDE/DN defaults enable extra East Asian/Latin/number gaps. */
 export function paragraphAutoSpace(tag: string, properties: Record<string, any>): string {
@@ -110,7 +138,7 @@ export function sourceInitialTableLead(doc: HwpDocument, table: { index: number;
  * row even when the logical control starts that paragraph. Only project the
  * text first when its native baseline and the first row share that seam. */
 export function sourceHostBeforeFloatingTable(doc: HwpDocument, section: number, paragraph: number, control: number,
-  pitches: ReadonlyMap<string, number>): boolean {
+  pitches: ReadonlyMap<string, number>, definitions = 0): boolean {
   const key = `${section}:${paragraph}`;
   const page = pitches.get(`page:${key}`), y = pitches.get(`top:${key}`);
   if (page === undefined || y === undefined || pitches.get(`lines:${key}`) !== 1) return false;
@@ -118,9 +146,11 @@ export function sourceHostBeforeFloatingTable(doc: HwpDocument, section: number,
   if (props.treatAsChar || props.hasCaption || props.vertRelTo !== 'Para' || props.vertAlign !== 'Top' ||
     props.textWrap !== 'TopAndBottom' || !(props.vertOffset > 0)) return false;
   const { stored, controlCount, lines, tables } = JSON.parse(doc.getParagraphLineMetrics(section, paragraph, '[]'));
-  if (!stored || controlCount !== 1 || lines?.length !== 1 || tables?.length !== 1 || tables[0].inline) return false;
+  if (!stored || controlCount !== 1 + definitions || lines?.length !== 1 || tables?.length !== 1 || tables[0].inline ||
+      definitions && (paragraph !== 0 || control !== definitions || tables[0].index !== control)) return false;
   const { baseline, height, verticalPosition } = lines[0];
-  const boxes = JSON.parse(doc.getTableCellBboxes(section, paragraph, control)) as { pageIndex: number; y: number }[];
+  const boxes = JSON.parse(doc.getTableCellBboxes(section, paragraph, control)) as
+    { pageIndex: number; cellIdx: number; row: number; y: number }[];
   const first = boxes[0];
   if (!first || first.pageIndex !== page) return false;
   const source = JSON.parse(doc.getPageInfo(page)), gap = first.y - y;
@@ -129,8 +159,23 @@ export function sourceHostBeforeFloatingTable(doc: HwpDocument, section: number,
   const intact = boxes.every(box => box.pageIndex === page && box.y >= first.y - .1) &&
     gap >= height - .1 && gap <= height + lines[0].spacing + .1 &&
     Math.abs(gap - props.vertOffset / 75 - tables[0].outerTop) <= .15;
-  const continued = boxes.some(box => box.pageIndex > page) && gap >= baseline - .1 && gap <= height + .1;
-  return source.columns?.length === 1 && baseline > 0 && height >= baseline && (intact || continued) &&
+  // In some questionnaires the table control precedes the question in
+  // the stream. Its first painted row follows the question and its copy
+  // on the next sheet confirms that both belong to the same grid.
+  const repeated = !definitions && props.horzRelTo === 'Column' && props.repeatHeader &&
+    !props.allowOverlap && props.restrictInPage && Number(props.pageBreak) === 2 &&
+    tables[0].index === control && !pitches.has('cross-page:' + key) &&
+    first.row === 0 && gap > height && gap <= height + lines[0].spacing + baseline + .15 &&
+    Math.abs(gap - props.vertOffset / 75 - tables[0].outerTop) <= .15 &&
+    boxes.every(b => b.pageIndex > page || b.pageIndex === page && b.y >= first.y - .1) &&
+    boxes.some(b => b.pageIndex === page + 1 && b.row === 0 && b.cellIdx === first.cellIdx);
+  // A section title can be followed by a multi-page table within the
+  // leading of the title. The first row must match the paragraph offset.
+  const continued = boxes.some(box => box.pageIndex > page) &&
+    (definitions ? gap >= height - .1 && gap <= height + lines[0].spacing + .1 &&
+      props.horzRelTo === 'Column' && Math.abs(gap - props.vertOffset / 75) <= .15 :
+      gap >= baseline - .1 && gap <= height + .1);
+  return source.columns?.length === 1 && baseline > 0 && height >= baseline && (intact || repeated || continued) &&
     Math.abs(y - source.marginTop - source.marginHeader - verticalPosition) <= .15;
 }
 
@@ -343,19 +388,40 @@ export function sourceTerminalEmptyLine(doc: HwpDocument, section: number, parag
   const previous = `${section}:${paragraph - 1}`, next = `${section}:${paragraph + 1}`;
   const page = pitches.get(`page:${key}`), y = pitches.get(`top:${key}`), previousY = pitches.get(`top:${previous}`);
   if (page === undefined || y === undefined || previousY === undefined || pitches.get(`page:${previous}`) !== page ||
-      pitches.get(`page:${next}`) !== page + 1 || Math.abs(y - previousY - base) > .12 ||
+      pitches.get(`page:${next}`) !== page + 1 ||
       !(font > 0 && percent > 100 && percent <= 200 && base > font)) return null;
   try {
-    // Require a continuous same-pitch empty run leading into real body text
-    // on the next page. A separate space at an object or another empty first
-    // line lacks the uninterrupted native flow observed here.
-    if (doc.getParagraphLength(section, paragraph - 1) || !doc.getParagraphLength(section, paragraph + 1)) return null;
+    if (!doc.getParagraphLength(section, paragraph + 1)) return null;
     const info = JSON.parse(doc.getPageInfo(page)), nextPage = JSON.parse(doc.getPageInfo(page + 1));
     const bottom = Number(info.height) - Number(info.marginBottom) - Number(info.marginFooter);
     const nextTop = Number(nextPage.marginTop) + Number(nextPage.marginHeader);
     if (info.columns?.length !== 1 || nextPage.columns?.length !== 1 ||
       !(Math.abs((pitches.get(`top:${next}`) ?? NaN) - nextTop) < .12 &&
         y + font <= bottom + .1 && y + base > bottom + .5)) return null;
+    // The source can end a page with a single blank after a paragraph
+    // of a different size. Its type fits but its remaining leading does
+    // not. Require an uninterrupted line grid through the blank and a
+    // fresh start at the next body's top, without a manual page break.
+    if (doc.getParagraphLength(section, paragraph - 1)) {
+      if (pitches.has(`cross-page:${previous}`)) return null;
+      const [before, blank, after] = [paragraph - 1, paragraph, paragraph + 1].map(i =>
+        JSON.parse(doc.getParagraphLineMetrics(section, i, '[]')));
+      const first = before.lines?.[0], last = before.lines?.at(-1), line = blank.lines?.[0], following = after.lines?.[0];
+      const bodyTop = Number(info.marginTop) + Number(info.marginHeader);
+      if (![before, blank, after].every(p => p.stored && !p.controlCount && p.lines?.length) ||
+          blank.lines.length !== 1 || line.textStart !== 0 || !last || last.height <= 0 ||
+          !Number.isFinite(last.spacing) || last.spacing < 0 || line.width !== last.width ||
+          !(Math.abs(first.verticalPosition + bodyTop - previousY) <= .12 &&
+            Math.abs(line.verticalPosition + bodyTop - y) <= .12 &&
+            Math.abs(line.verticalPosition - last.verticalPosition - last.height - last.spacing) <= .1 &&
+            Math.abs(following.verticalPosition) <= .1 &&
+            Math.abs(line.height - font) <= .08 && Math.abs(line.textHeight - font) <= .08 &&
+            Math.abs(line.height + line.spacing - base) <= .08)) return null;
+      const followingProperties = JSON.parse(doc.getParaPropertiesAt(section, paragraph + 1));
+      if (followingProperties.pageBreakBefore || followingProperties.spacingBefore) return null;
+      return { percent, font, base, empty: true };
+    }
+    if (Math.abs(y - previousY - base) > .12) return null;
     for (const index of [paragraph - 1, paragraph]) {
       const { stored, controlCount, lines } = JSON.parse(doc.getParagraphLineMetrics(section, index, '[]'));
       if (!stored || controlCount || lines?.length !== 1) return null;
@@ -788,7 +854,7 @@ export function sourceInlineColumnTableIndent(doc: HwpDocument, section: number,
   if (column) return margin;
 }
 
-export type HwpPaintedLine = { y: number; h: number; page: number; charStart?: number; shortLabelInk?: number };
+export type HwpPaintedLine = { y: number; h: number; page: number; charStart?: number; shortLabelInk?: number; tabEnds?: number[] };
 type StoredCellLine = { verticalPosition: number; textStart: number; height: number; textHeight: number; spacing: number };
 export const sourceCellBoundsTolerance = .16;
 
@@ -818,7 +884,7 @@ export function sourceLinePitches(doc: HwpDocument, splitCellLines?: Map<string,
     if (!run.text?.trim()) {
       // The source layer still gives leading spaces a horizontal origin.
       // Keep it separately from the column planner's first visible run.
-      if (run.parentParaIdx === undefined && run.charStart === 0 && Number.isFinite(run.x) &&
+      if (run.charStart === 0 && Number.isFinite(run.x) &&
           page === pitches.get(`page:${key}`) && run.y === pitches.get(`top:${key}`) && !pitches.has(`leading-x:${key}`))
         pitches.set(`leading-x:${key}`, run.x);
       continue;
@@ -845,9 +911,15 @@ export function sourceLinePitches(doc: HwpDocument, splitCellLines?: Map<string,
     if (!previous || previous.page !== page || Math.abs(previous.y - run.y) > Math.min(previous.h, run.h) * .45) {
       const line: HwpPaintedLine = { y: run.y, h: run.h, page, charStart: run.charStart };
       if (!previous && run.parentParaIdx !== undefined && run.charStart === 0 &&
-          hwpShortCellLabel(run.text) && Number.isFinite(run.w) && run.w > 0) line.shortLabelInk = run.w;
+          (hwpShortCellLabel(run.text) || hwpShortCellExpression(run.text)) && Number.isFinite(run.w) && run.w > 0) line.shortLabelInk = run.w;
       group.push(line);
     } else if (previous.shortLabelInk !== undefined) delete previous.shortLabelInk;
+    if (run.parentParaIdx !== undefined && typeof run.text === 'string' && run.text.includes('\t') && Array.isArray(run.charX) &&
+        run.charX.length === run.text.length + 1 && group.length === 1) {
+      const tabs = group[0].tabEnds ??= [];
+      for (let i = 0; i < run.text.length && tabs.length < 100; i++)
+        if (run.text[i] === '\t') tabs.push(run.x + run.charX[i + 1]);
+    }
     lines.set(key, group);
   }
   for (const [key, group] of lines) {
@@ -882,7 +954,7 @@ export function sourceLinePitches(doc: HwpDocument, splitCellLines?: Map<string,
 }
 
 function sourceCellBeforeOnPage(doc: HwpDocument, address: [number, number, number, number],
-  pitches: Map<string, number>, page: number, count: number) {
+  pitches: Map<string, number>, page: number, count: number, singleLines = false) {
   const [section, paragraph, controlIndex, cellIndex] = address;
   if (count < 2) return;
   let position = 0, terminalHeight = 0, paintedOrigin: number | undefined;
@@ -892,8 +964,9 @@ function sourceCellBeforeOnPage(doc: HwpDocument, address: [number, number, numb
     if (pitches.get(`page:${key}`) !== page) return;
     const properties = JSON.parse(doc.getCellParaPropertiesAt(...address, index));
     const gap = Number(properties.spacingBefore) / 2;
-    if (!(gap > 0 && Number.isFinite(gap)) || Number(properties.spacingAfter) !== 0 ||
-        properties.headType !== 'None' || properties.lineSpacingType !== 'Percent') return;
+    if (singleLines && index === 0 ? gap !== 0 : !(gap > 0 && Number.isFinite(gap))) return;
+    if (Number(properties.spacingAfter) !== 0 || properties.headType !== 'None' ||
+        properties.lineSpacingType !== 'Percent') return;
     const path = JSON.stringify([{ controlIndex, cellIndex, cellParaIndex: index }]);
     const { stored, controlCount, lines } = JSON.parse(doc.getParagraphLineMetrics(section, paragraph, path)) as
       { stored: boolean; controlCount: number; lines: StoredCellLine[] };
@@ -901,10 +974,11 @@ function sourceCellBeforeOnPage(doc: HwpDocument, address: [number, number, numb
     const font = Number(JSON.parse(doc.getCellCharPropertiesAt(...address, index, 0)).fontSize) / 75;
     const advance = physicalLineHeight(properties, { fontSize: font * 75 });
     const paintedTop = pitches.get(`top:${key}`);
-    if (!(font > 0 && advance >= font) || paintedTop === undefined ||
+    if (!(font > 0 && (singleLines ? lines.length === 1 && advance > 0 : advance >= font)) || paintedTop === undefined ||
         !(Math.abs((pitches.get(`height:${key}`) ?? NaN) - font) <= .1) ||
         (lines.length > 1 && !(Math.abs((pitches.get(key) ?? NaN) - advance) <= .1))) return;
     position += gap;
+    if (singleLines && position < terminalHeight - .1) return;
     paintedOrigin ??= paintedTop - lines[0].verticalPosition;
     if (!(Math.abs(paintedTop - paintedOrigin - position) <= .1)) return;
     for (const [lineIndex, line] of lines.entries()) {
@@ -955,6 +1029,19 @@ export function sourceIntactCellBefore(doc: HwpDocument, address: [number, numbe
   pitches: Map<string, number>, page: number, innerHeight: number): number[] | undefined {
   const result = sourceCellBeforeOnPage(doc, address, pitches, page, doc.getCellParagraphCount(...address));
   return result && Math.abs(result.terminalHeight - innerHeight) <= .1 ? result.before : undefined;
+}
+
+/** A percentage below 100 can be intentional between individual labels
+ * when each following paragraph supplies its own extra before-spacing.
+ * Require all line origins and the complete cell to account for the gaps. */
+export function sourceCompactLabelGaps(doc: HwpDocument, address: [number, number, number, number],
+  pitches: Map<string, number>, box: { pageIndex: number; y: number; h: number }, top: number, bottom: number) {
+  const count = doc.getCellParagraphCount(...address);
+  if (count < 2 || count > 12) return;
+  const result = sourceCellBeforeOnPage(doc, address, pitches, box.pageIndex, count, true);
+  if (result && result.paintedOrigin >= box.y + top - .2 &&
+      result.paintedOrigin + result.terminalHeight <= box.y + box.h - bottom + .2)
+    return result.before.map(gap => Math.round(gap * 15) / 15);
 }
 
 /** An inline table can occupy the second fragment without a painted paragraph

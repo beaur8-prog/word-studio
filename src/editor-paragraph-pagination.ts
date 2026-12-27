@@ -1,8 +1,22 @@
 import type { EditorView } from '@tiptap/pm/view';
 import { Decoration } from '@tiptap/pm/view';
+import { measuredHwpPageCut } from './hwp-page-cut';
 import { measureParagraphLines } from './editor-lines';
 import { wordWidowSplitBounds } from './word-keep-policy';
 import { keepShortWordParagraphTogether, paragraphPrefixHeight, paragraphTextOffset } from './paragraph-fragments';
+
+// A gap at the start of a paragraph is a sibling of both blocks.
+// Their margins can collapse during measurement, but the visible
+// spacer separates them again. Count that shared space only once.
+function collapsedParagraphSpace(paragraph: HTMLElement, scale: number) {
+  let prior = paragraph.previousElementSibling;
+  while (prior?.matches('.pagination-cell-gap.ProseMirror-widget')) prior = prior.previousElementSibling;
+  if (!(prior instanceof HTMLParagraphElement) || !(paragraph instanceof HTMLParagraphElement) || !(scale > 0)) return 0;
+  const above = parseFloat(getComputedStyle(prior).marginBottom), below = parseFloat(getComputedStyle(paragraph).marginTop);
+  if (!(above > 0 && below > 0)) return 0;
+  const measured = (paragraph.getBoundingClientRect().top - prior.getBoundingClientRect().bottom) / scale;
+  return Math.abs(measured - Math.max(above, below)) < .1 ? Math.min(above, below) : 0;
+}
 
 /** Continue ordinary body text at the same line boundaries used by print.
  * Widgets affect the view only; the paragraph and undo history stay intact. */
@@ -79,14 +93,32 @@ export function paginateParagraph(view: EditorView, paragraph: HTMLElement, g: {
     page++;
     if (line.bottom - line.top + (line.before || 0) + (line.after || 0) + reserve() > g.height - g.top - g.bottom + .5) return null;
     references.push(...here.map(ref => ({ id: ref.id, page })));
-    const pos = line.pos();
+    let pos = line.pos();
+    if (index) {
+      const cut = measuredHwpPageCut(paragraph, page, lines.length, g.scale);
+      if (cut && cut.head === index) {
+        const start = view.posAtDOM(paragraph, 0), offset = start + cut.offset;
+        if (offset > lines[index - 1].pos()) {
+          pos = offset;
+          if (cut.style) {
+            const node = view.state.doc.nodeAt(start - 1);
+            if (!node) return null;
+            decorations.push(Decoration.node(start - 1, start - 1 + node.nodeSize,
+              { 'data-word-cell-scale-hanging': 'true', style: cut.style }, { hwpScaleNode: node }));
+            signatures.push(`scale:${start}:${cut.style}`);
+          }
+        }
+      }
+    }
+    const uncollapsed = !index && pos === view.posAtDOM(paragraph, 0) - 1 ? collapsedParagraphSpace(paragraph, g.scale) : 0;
+    const spacerHeight = Math.max(0, gap - uncollapsed);
     decorations.push(Decoration.widget(pos, () => {
       const spacer = document.createElement('span'); spacer.className = 'pagination-cell-gap';
       spacer.contentEditable = 'false'; spacer.setAttribute('aria-hidden', 'true');
-      spacer.style.cssText = `display:block;height:${gap}px;line-height:0;pointer-events:none`;
+      spacer.style.cssText = `display:block;height:${spacerHeight}px;line-height:0;pointer-events:none`;
       return spacer;
-    }, { side: -1, key: `paragraph-gap-${pos}-${gap}`, ignoreSelection: true }));
-    signatures.push(`paragraph:${pos}:${gap}`); extra += gap;
+    }, { side: -1, key: `paragraph-gap-${pos}-${spacerHeight}`, ignoreSelection: true }));
+    signatures.push(`paragraph:${pos}:${gap}:${spacerHeight}`); extra += gap;
   }
   return { decorations, signatures, extra, references };
 }

@@ -43,6 +43,19 @@ test('witnessed HWP row spacing and inline pair preserve three logical tables th
     const loaded = await importFile(new File([root.innerHTML], 'related.html'));
     let doc = { ...loaded.document, content: parseDocumentHtml(loaded.html) };
 
+    const surface = document.querySelector<HTMLElement>('.document-stack .ProseMirror')!;
+    const editor = (surface as HTMLElement & { editor: import('@tiptap/core').Editor }).editor;
+    async function inspectPair() {
+      for (let i = 0; i < 8; i++) await new Promise(requestAnimationFrame);
+      const [previous, left, right] = [...surface.querySelectorAll('table')];
+      const a = left.getBoundingClientRect(), b = right.getBoundingClientRect();
+      return {
+        paired: surface.querySelectorAll('.hwp-pair-left,.hwp-pair-right').length,
+        sideBySide: a.right < b.left && Math.abs(a.top - b.top) < 2,
+        margin: previous.rows[1].cells[0].querySelector('p')!.style.marginTop,
+        text: right.textContent,
+      };
+    }
     const states = [];
     for (const stage of [0, 1, 2]) {
       const model = document.createElement('div');
@@ -70,7 +83,12 @@ test('witnessed HWP row spacing and inline pair preserve three logical tables th
         probe(copy => { copy.querySelectorAll('table')[2].style.marginLeft = '245px'; }),
       ];
       const untouched = !model.querySelector('[data-hwp-related-print-group]') && model.querySelectorAll('table').length === 3;
-      states.push({ snapshot, positive, altered, untouched });
+      editor.chain().setMeta('addToHistory', false).setContent(doc.content).run();
+      const live = await inspectPair();
+      const target = surface.querySelectorAll('table')[2].querySelector('p')!;
+      editor.view.dispatch(editor.state.tr.insertText('X', editor.view.posAtDOM(target, 0)).setMeta('addToHistory', false));
+      const edited = await inspectPair();
+      states.push({ snapshot, positive, altered, untouched, live, edited });
       if (stage < 2) {
         const reopened = await importFile(new File([await exportDocx(doc)], 'related.docx'));
         doc = { ...reopened.document, content: parseDocumentHtml(reopened.html) };
@@ -88,5 +106,8 @@ test('witnessed HWP row spacing and inline pair preserve three logical tables th
     expect(result.positive).toEqual({ group: ['Left original', 'Right original'], margins: Array(4).fill('14px'), br: 1 });
     expect(result.altered.every(candidate => !candidate.group.length && !candidate.margins.includes('14px'))).toBe(true);
     expect(result.untouched).toBe(true);
+    expect(result.live).toEqual({ paired: 2, sideBySide: true, margin: '14px', text: 'Right original' });
+    expect(result.edited).toMatchObject({ paired: 0, sideBySide: false, text: 'XRight original' });
+    expect(result.edited.margin).not.toBe('14px');
   }
 });

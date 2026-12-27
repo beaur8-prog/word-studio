@@ -84,22 +84,23 @@ test('recover a source line only in a fixed cell with room for the painted glyph
   expect(rows.filter(row => !row.applied).every(row => row.after === row.before)).toBe(true);
 });
 
-test('an editable source caption keeps its click target and releases the line on edit', async ({ page }) => {
+for (const header of [false, true]) test(`an editable source ${header ? 'header' : 'caption'} keeps its click target and releases the line on edit`, async ({ page }) => {
   await page.goto('/');
   const editor = page.getByRole('textbox', { name: '문서 편집 영역', exact: true });
   await editor.waitFor();
-  const literal = 'ABCD EFGH IJKLMN XY';
+  const literal = header ? 'A B' : 'ABCD EFGH IJKLMN XY';
   await page.evaluate(text => document.fonts.load('12px "Studio Text"', text).then(() => {}), literal);
-  await editor.evaluate((root, { literal, fingerprint, end }) => {
+  await editor.evaluate((root, { literal, fingerprint, end, header }) => {
     const view = (root as HTMLElement & { editor: import('@tiptap/core').Editor }).editor;
-    const proof = JSON.stringify({ fingerprint, ends: [end], singleCellLine: true,
-      cellWidth: { outer: 139, text: 132 } }).replace(/"/g, '&quot;');
-    view.chain().setMeta("addToHistory", false).setContent(`<table data-word-table-layout="fixed" style="width:139px;table-layout:fixed">
-      <tbody><tr><td colwidth="139" style="padding:0 3.5px;">
-        <p style="margin:0;line-height:18px">heading</p>
-        <p data-hwp-source-wrap="${proof}" style="margin:0;text-align:center;line-height:18px;font-family:Studio Text;font-size:12px">${literal}</p>
-      </td></tr></tbody></table>`).run();
-  }, { literal, fingerprint: hwpWrapFingerprint(literal), end: normalizeHwpWrapText(literal).length });
+    const tag = header ? 'th' : 'td', width = header ? 47 : 139;
+    const proof = JSON.stringify({ fingerprint, ends: [end], [header ? 'singleHeaderLine' : 'singleCellLine']: true,
+      cellWidth: { outer: width, text: width - 7 } }).replace(/"/g, '&quot;');
+    view.chain().setMeta("addToHistory", false).setContent(`<table data-word-table-layout="fixed" style="width:${width}px;table-layout:fixed">
+      <tbody><tr><${tag} colwidth="${width}" style="padding:0 3.5px;">
+        ${header ? '' : '<p style="margin:0;line-height:18px">heading</p>'}
+        <p data-hwp-source-wrap="${proof}" style="margin:0;text-align:center;line-height:${header ? '31' : '18'}px;font-family:Studio Text;font-size:${header ? '24' : '12'}px">${literal}</p>
+      </${tag}></tr></tbody></table>`).run();
+  }, { literal, fingerprint: hwpWrapFingerprint(literal), end: normalizeHwpWrapText(literal).length, header });
   const caption = editor.locator('p[data-hwp-source-wrap]');
   await expect(caption).toHaveAttribute('data-hwp-editor-single-cell-line', 'true');
   await expect(caption).toHaveText(literal);
@@ -113,7 +114,7 @@ test('an editable source caption keeps its click target and releases the line on
     const box = range.getBoundingClientRect();
     const edge = node.parentElement!.getBoundingClientRect().right;
     return { pen: tiptap.editor.view.posAtDOM(last, last.length),
-      x: box.left + box.width * .7, y: (box.top + box.bottom) / 2, edge };
+      x: box.right - Math.min(2, box.width * .3), y: (box.top + box.bottom) / 2, edge };
   });
   expect(head.edge - head.x).toBeLessThan(5);
   await page.mouse.move(head.x, head.y);
@@ -179,9 +180,14 @@ test('a multiline hanging cell restores the painted ends only while the text and
     const root = document.createElement('div');
     document.body.append(root);
     const label = 'ABCDEFGH IJKLMNOP QRSTUVWX YZabcdef';
+    // Windows and macOS use different default monospace faces. Set the
+    // test column between the natural and the 80% two-line widths.
+    const metric = document.createElement('canvas').getContext('2d')!;
+    metric.font = '16px monospace';
+    const line = metric.measureText('ABCDEFGH IJKLMNOP').width;
     try {
       return ['source', 'edited', 'width', 'ends', 'indent', 'already fits', 'fixed height'].map(mode => {
-        const width = mode === 'already fits' ? 196 : 155;
+        const width = Math.round(line * (mode === 'already fits' ? 1.12 : .9)) + 12;
         root.innerHTML = '<table style="table-layout:fixed;border-collapse:collapse"><colgroup><col></colgroup>' +
           '<tbody><tr><td style="padding:1px 2px;border:0;height:64px"><p style="margin:0;height:14px">A</p>' +
           '<p style="margin:0 0 0 8px;text-indent:-8px;text-align:left;font:16px/20px monospace">' +

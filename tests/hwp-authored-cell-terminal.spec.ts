@@ -90,3 +90,50 @@ test('DOCX half-twip tracking keeps a witnessed two-run line editable at its wra
   expect(variants.map(x => x.tracking)).toEqual([[-14,null], [null,null], [null,null], [null,null], [null,null], [null,null]]);
   expect(variants.every(x => x.sourceRestored)).toBe(true);
 });
+
+test('a scaled one-line cell sheds only mixed-font leading in the editor and releases its height on edit', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.locator('.document-stack .ProseMirror').evaluate(async element => {
+    const { hwpWrapFingerprint } = await import('/src/hwp-text-advances.ts');
+    const { documentScale } = await import('/src/document-scale.ts');
+    const editor = (element as HTMLElement & { editor: import('@tiptap/core').Editor }).editor;
+    const file = 'url("/src/assets/fonts/texgyreadventor-regular.otf")';
+    const high = new FontFace('Cell High', file, { ascentOverride: '115%', descentOverride: '30%', lineGapOverride: '0%' });
+    const low = new FontFace('Cell Low', file, { ascentOverride: '78%', descentOverride: '22%', lineGapOverride: '0%' });
+    try {
+      for (const font of [high, low]) { document.fonts.add(font); await font.load(); }
+      const p = () => element.querySelector('td > p')!;
+      const write = async (width: number, minimum = 32) => {
+        const proof = '2 Percent 14 20 14 14 ' + hwpWrapFingerprint('649 Test') + ' ' + width + ' ' + minimum;
+        const html = '<table style="table-layout:fixed;width:200px"><tbody><tr style="height:32px">' +
+          '<td colwidth="200" style="padding:8px 1px;vertical-align:top;border:0">' +
+          '<p data-exact-line-height="true" data-hwp-cell-line="' + proof + '" style="font-size:14px;line-height:14px;margin:0">' +
+          '<span style="font-family:Cell High;font-size:14px;--word-character-scale:95">649 </span>' +
+          '<span style="font-family:Cell Low;font-size:14px;--word-character-scale:95">Test</span></p></td></tr></tbody></table>';
+        editor.chain().setMeta('addToHistory', false).setContent(html).run();
+        for (let i = 0; i < 7; i++) await new Promise(requestAnimationFrame);
+        return p().hasAttribute('data-hwp-editor-terminal');
+      };
+      const resized = await write(140);
+      const cell = p().parentElement!, width = cell.getBoundingClientRect().width / documentScale(cell);
+      const tooShort = await write(width, 38);
+      const present = await write(width);
+      const height = (p() as HTMLElement).style.height;
+      const saved = document.createElement('div');
+      saved.innerHTML = editor.getHTML();
+      const stored = saved.querySelector('td > p')!.getAttribute('data-hwp-cell-line');
+      const savedHeight = saved.querySelector<HTMLElement>('td > p')!.style.height;
+      const start = editor.view.posAtDOM(p().firstChild!, 0);
+      editor.view.dispatch(editor.state.tr.insertText('x', start));
+      const released = (p() as HTMLElement).style.height;
+      for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame);
+      return { resized, tooShort, present, height, savedHeight, stored, released, after: (p() as HTMLElement).style.height };
+    } finally {
+      document.fonts.delete(high);
+      document.fonts.delete(low);
+    }
+  });
+  expect(result).toMatchObject({ resized: false, tooShort: false, present: true,
+    height: '14px', savedHeight: '', released: '', after: '' });
+  expect(result.stored).toMatch(/^2 Percent /);
+});

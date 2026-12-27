@@ -50,6 +50,15 @@ for (const mode of ['original', 'text', 'width', 'scale', 'top-level'] as const)
       for (let stage = 0; stage < stageCount; stage++) {
         const loaded = await importFile(new File([current], 'nested.docx'));
         const doc = { ...loaded.document, content: parseDocumentHtml(loaded.html) };
+        const surface = document.querySelector<HTMLElement>('.document-stack .ProseMirror')!;
+        const editor = (surface as HTMLElement & { editor: import('@tiptap/core').Editor }).editor;
+        editor.chain().setMeta('addToHistory', false).setContent(doc.content).run();
+        const target = () => [...surface.querySelectorAll<HTMLParagraphElement>('td > p')]
+          .find(p => p.textContent?.startsWith(literal))!;
+        const hanging = () => target().dataset.wordCellScaleHanging === 'true';
+        const live = hanging();
+        editor.view.dispatch(editor.state.tr.insertText('!', editor.view.posAtDOM(target(), 0) + 1).setMeta('addToHistory', false));
+        const released = !surface.querySelector('[data-word-cell-scale-hanging]');
         const html = generateHTML(doc.content, editorExtensions);
         const result = await createPrintLayout(html, doc.page, undefined, undefined, wordLayoutOptions(doc));
         try {
@@ -59,7 +68,7 @@ for (const mode of ['original', 'text', 'width', 'scale', 'top-level'] as const)
           const cell = p.parentElement!.getBoundingClientRect(), range = document.createRange();
           range.selectNodeContents(p);
           const boxes = [...range.getClientRects()].filter(r => r.width > 0 && r.height > 0);
-          stages.push({ literal: p.textContent, breaks: p.querySelectorAll('br').length,
+          stages.push({ live, released, literal: p.textContent, breaks: p.querySelectorAll('br').length,
             lines: [...p.children].filter(child => child.tagName !== 'BR').map(child => norm(child.textContent ?? '').length),
             transform: getComputedStyle(p).transform,
             contained: boxes.every(r => r.left >= cell.left && r.right <= cell.right) });
@@ -74,6 +83,8 @@ for (const mode of ['original', 'text', 'width', 'scale', 'top-level'] as const)
     for (const stage of result.stages) {
       expect(stage.literal).toBe(mode === 'text' ? literal + '!' : literal);
       expect(stage.breaks).toBe(mode === 'original' ? 1 : 0);
+      expect(stage.live).toBe(mode === 'original');
+      expect(stage.released).toBe(true);
       if (mode === 'original') {
         expect(stage.transform).toContain('0.6');
         expect(stage.contained).toBe(true);
