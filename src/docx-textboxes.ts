@@ -290,7 +290,7 @@ export async function prepareTextBoxes(zip:JSZip,body:Document,pages:PageSetting
     frames.every(item => !item.frame.drawingGroup && (item.frame.position === 'floating' || frames.length === 1));
   container.before(bookmark,end);container.remove();records.push({marker,frames,generatedCarrier});
  }
- return {count:records.reduce((n,r)=>n+r.frames.length,0),decorate(html:string) {
+ return {solidColor:palette.solidColor,count:records.reduce((n,r)=>n+r.frames.length,0),decorate(html:string) {
   const template=document.createElement('template');template.innerHTML=html;const last=new Map<Element,Element>();
   for(const record of records) {
    const marker=Array.from(template.content.querySelectorAll('[data-docx-bookmark]')).find(e=>e.getAttribute('data-docx-bookmark')===record.marker);

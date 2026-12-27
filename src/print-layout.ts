@@ -55,7 +55,7 @@ import { applyFloatingLayout, positionPaperImagesInPrintColumns } from './floati
 import { layoutWordParagraphBottomBorders } from './word-paragraph-border-layout';
 import { layoutParagraphBorderBoxes } from './paragraph-border-box-layout';
 import { imageOutsidePaper, imageFloating } from './image-floating';
-import { layoutFurnitureImages, storyExtraSpace, tableStoryExtent } from './furniture-layout';
+import { layoutFurnitureImages, layoutStoryTabs, storyExtraSpace, tableStoryExtent } from './furniture-layout';
 import { layoutTableAnchors, tableAnchor } from './table-anchor';
 import { layoutHwpBottomTableLines } from './hwp-bottom-table-lines';
 import { paragraphFitBottom } from './paragraph-fit';
@@ -1156,7 +1156,14 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
       && !last.querySelector('.print-content img,.print-content table,.print-content hr,.print-content [data-print-keep-trailing],.print-footnotes [data-document-note]')) {
       last.remove(); pageNumber--; last = host.querySelector<HTMLElement>('.print-page:last-child');
     }
-    for (const field of host.querySelectorAll<HTMLElement>('[data-page-number="NUMPAGES"]')) field.textContent = String(pageNumber);
+    const changedStories = new Set<HTMLElement>();
+    for (const field of host.querySelectorAll<HTMLElement>('[data-page-number="NUMPAGES"]')) {
+      if (field.textContent === String(pageNumber)) continue;
+      field.textContent = String(pageNumber);
+      const story = field.closest<HTMLElement>('.document-furniture');
+      if (story?.querySelector('[data-docx-tab]')) changedStories.add(story);
+    }
+    for (const story of changedStories) layoutStoryTabs(story);
     for (const field of host.querySelectorAll<HTMLElement>('[data-page-number="PAGE"]')) field.textContent = field.closest<HTMLElement>('.print-page')!.dataset.printedNumber!;
     // Named @page rules affect output paper, not screen measurement. Publish
     // them once so every new sheet does not invalidate the live editor's styles.

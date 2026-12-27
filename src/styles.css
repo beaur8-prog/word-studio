@@ -2352,6 +2352,22 @@ table[data-hwp-grid-origin-active] { translate: var(--hwp-grid-origin-shift) 0; 
 .document-furniture:has(*) { white-space: normal; }
 .print-footer > .document-furniture { flex: 1; min-width: 0; }
 .document-furniture p { margin: 0; }
+.document-furniture > p[data-word-story-rule]:only-child { position: relative; }
+.document-furniture > p[data-word-story-rule]:only-child::before {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  left: var(--story-rule-x);
+  top: var(--story-rule-y);
+  width: var(--story-rule-width);
+  height: var(--story-rule-height);
+  background: var(--story-rule-fill);
+  print-color-adjust: exact;
+  -webkit-print-color-adjust: exact;
+}
+/* A paragraph-relative rule often sits just above the footer text. */
+.print-footer:has(> .document-furniture > p[data-word-story-rule]:only-child) { overflow: visible; }
+.paper-footer > .document-furniture:has(> p[data-word-story-rule]:only-child) { flex: 1; min-width: 0; }
 /* An authored empty Word story paragraph owns a line too. Static HTML would
    collapse it, lowering the footer and incorrectly enlarging the body area. */
 .document-furniture p[data-word-paragraph-style]:empty { min-height: 1lh; }

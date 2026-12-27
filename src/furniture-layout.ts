@@ -1,3 +1,6 @@
+import { layoutStoryRule } from './word-story-rule';
+import { layoutTabs, parseTabStops } from './document-tabs';
+import { characterScaleProperty, parseCharacterScale } from './character-scale';
 import {inlineDrawingAnchor,prepareDrawingGroupAnchors} from './drawing-group';
 import {prepareStaticTextBoxes,layoutTextBoxes} from './textbox-frame';
 import { imageFloating } from './image-floating';
@@ -14,10 +17,11 @@ export function storyExtraSpace(story: HTMLElement) {
 
 function measureWordHeader(story: HTMLElement) {
   const p = story.firstElementChild;
-  const valid = story.matches('.paper-header,.section-header,.print-header') &&
+  const ruled = p?.matches('p[data-word-story-rule][data-tab-stops]') && !!p.querySelector('[data-docx-tab]');
+  const valid = (ruled || story.matches('.paper-header,.section-header,.print-header')) &&
     story.childElementCount === 1 && p instanceof HTMLParagraphElement &&
     p.matches('[data-word-paragraph-style][data-word-line-rule="auto"]') &&
-    !p.querySelector('br,img:not([data-image-floating]),svg,[data-page-number],[data-document-textbox]') &&
+    !p.querySelector('br,img:not([data-image-floating]),svg,[data-document-textbox]') && (ruled || !p.querySelector('[data-page-number]')) &&
     !!p.textContent?.trim() && (p.style.lineHeight === '1' || p.hasAttribute('data-word-auto-header'));
   const height = valid ? nativeWordAutoHeight(p, getComputedStyle(p), true) : null;
   if (height != null && p instanceof HTMLParagraphElement) {
@@ -59,7 +63,53 @@ export function updateUniformTablePageBody(sheet: HTMLElement, page: PageSetting
   sheet.dataset.uniformTablePageBody = value;
   if (sheet.isConnected) document.dispatchEvent(new Event(editorLayoutResume));
 }
-import { layoutTabs } from './document-tabs';
+
+/** A leading tab in a centred Word story can still have an absolute right
+ * stop on the text margin. Measure from the start of the line before the
+ * browser distributes the residual space on either side. */
+export function layoutStoryTabs(story: HTMLElement) {
+  const p = story.firstElementChild;
+  if (!(p instanceof HTMLParagraphElement) || story.childElementCount !== 1 ||
+      !p.matches('[data-word-paragraph-style][data-tab-stops]') ||
+      p.querySelector('br,svg,[data-document-textbox],img:not([data-image-floating])')) return layoutTabs(story);
+  const tabs = [...p.querySelectorAll<HTMLElement>('[data-docx-tab]')];
+  const stops = parseTabStops(p.dataset.tabStops);
+  const css = getComputedStyle(p), last = stops.at(-1);
+  if (!tabs.length || tabs.length !== stops.length || last?.type !== 'right' ||
+      Math.abs(last.position - parseFloat(css.width)) > .5 || css.direction !== 'ltr' ||
+      css.writingMode !== 'horizontal-tb' || parseFloat(css.textIndent) || parseFloat(css.marginLeft)) return layoutTabs(story);
+  const range = document.createRange();
+  range.selectNodeContents(p);
+  range.setEndBefore(tabs[0]);
+  if (range.toString().trim()) return layoutTabs(story);
+  // An isolated scaled title has two widths. CSS transforms change its
+  // ink but not its tab advance. Reserve the displayed width for both.
+  if (tabs.length === 1) {
+    const run = p.querySelector<HTMLElement>('span[style*="--word-character-scale"]:not([data-docx-tab])');
+    const ratio = run && parseCharacterScale(run.style.getPropertyValue(characterScaleProperty));
+    if (run && ratio && ratio < 100 && !run.childElementCount && run.textContent?.trim() === p.textContent?.trim() &&
+        (tabs[0].compareDocumentPosition(run) & Node.DOCUMENT_POSITION_FOLLOWING)) {
+      const before = run.style.cssText;
+      const letter = run.style.getPropertyValue('--story-title-tracking') || getComputedStyle(run).letterSpacing;
+      Object.assign(run.style, { display: 'inline-block', whiteSpace: 'pre', textAlign: 'left', width: 'max-content', marginRight: '0',
+        transform: 'none', transformOrigin: 'left center' });
+      // Word applies explicit tracking in points after text scaling.
+      if (parseFloat(letter)) {
+        run.style.setProperty('--story-title-tracking', letter);
+        run.style.letterSpacing = parseFloat(letter) * 100 / ratio + 'px';
+      }
+      const natural = run.getBoundingClientRect().width / documentScale(p), width = natural * ratio / 100;
+      if (width > 0 && width < last.position)
+        Object.assign(run.style, { marginRight: (width - natural) + 'px', transform: 'scaleX(' + ratio / 100 + ')' });
+      else run.style.cssText = before;
+    }
+  }
+  if (css.textAlign !== 'center') return layoutTabs(story);
+  const alignment = p.style.textAlign;
+  p.style.textAlign = 'left';
+  try { layoutTabs(story); }
+  finally { p.style.textAlign = alignment; }
+}
 
 /** Materialize an unambiguous source grid before table-layout:fixed runs.
  * Raw rich stories have colwidth attributes rather than editor TableViews;
@@ -95,7 +145,8 @@ export function layoutFurnitureImages(paper: HTMLElement) {
   // Resolve them after drawings leave the text flow, in every paper/story.
   for (const story of paper.querySelectorAll<HTMLElement>('.document-furniture')) {
     measureWordHeader(story);
-    layoutTabs(story);
+    layoutStoryTabs(story);
+    layoutStoryRule(story);
   }
   layoutTextBoxes(paper);
 }

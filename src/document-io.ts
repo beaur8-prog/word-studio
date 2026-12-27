@@ -1,3 +1,5 @@
+import { appendStoryRule } from './docx-story-rule';
+import { parseStoryRule, storyRuleAttribute } from './word-story-rule';
 import { activeHwpWordSpace, hwpWordSpaceNamespace } from './hwp-word-space';
 import { authoredTrackingTwips } from './hwp/source-tracking';
 import { compoundCellBorder } from './cell-compound-borders';
@@ -2030,7 +2032,19 @@ export async function exportDocx(document: StudioDocument, { interactive = false
     hasTableEnd = true;
   }
 
-  const richBlocks = async (html: string) => blocks(parseDocumentHtml(sanitizeImportedHtml(html).html).content || [], { tableGap: 0 });
+  let storyDrawingId = 2000000;
+  const richBlocks = async (html: string) => {
+    const clean = sanitizeImportedHtml(html).html;
+    const story = await blocks(parseDocumentHtml(clean).content || [], { tableGap: 0 });
+    if (story.length === 1 && story[0] instanceof Paragraph && clean.includes(storyRuleAttribute)) {
+      const template = globalThis.document.createElement('template');
+      template.innerHTML = clean;
+      const first = template.content.firstElementChild;
+      const rule = template.content.childElementCount === 1 && first?.tagName === 'P' && parseStoryRule(first.getAttribute(storyRuleAttribute));
+      if (rule) appendStoryRule(story[0], rule, storyDrawingId++);
+    }
+    return story;
+  };
   const plainFurniture: IParagraphOptions = { run: { size: 18, color: '697386' }, spacing: { before: 0, after: 0, line: 336, lineRule: LineRuleType.AUTO } };
   // Keep explicit empty stories to prevent inheritance from earlier sections,
   // without reserving a normal text line at the header/footer distance.

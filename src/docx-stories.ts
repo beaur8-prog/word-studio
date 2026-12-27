@@ -1,4 +1,5 @@
 import { placeSectionFrames } from './section-frame-settings';
+import { decorateStoryRule } from './docx-story-rule';
 import { prepareTextBoxes } from './docx-textboxes';
 import JSZip from 'jszip';
 import mammoth from 'mammoth';
@@ -20,7 +21,7 @@ export async function storyHtml(zip: JSZip, part: string, root: Element, page: P
   const metadata = await prepareDocxMetadata(copy, body, [page], { preserveReflection, textBoxStory: root.localName === 'txbxContent' });
   const result = await mammoth.convertToHtml({ arrayBuffer: metadata.buffer }, { externalFileAccess: false,
     includeEmbeddedStyleMap: false, ignoreEmptyParagraphs: false, styleMap: ['u => u', 'strike => s'] });
-  return textboxes.decorate(metadata.decorate(result.value));
+  return decorateStoryRule(root, textboxes.decorate(metadata.decorate(result.value)), textboxes.solidColor);
 }
 
 export async function documentNotes(zip: JSZip, page: PageSettings) {

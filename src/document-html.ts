@@ -16,6 +16,7 @@ import { encodeHwpCellLine, parseHwpCellLine } from './hwp-cell-line';
 import { encodeHwpBodyLine, parseHwpBodyLine } from './hwp-body-line';
 import { parseWordReflection, wordReflectionAttribute, wordParagraphReflectionAttribute } from './word-reflection';
 import { hwpSourceSpacesAttribute, hwpSourceWrapAttribute } from './hwp-text-advances';
+import { parseStoryRule, storyRuleAttribute } from './word-story-rule';
 import { characterScaleProperty, parseCharacterScale } from './character-scale';
 import { hwpFootnoteLayoutAttribute, hwpFootnoteMarkAttribute } from './hwp-footnote-layout';
 // Base64 expansion of one supported embedded raster, plus its data-URI header.
@@ -108,7 +109,7 @@ export function sanitizeImportedHtml(source: string): {
       "data-document-textbox", "data-textbox-content",
       "data-table-anchor", "data-hwp-table-top-gap", "data-hwp-header-edge", hwpNestedTableLayoutAttribute, hwpRelatedTableLayoutAttribute, "data-hwp-centered-borders", "data-cell-table-position",
       "data-docx-tab", "data-tab-stops", "data-word-numbering-tabs",
-      "data-word-line-rule", "data-word-line", "data-word-heading-marks",
+      storyRuleAttribute, "data-word-line-rule", "data-word-line", "data-word-heading-marks",
       "data-word-auto-space-de", "data-word-auto-space-dn",
       "data-word-paragraph-style", "data-word-paragraph-style-name", "data-word-outline-level", "data-word-contextual-spacing", "data-word-keep-next", "data-word-keep-lines",
       "data-word-paragraph-bottom-border", "data-paragraph-border-box", wordReflectionAttribute, wordParagraphReflectionAttribute,
@@ -155,6 +156,11 @@ export function sanitizeImportedHtml(source: string): {
     if (!safeLink(anchor.getAttribute("href"))) anchor.removeAttribute("href");
     anchor.setAttribute("rel", "noopener noreferrer");
     anchor.setAttribute("target", "_blank");
+  }
+  for (const element of template.content.querySelectorAll('[' + storyRuleAttribute + ']')) {
+    const rule = element.tagName === 'P' && parseStoryRule(element.getAttribute(storyRuleAttribute));
+    if (rule) element.setAttribute(storyRuleAttribute, JSON.stringify(rule));
+    else element.removeAttribute(storyRuleAttribute);
   }
   for (const [attribute, tags] of [
     [wordReflectionAttribute, 'span'],
