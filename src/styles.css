@@ -778,6 +778,12 @@ button:hover:not(:disabled) {
 .tiptap p[data-hwp-editor-intact-tail] > span:last-child { word-break: keep-all; }
 /* Imported Word body paragraphs keep trailing spaces on a filled line. */
 .tiptap p[data-word-hanging-spaces] { white-space: pre-wrap; }
+.tiptap p[data-word-spacing-fit] {
+  white-space: pre-wrap;
+  font-kerning: none;
+  font-variant-ligatures: none;
+}
+.tiptap [data-flow-hyphen]::after { content: "-"; }
 .tiptap p[data-word-floating-spaces] {
   white-space: pre-wrap;
   word-spacing: var(--word-floating-space-adjustment);
@@ -1016,6 +1022,28 @@ table[data-hwp-centered-borders-active="true"] > :is(thead, tbody) > tr > :is(td
   z-index: 1;
 }
 .tiptap [data-word-line-rule] { letter-spacing: normal; }
+.tiptap p[style*="--word-native-advance"] {
+  font-kerning: none;
+  letter-spacing: var(--word-native-advance);
+}
+.tiptap li > p[style*="--word-bullet-rise"] {
+  white-space: pre-wrap;
+  font-kerning: none;
+}
+.tiptap li:not([data-print-list-continuation]) > p:is([style*="--word-symbol-rise"],[style*="--word-bullet-rise"]) {
+  padding-top: var(--word-symbol-rise, var(--word-bullet-rise));
+}
+/* With a fixed preferred width, Word AutoFit can break a phrase at
+   spaces. Keep numbers and other unbreakable words together. */
+.tiptap table[data-word-table-layout="autofit"] > :is(tbody,thead,tfoot) > tr > [data-word-no-wrap-dxa] >
+  p[data-word-paragraph-style]:not([data-hwp-cell-line],[data-hwp-source-wrap],[data-hwp-body-line]) {
+  white-space: pre-wrap;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+.tiptap :is(td,th) > p[style*="--word-row-border-adjustment"]:last-child {
+  margin-bottom: var(--word-row-border-adjustment) !important;
+}
 .tiptap p[style*="--word-fallback-space-adjustment"] {
   word-spacing: var(--word-fallback-space-adjustment);
 }
@@ -1061,9 +1089,12 @@ table[data-hwp-centered-borders-active="true"] > :is(thead, tbody) > tr > :is(td
 }
 .tiptap [data-paragraph-border-box-start] { --paragraph-box-top: var(--paragraph-box-stroke); }
 .tiptap [data-paragraph-border-box-end] { --paragraph-box-bottom: var(--paragraph-box-stroke); }
+.tiptap [style*="--word-reflection-reserve"]:not([data-print-soft-end]) {
+  padding-bottom: var(--word-reflection-reserve);
+}
 .tiptap [data-word-bottom-border-layout]:not([data-print-soft-end]) {
   position: relative;
-  padding-bottom: calc(var(--word-bottom-border-space) + var(--word-bottom-border-width));
+  padding-bottom: calc(var(--word-bottom-border-space) + var(--word-bottom-border-width) + var(--word-reflection-reserve, 0px));
 }
 .tiptap [data-word-bottom-border-layout]:not([data-print-soft-end])::before {
   content: "";

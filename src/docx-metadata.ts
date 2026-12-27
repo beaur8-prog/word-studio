@@ -345,6 +345,12 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
               parseHwpCenteredCellLabels(leadingLabels)) cell.setAttribute(hwpCenteredCellLabelsAttribute, leadingLabels!);
           const cellWidth = child(child(marker.cell, 'tcPr'), 'tcW');
           if (!cellWidth || val(cellWidth, 'type') === 'auto') cell.dataset.wordCellWidthAuto = 'true';
+          // In an AutoFit table noWrap on a dxa cell protects the preferred
+          // width. It is not the unbreakable string rule for auto/pct cells.
+          const twips = Number(val(cellWidth, 'w'));
+          if (cell.style.whiteSpace === 'nowrap' && val(cellWidth, 'type') === 'dxa' &&
+              Number.isInteger(twips) && twips > 0 && twips <= 31680)
+            cell.dataset.wordNoWrapDxa = String(twips);
           sizedCells.set(cell, marker.cell);
           const sourceTable = ancestor(marker.cell, 'tbl'), table = cell.closest('table');
           if (sourceTable && table && !sizedTables.has(table)) {

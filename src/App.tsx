@@ -1,7 +1,7 @@
 import { version as APP_VERSION } from "../package.json";
 import { documentScale } from './document-scale';
 import { visibleEditorPages } from './editor-visible-pages';
-import { layoutFurnitureImages, updateUniformTablePageBody } from './furniture-layout';
+import { layoutFurnitureImages, storyExtraSpace, updateUniformTablePageBody } from './furniture-layout';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useDocumentZoom } from "./document-zoom-gesture";
 import { usePrintPreviewZoom } from "./print-preview-zoom";
@@ -678,7 +678,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
             const blank = line?.previousElementSibling?.matches('[data-page-break],.page-break') ? line : null;
             if (layoutHwpReservedHeader(el, blank, marker?.nextElementSibling ?? null, margins.top * px, scale)) return 0;
           }
-          return el.textContent?.trim() || el.querySelector('img,table') ? distance * px + el.getBoundingClientRect().height / scale + 2 : 0;
+          return el.textContent?.trim() || el.querySelector('img,table') ? distance * px + el.getBoundingClientRect().height / scale + storyExtraSpace(el) : 0;
         }));
         const story = {
           top: occupied('.paper-header', page.headerDistance ?? Math.max(0, margins.top / 2 - 3)),

@@ -49,7 +49,16 @@ export const CellAppearance = Extension.create({
         },
         renderHTML: (attrs: Record<string, unknown>) => parseHwpCenteredCellLabels(attrs.hwpCenteredCellLabels)
           ? { [hwpCenteredCellLabelsAttribute]: attrs.hwpCenteredCellLabels } : {} },
-    } }, { types: ['tableCell', 'tableHeader'], attributes: { ...cellDiagonalAttributes(), ...compoundCellAttributes(), wordCellWidthAuto: { default: null,
+    } }, { types: ['tableCell', 'tableHeader'], attributes: { ...cellDiagonalAttributes(), ...compoundCellAttributes(),
+    wordNoWrapDxa: { default: null,
+      parseHTML: (el: HTMLElement) => {
+        const width = Number(el.dataset.wordNoWrapDxa);
+        return Number.isInteger(width) && width > 0 && width <= 31680 ? width : null;
+      },
+      renderHTML: (a: Record<string, unknown>) => a.whiteSpace === 'nowrap' && !a.wordCellWidthAuto &&
+        typeof a.wordNoWrapDxa === 'number' && Number.isInteger(a.wordNoWrapDxa) &&
+        a.wordNoWrapDxa > 0 && a.wordNoWrapDxa <= 31680 ? { 'data-word-no-wrap-dxa': a.wordNoWrapDxa } : {} },
+    wordCellWidthAuto: { default: null,
       parseHTML: (el: HTMLElement) => el.dataset.wordCellWidthAuto === 'true' ? true : null,
       renderHTML: (a: Record<string, unknown>) => a.wordCellWidthAuto === true ? { 'data-word-cell-width-auto': 'true' } : {} }, cellSplit: { default: null, parseHTML: (el: HTMLElement) => el.dataset.cellSplit === 'allow' ? 'allow' : null,
       renderHTML: (a: Record<string, unknown>) => a.cellSplit === 'allow' ? { 'data-cell-split': 'allow' } : {} }, ...Object.fromEntries(

@@ -1,5 +1,8 @@
+import { calibriBulletRise, nativeWordAutoHeight, wordBodyAdvance, nativeWordSymbolRise, resetWordNativeMetrics } from './word-native-metrics';
 import { dispatchLayoutDecorations } from './editor-layout-decorations';
 import { parseTabStops } from './document-tabs';
+import { wordJustificationCandidate } from './word-justification';
+import { reflectionReserve } from './word-reflection';
 import { Extension } from '@tiptap/core';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
 import { documentMetadata } from './document-history';
@@ -109,12 +112,17 @@ export function markWordReferenceDensity(root: HTMLElement) {
 export function wordLineHeight(paragraph: HTMLElement, plainBody = false, referenceDensity = false) {
   const rule = paragraph.dataset.wordLineRule, source = paragraph.dataset.wordLine;
   if (!rule || !source || rule === 'exact') return null;
-  const value = parseFloat(source);
+  const value = source === 'normal' && rule === 'auto' ? 1 : parseFloat(source);
   if (!Number.isFinite(value) || value <= 0) return null;
   // The paragraph contributes its font strut, including for empty paragraphs.
   // Then measure text with its own resolved run font, never with an ancestor's
   // font that may not support those glyphs (e.g. a smaller CJK run in Latin text).
   const style = getComputedStyle(paragraph);
+  if (rule === 'auto') {
+    const native = nativeWordAutoHeight(paragraph, style);
+    if (native !== null) return native * value;
+    if (source === 'normal') return null;
+  }
   let normal = singleLine(style, 'Ag', paragraph, referenceDensity);
   const walker = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
   const outline = paragraph.dataset.wordOutlineLevel;
@@ -135,7 +143,8 @@ export function wordLineHeight(paragraph: HTMLElement, plainBody = false, refere
       hasText = true;
       const sample = node.data.replace(/[\t\r\n\u2028\u2029]/g, ' ');
       if (run.fontFamily !== style.fontFamily || run.fontSize !== style.fontSize ||
-          run.fontWeight !== style.fontWeight || run.fontStyle !== style.fontStyle ||
+          run.fontWeight !== style.fontWeight ||
+          (run.fontStyle !== style.fontStyle && !(paragraph.dataset.wordJustify === 'en-US' && run.fontStyle === 'italic')) ||
           wordFallbackLineHeight(run, sample, true) !== bodyHeight) bodyHeight = null;
     }
   }
@@ -200,6 +209,18 @@ function measuredCalibriLineHeight(paragraph: HTMLElement) {
   }
   return hasText ? strut * multiplier : null;
 }
+const nativeAdvance = '--word-native-advance';
+const symbolRise = '--word-symbol-rise';
+const bulletRise = '--word-bullet-rise';
+
+function fallbackBodyHeight(p: HTMLElement) {
+  const style = getComputedStyle(p);
+  const body = wordFallbackLineHeight(style, 'Ag', true);
+  if (body == null || measuredSymbolLineHeight(p) == null) return null;
+  const multiplier = Number(p.dataset.wordLine);
+  return multiplier > 0 && Number.isFinite(multiplier) ? body * multiplier : null;
+}
+
 function isMeasuredSymbolItem(item: HTMLElement, paragraph: HTMLElement) {
   return item.dataset.listFont?.toLowerCase() === 'symbol' && item.dataset.listFormat === 'bullet' &&
     item.dataset.listLabel === '\uf0b7' && item.dataset.listGlyph === '•' &&
@@ -239,7 +260,9 @@ export function layoutWordListLines(root: HTMLElement) {
     const paragraph = item.firstElementChild;
     if (!(paragraph instanceof HTMLElement) || !paragraph.matches('p,h1,h2,h3,h4,h5,h6') || !paragraph.dataset.wordLineRule) continue;
     const legacyMarker = unresolvedWordListMarker(item.dataset.listLabel || item.dataset.listPattern);
-    const indents = legacyMarker ? nativeWordListIndents(item, paragraph) : null;
+    const calibrated = item.hasAttribute(symbolStrutFlag) && paragraph.dataset.wordHangingSpaces === 'true' &&
+      (paragraph.style.getPropertyValue(symbolRise) !== '' || !!paragraph.getAttribute('data-print-word-body-line'));
+    const indents = legacyMarker ? nativeWordListIndents(item, paragraph, calibrated) : null;
     if (indents) {
       paragraph.dataset.wordNativeListIndent = 'true';
       paragraph.style.setProperty('--word-native-list-left', `${indents.left}px`);
@@ -254,7 +277,7 @@ export function layoutWordListLines(root: HTMLElement) {
       // decision (including ineligibility) so clones cannot change it just
       // because a disqualifying run moved onto another page.
       if (item.hasAttribute(symbolStrutFlag) && !item.hasAttribute(symbolStrutReady)) {
-        const height = measuredSymbolLineHeight(paragraph);
+        const height = calibrated ? parseFloat(paragraph.style.lineHeight) : measuredSymbolLineHeight(paragraph);
         if (height != null) item.style.setProperty(symbolStrutVar, `${height}px`);
         item.setAttribute(symbolStrutReady, height == null ? 'no' : 'yes');
       }
@@ -276,7 +299,39 @@ export function layoutWordListLines(root: HTMLElement) {
     }
   }
 }
+// Chromium snaps thin borders to whole device pixels. A collapsed grid
+// contributes half of each horizontal edge per cell, once per row. Reserve
+// the requested physical height in layout without changing the saved border.
+const gridAdjustment = '--word-row-border-adjustment';
+function gridBorderAdjustment(p: HTMLElement, checked: Map<HTMLTableElement, boolean>) {
+  const cell = p.parentElement;
+  if (!(cell instanceof HTMLTableCellElement) || p !== cell.lastElementChild ||
+      !p.matches('p[data-word-paragraph-style][data-word-line-rule="auto"]') ||
+      cell.rowSpan !== 1 || !cell.parentElement || cell.parentElement.style.height ||
+      cell.parentElement.hasAttribute('data-word-row-rule') || cell.style.height ||
+      parseFloat(p.style.marginBottom) !== 0) return null;
+  const table = cell.closest('table');
+  if (table?.dataset.wordTableLayout !== 'autofit') return null;
+  let uniform = checked.get(table);
+  if (uniform === undefined) {
+    // A neighbouring heavier stroke can win collapsed-border conflict
+    // resolution. Only use a single inferred width on a uniform grid.
+    uniform = getComputedStyle(table).borderCollapse === 'collapse' &&
+      !table.querySelector('table,img:not(.ProseMirror-separator),[data-hwp-cell-line],[data-hwp-source-wrap]') &&
+      [...table.rows].every(row => !row.style.height && !row.hasAttribute('data-word-row-rule') &&
+        [...row.cells].every(c => c.rowSpan === 1 && !c.style.height && c.style.borderTopStyle === 'solid' &&
+          c.style.borderBottomStyle === 'solid' && c.style.borderTopWidth === '0.5pt' && c.style.borderBottomWidth === '0.5pt'));
+    checked.set(table, uniform);
+  }
+  if (!uniform) return null;
+  const style = getComputedStyle(cell);
+  const actual = (parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth)) / 2;
+  const delta = .5 * 4 / 3 - actual;
+  return Number.isFinite(delta) && Math.abs(delta) > .001 && Math.abs(delta) <= .34 ? delta : null;
+}
+
 export function layoutWordLines(root: HTMLElement, referenceDensity = false) {
+  const checkedTables = new Map<HTMLTableElement, boolean>();
   for (const p of root.querySelectorAll<HTMLElement>('[data-word-body-strut="true"]:not([data-print-word-space],[data-print-paragraph-fragment])')) {
     const delta = measuredBodySpaceAdjustment(p);
     if (delta !== null) p.style.setProperty(fallbackSpaceProperty, `${delta}px`);
@@ -288,10 +343,22 @@ export function layoutWordLines(root: HTMLElement, referenceDensity = false) {
     // Empty means the full paragraph matched no measured body profile.
     let frozen = p.getAttribute('data-print-word-body-line');
     const ordinary = p.dataset.wordBodyStrut === 'true';
+    if (p.hasAttribute('data-print-calibri-bullet') && !p.hasAttribute('data-print-paragraph-fragment') && frozen === null) {
+      const delta = calibriBulletRise(p);
+      if (delta !== null) p.style.setProperty(bulletRise, `${delta}px`);
+      p.removeAttribute('data-print-calibri-bullet');
+    }
     const alignedBullet = p.parentElement?.hasAttribute(symbolStrutFlag) && isWordAlignedBulletParagraph(p);
-    if ((ordinary || alignedBullet) && !p.hasAttribute('data-print-paragraph-fragment') && frozen === null) {
+    const grouped = p.dataset.wordHangingSpaces === 'true' && isWordGroupedTextBoxParagraph(p);
+    if ((ordinary || alignedBullet || grouped) && !p.hasAttribute('data-print-paragraph-fragment') && frozen === null) {
       const normal = wordLineHeight(p, false, referenceDensity);
-      const measured = measuredCalibriLineHeight(p) ?? (ordinary ? wordLineHeight(p, true, referenceDensity) : null);
+      const aligned = alignedBullet && p.dataset.wordHangingSpaces === 'true';
+      const measured = measuredCalibriLineHeight(p) ?? (ordinary ? wordLineHeight(p, true, referenceDensity) :
+        aligned || grouped ? fallbackBodyHeight(p) : null);
+      const advance = ordinary || aligned || (grouped && measured !== null) ? wordBodyAdvance(p) : null;
+      if (advance !== null) p.style.setProperty(nativeAdvance, `${advance}px`);
+      const rise = aligned ? nativeWordSymbolRise(p, advance) : null;
+      if (rise !== null) p.style.setProperty(symbolRise, `${rise}px`);
       frozen = measured !== null && measured !== normal ? String(measured) : '';
       p.setAttribute('data-print-word-body-line', frozen);
     }
@@ -301,7 +368,14 @@ export function layoutWordLines(root: HTMLElement, referenceDensity = false) {
       p.setAttribute('data-print-word-body-line', frozen);
     }
     const height = frozen ? Number(frozen) : wordLineHeight(p, false, referenceDensity);
-    if (height !== null) p.style.lineHeight = `${height}px`;
+    if (height !== null) {
+      p.style.lineHeight = `${height}px`;
+      const reserve = reflectionReserve(p, height);
+      if (reserve) p.style.setProperty('--word-reflection-reserve', `${reserve}px`);
+    }
+    const delta = gridBorderAdjustment(p, checkedTables);
+    if (delta !== null) p.style.setProperty(gridAdjustment, `${delta}px`);
+    else if (p.style.getPropertyValue(gridAdjustment)) p.style.removeProperty(gridAdjustment);
   }
   layoutWordListLines(root);
 }
@@ -323,6 +397,7 @@ export const WordLineMetrics = Extension.create({
       const schedule = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(() => {
         if (!view.dom.isConnected || view.composing) return;
         const decorations: Decoration[] = [], values: string[] = [];
+        const checkedTables = new Map<HTMLTableElement, boolean>();
         const wordLayout = documentMetadata.getState(view.state);
         const hasWordPolicy = wordLayout?.wordHangingSpaces || wordLayout?.wordBodyStrut;
         const wrappingAnchors = Boolean(hasWordPolicy && wordFlowHasWrappingAnchors(view.dom));
@@ -354,14 +429,23 @@ export const WordLineMetrics = Extension.create({
             const paragraph = view.nodeDOM(pos + 1);
             if (paragraph instanceof HTMLElement && unresolvedWordListMarker(node.attrs.wordListLabel || node.attrs.wordListPattern)) {
               const item = paragraph.parentElement!;
-              const height = useWordStrut && node.childCount === 1 && isMeasuredSymbolItem(item, paragraph)
-                ? measuredSymbolLineHeight(paragraph) : null;
+              const eligible = useWordStrut && node.childCount === 1 && isMeasuredSymbolItem(item, paragraph);
+              const aligned = eligible && hangWordSpaces && isWordAlignedBulletParagraph(paragraph);
+              const rise = aligned ? nativeWordSymbolRise(paragraph) : null;
+              const adjusted = aligned ? fallbackBodyHeight(paragraph) : null;
+              const height = rise != null ? wordLineHeight(paragraph) :
+                adjusted ?? (eligible ? measuredSymbolLineHeight(paragraph) : null);
+              if (rise != null) {
+                const style = `${symbolRise}:${rise}px`;
+                decorations.push(Decoration.node(pos + 1, pos + node.firstChild.nodeSize + 1, { style }));
+                values.push(`${pos}:${style}`);
+              }
               if (height != null) {
                 const style = `${symbolStrutVar}:${height}px`;
                 decorations.push(Decoration.node(pos, pos + node.nodeSize, { [symbolStrutReady]: 'yes', style }));
                 values.push(`${pos}:${style}`);
               }
-              const indents = nativeWordListIndents(item, paragraph);
+              const indents = nativeWordListIndents(item, paragraph, rise != null || adjusted != null);
               if (indents) {
                 const style = `--word-native-list-left:${indents.left}px;--word-native-list-first:${indents.first}px`;
                 decorations.push(Decoration.node(pos + 1, pos + 1 + node.firstChild.nodeSize, { 'data-word-native-list-indent': 'true', style }));
@@ -381,13 +465,46 @@ export const WordLineMetrics = Extension.create({
           if (!node.attrs.wordLineRule) return;
           const dom = view.nodeDOM(pos);
           if (!(dom instanceof HTMLElement)) return;
+          if (wordLayout?.wordHangingSpaces && wordJustificationCandidate(dom) && isOrdinaryWordBodyParagraph(dom, view.dom, true)) {
+            const mode = wordLayout.wordHyphenateEnglish ? 'en-US' : 'latin';
+            decorations.push(Decoration.node(pos, pos + node.nodeSize, { 'data-word-justify': mode }));
+            values.push(`${pos}:justify:${mode}`);
+          }
           const ordinary = useWordStrut && isOrdinaryWordBodyParagraph(dom, view.dom);
+          if (hangWordSpaces && isWordAlignedBulletParagraph(dom, 'calibri')) {
+            const rise = calibriBulletRise(dom);
+            if (rise !== null) {
+              const style = `${bulletRise}:${rise}px`;
+              decorations.push(Decoration.node(pos, pos + node.nodeSize, { style }));
+              values.push(`${pos}:${style}`);
+            }
+          }
           const bullet = useWordStrut && isWordAlignedBulletParagraph(dom) && isMeasuredSymbolItem(dom.parentElement!, dom);
-          const measured = ordinary || bullet ? measuredCalibriLineHeight(dom) : null;
+          const aligned = bullet && hangWordSpaces && isWordAlignedBulletParagraph(dom);
+          const grouped = wordLayout?.wordHangingSpaces && isWordGroupedTextBoxParagraph(dom);
+          const measured = (ordinary || bullet ? measuredCalibriLineHeight(dom) : null) ??
+            (aligned || grouped ? fallbackBodyHeight(dom) : null);
+          const advance = ordinary || aligned || (grouped && measured !== null) ? wordBodyAdvance(dom) : null;
+          if (advance !== null) {
+            const style = `${nativeAdvance}:${advance}px`;
+            decorations.push(Decoration.node(pos, pos + node.nodeSize, { style }));
+            values.push(`${pos}:${style}`);
+          }
           const reference = wrappingAnchors && wordLayout?.wordBodyStrut === true &&
             isOrdinaryWordBodyParagraph(dom, view.dom, true) && wordReferenceDensity(dom);
+          const adjustment = gridBorderAdjustment(dom, checkedTables);
+          if (adjustment !== null) {
+            const style = `${gridAdjustment}:${adjustment}px`;
+            decorations.push(Decoration.node(pos, pos + node.nodeSize, { style }));
+            values.push(`${pos}:${style}`);
+          }
           const height = measured ?? wordLineHeight(dom, ordinary, reference);
           if (height === null) return;
+          const reserve = reflectionReserve(dom, height);
+          if (reserve) {
+            decorations.push(Decoration.node(pos, pos + node.nodeSize, { style: `--word-reflection-reserve:${reserve}px` }));
+            values.push(`${pos}:reflection:${reserve}`);
+          }
           decorations.push(Decoration.node(pos, pos + node.nodeSize, { style: `line-height:${height}px` }));
           values.push(`${pos}:${height}`);
         });
@@ -397,7 +514,7 @@ export const WordLineMetrics = Extension.create({
           dispatchLayoutDecorations(view, key, DecorationSet.create(view.state.doc, decorations));
         }
       }); };
-      const fontsChanged = () => { metrics.clear(); nodeMetrics = new WeakMap(); signature = '\0'; schedule(); };
+      const fontsChanged = () => { resetWordNativeMetrics(); metrics.clear(); nodeMetrics = new WeakMap(); signature = '\0'; schedule(); };
       document.fonts.addEventListener('loadingdone', fontsChanged);
       document.addEventListener(wordFontMetricsChanged, fontsChanged); schedule();
       return { update: schedule, destroy() { cancelAnimationFrame(frame); document.fonts.removeEventListener('loadingdone', fontsChanged); document.removeEventListener(wordFontMetricsChanged, fontsChanged); } };

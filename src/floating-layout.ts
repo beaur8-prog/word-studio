@@ -9,6 +9,7 @@ import { documentMetadata } from './document-history';
 import { wordFontMetricsChanged } from './word-font-fallbacks';
 import { applyFloatingBottomBorder, clearFloatingBottomBorders, floatingBottomBorderDimensions, floatingBottomBorderPaint, wordBottomBorderEnd } from './word-paragraph-border-layout';
 import { measuredBodySpaceAdjustment } from './word-line-metrics';
+import { justifiedLine, wordJustification, type WordSpaceRun } from './word-justification';
 import { isOrdinaryWordBodyParagraph } from './word-trailing-spaces';
 import { tableAnchor } from './table-anchor-data';
 import { Extension } from "@tiptap/core";
@@ -31,6 +32,7 @@ type Widget = {
   offset: number;
   width?: number;
   break?: boolean;
+  hyphen?: boolean;
   height?: number;
 };
 type Picture = {
@@ -51,7 +53,7 @@ type Picture = {
   cssTranslation?: string;
   geometry: ImageFloating;
 };
-type ParagraphPlan = { index: number; widgets: Widget[]; pictures: Picture[]; minimumHeight?: number; originalMinimum?: string; startPage?: boolean; wordSpaceAdjustment?: number; bottomBorderInset?: number };
+type ParagraphPlan = { index: number; widgets: Widget[]; spaceRuns?: WordSpaceRun[]; pictures: Picture[]; minimumHeight?: number; originalMinimum?: string; startPage?: boolean; wordSpaceAdjustment?: number; bottomBorderInset?: number };
 type PageFlow = { starts: Set<number>; backwards: Set<number>; candidates: Set<number> };
 type WordFloatingSpacePass = { skip: ReadonlySet<number>; rejected: Set<number> };
 
@@ -257,7 +259,8 @@ function widgetDOM(widget: Widget) {
   el.dataset.flowWidget = "true";
   el.contentEditable = "false";
   el.setAttribute("aria-hidden", "true");
-  if (!widget.break)
+  if (widget.hyphen) el.dataset.flowHyphen = '';
+  else if (!widget.break)
     Object.assign(
       el.style,
       widget.height !== undefined
@@ -285,6 +288,85 @@ function insertWidgets(p: HTMLElement, widgets: Widget[]) {
     range.collapse(true);
     range.insertNode(widgetDOM(widget));
   }
+}
+
+function clearWordSpacing(root: HTMLElement) {
+  for (const run of root.querySelectorAll<HTMLElement>('span[data-word-space-run]')) run.replaceWith(...run.childNodes);
+  for (const p of root.querySelectorAll<HTMLElement>('[data-word-spacing-fit]')) p.removeAttribute('data-word-spacing-fit');
+}
+
+function applyWordSpacing(p: HTMLElement, runs: WordSpaceRun[]) {
+  p.dataset.wordSpacingFit = 'true';
+  if (!runs.length) return;
+  const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+  const nodes: Text[] = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode as Text);
+  let offset = 0;
+  for (const node of nodes) {
+    const end = offset + node.length;
+    // Work from the right so each remaining offset still addresses the
+    // original text node. Keep the enclosing italic and other source marks.
+    for (let i = runs.length - 1; i >= 0; i--) {
+      const run = runs[i];
+      if (run.from >= end) continue;
+      if (run.to <= offset) break;
+      if (run.to < end) node.splitText(run.to - offset);
+      const target = run.from > offset ? node.splitText(run.from - offset) : node;
+      const span = document.createElement('span');
+      span.dataset.wordSpaceRun = '';
+      span.style.wordSpacing = String(run.spacing) + 'px';
+      target.replaceWith(span);
+      span.append(target);
+    }
+    offset = end;
+  }
+}
+
+// A single interval beside an image and a full-width line use the same
+// unkerned measurement. A second interval, a blocked line, or a word that
+// won't fit yields the whole paragraph to the general exclusion planner.
+function tryJustifiedParagraph(p: HTMLElement, style: CSSStyleDeclaration, width: number,
+  left: number, top: number, height: number, pictures: Picture[]) {
+  const profile = wordJustification(p, style);
+  const text = p.textContent;
+  if (!profile || !text || !Number.isFinite(height) || height <= 0 || width < 1) return;
+  const size = profile.measure;
+  const widgets: Widget[] = [], spaceRuns: WordSpaceRun[] = [];
+  let start = 0, lines = 0;
+  while (start < text.length) {
+    const indent = lines ? 0 : parseFloat(style.textIndent) || 0;
+    const x = left + indent;
+    let spans = slots(pictures, x, top + lines * height, width - indent, height);
+    // Ignore a sliver too small for the next complete word.
+    if (spans.length > 1) {
+      const next = text.indexOf(' ', start);
+      const first = size(start, next < 0 ? text.length : next);
+      spans = spans.filter(([a, b]) => b - a >= first);
+    }
+    if (spans.length !== 1) return;
+    const [from, to] = spans[0];
+    const manual = from > x + .1 || to < left + width - .1;
+    const line = justifiedLine(text, start, to - from, profile, size, manual);
+    if (!line || line.next <= start) return;
+    if (from > x + .1) widgets.push({ offset: start, width: from - x });
+    if (line.spaceRun) spaceRuns.push(line.spaceRun);
+    if (line.hyphen) widgets.push({ offset: line.next, hyphen: true });
+    if ((manual || line.hyphen) && line.next < text.length) widgets.push({ offset: line.next, break: true });
+    start = line.next;
+    lines++;
+  }
+  applyWordSpacing(p, spaceRuns);
+  insertWidgets(p, widgets);
+  // Verify the browser's actual line count before publishing the plan.
+  // A different shaper or a rounding difference must not strand a word
+  // on a native line with no corresponding image exclusion.
+  if (Math.abs(p.getBoundingClientRect().height - lines * height) > .5 + lines / 64) {
+    p.querySelectorAll('[data-flow-widget]').forEach(el => el.remove());
+    clearWordSpacing(p);
+    p.removeAttribute('data-word-spacing-fit');
+    return;
+  }
+  return { widgets, spaceRuns };
 }
 
 /** Return the part of a polygon intersected by an entire text line's ink band.
@@ -620,7 +702,8 @@ export function planFloatingLayout(root: HTMLElement, pageFlow?: PageFlow, wordH
 }
 
 function planFloatingLayoutPass(root: HTMLElement, pageFlow: PageFlow | undefined, allowRebase: boolean, wordSpaces?: WordFloatingSpacePass): ParagraphPlan[] | null {
-  if (!root.querySelector("img[data-image-floating],.document-textbox")) return [];
+  if (!root.querySelector("img[data-image-floating],.document-textbox") &&
+      (!wordSpaces || !root.querySelector('p[data-word-justify]'))) return [];
   const owner = root.closest<HTMLElement>(".document-stack,.print-page");
   const host = (owner?.cloneNode(false) || document.createElement("div")) as HTMLElement;
   Object.assign(host.style, {
@@ -642,6 +725,7 @@ function planFloatingLayoutPass(root: HTMLElement, pageFlow: PageFlow | undefine
   // Caret separators can leave a phantom line before newly inserted block
   // widgets in a clone. They have no authored width, height or model offset.
   copy.querySelectorAll("[data-flow-widget],.ProseMirror-separator").forEach((el) => el.remove());
+  clearWordSpacing(copy);
   restoreCellPictureReservations(copy);
   clearFloatSpaceRules(copy);
   clearFloatingBottomBorders(copy);
@@ -874,6 +958,14 @@ function planFloatingLayoutPass(root: HTMLElement, pageFlow: PageFlow | undefine
       const rowGap = group ? parseFloat(group.style.rowGap) || 0 : 0;
       let x = box.left,
         y = box.top;
+      if (wordSpaces && !own.length && !projection && p.dataset.wordJustify &&
+          p.parentElement === copy && isOrdinaryWordBodyParagraph(p, copy)) {
+        const fitted = tryJustifiedParagraph(p, style, width, x, y, lh, flowing);
+        if (fitted) {
+          result.push({ index: pi, pictures: own, ...fitted });
+          continue;
+        }
+      }
       const relevant = () =>
         flowing.some((pic) => exclusion(pic, y, lh).some(([a, b]) => b > x && a < x + width));
       if (
@@ -910,6 +1002,8 @@ function planFloatingLayoutPass(root: HTMLElement, pageFlow: PageFlow | undefine
         "fontStyle",
         "fontStretch",
         "fontVariant",
+        "fontKerning",
+        "fontFeatureSettings",
         "letterSpacing",
         "wordSpacing",
         "textTransform",
@@ -1134,7 +1228,8 @@ function planFloatingLayoutPass(root: HTMLElement, pageFlow: PageFlow | undefine
         const reserve = bottomBorder.gap + bottomBorder.stroke + Math.max(0, parseFloat(style.marginBottom) || 0);
         // Use the verified interval at the stroke, not a block-wide border
         // through a nearby picture or a line whose clear interval changes.
-        if (paper && !crossesPicture && rect.height / paper.scale <= bottomBorderLineHeight + .5 &&
+        const reflection = parseFloat(style.getPropertyValue('--word-reflection-reserve')) || 0;
+        if (paper && !crossesPicture && rect.height / paper.scale <= bottomBorderLineHeight + reflection + .5 &&
             isRightSlot(band, 0) && Math.abs(band[0][0] - x - bottomBorderInset) < .1 &&
             paper.y + rect.height / paper.scale + reserve <=
               paper.page * (paper.height + 24) + paper.height - paper.bottom - .5)
@@ -1211,6 +1306,7 @@ function planFloatingLayoutPass(root: HTMLElement, pageFlow: PageFlow | undefine
 
 export function applyFloatingLayout(root: HTMLElement, wordHangingSpaces = false) {
   root.querySelectorAll("[data-flow-widget]").forEach((el) => el.remove());
+  clearWordSpacing(root);
   clearFloatSpaceRules(root);
   clearFloatingBottomBorders(root);
   restoreCellPictureReservations(root);
@@ -1231,6 +1327,7 @@ export function applyFloatingLayout(root: HTMLElement, wordHangingSpaces = false
       const own = imagePosition(img, picture.index, root);
       if (own) img.style.zIndex = String(floatingLayer(own.geometry));
     }
+    if (paragraph.spaceRuns) applyWordSpacing(p, paragraph.spaceRuns);
     insertWidgets(p, paragraph.widgets);
   }
   images.forEach((img, index) => imagePosition(img, index, root));
@@ -1400,6 +1497,17 @@ export const FloatingLayout = Extension.create({
                       { style, ...(picture.unconstrainedWidth ? { 'data-hwp-full-width-picture': 'true' } : {}) }),
                   );
                   values.push(`image:${position + token.from}:${style}`);
+                }
+                if (paragraph.spaceRuns) {
+                  decorations.push(Decoration.node(position, position + view.state.doc.nodeAt(position)!.nodeSize, {
+                    'data-word-spacing-fit': 'true',
+                  }));
+                  values.push(`justify:${position}:${JSON.stringify(paragraph.spaceRuns)}`);
+                  for (const run of paragraph.spaceRuns) {
+                    decorations.push(Decoration.inline(position + 1 + run.from, position + 1 + run.to, {
+                      nodeName: 'span', 'data-word-space-run': '', style: `word-spacing:${run.spacing}px`,
+                    }));
+                  }
                 }
                 for (const [order, widget] of paragraph.widgets.entries()) {
                   const at = position + 1 + widget.offset;

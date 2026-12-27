@@ -28,6 +28,7 @@ import { canSplitProtectedMergedRows, centeredCellFits, hasCenteredOrdinaryCell,
 import { hasUniformTablePageBody, pageMargins, pageFurniture, paperDimensions, activeDocxPrintPaper, type PageSettings } from './types';
 import { reserveWordTabbedStruts } from './word-native-tabbed-strut';
 import { layoutTabs } from './document-tabs';
+import { wordJustificationCandidate } from './word-justification';
 import { layoutWordLines, markWordReferenceDensity, layoutWordListLines, markMeasuredWordSymbolItems } from './word-line-metrics';
 import { layoutWordContextualSpacing } from './word-contextual-spacing';
 import { layoutWordListLabels } from './word-list-labels';
@@ -53,7 +54,7 @@ import { applyFloatingLayout, positionPaperImagesInPrintColumns } from './floati
 import { layoutWordParagraphBottomBorders } from './word-paragraph-border-layout';
 import { layoutParagraphBorderBoxes } from './paragraph-border-box-layout';
 import { imageOutsidePaper, imageFloating } from './image-floating';
-import { layoutFurnitureImages, tableStoryExtent } from './furniture-layout';
+import { layoutFurnitureImages, storyExtraSpace, tableStoryExtent } from './furniture-layout';
 import { layoutTableAnchors, tableAnchor } from './table-anchor';
 import { layoutHwpBottomTableLines } from './hwp-bottom-table-lines';
 import { paragraphFitBottom } from './paragraph-fit';
@@ -112,8 +113,10 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
   );
   const wordFloatingSpaces = wordLayout.wordHangingSpaces && !source.querySelector('[data-note-reference]');
   if (wordFloatingSpaces) for (const paragraph of source.children)
-    if (paragraph instanceof HTMLParagraphElement && isOrdinaryWordBodyParagraph(paragraph, source))
+    if (paragraph instanceof HTMLParagraphElement && isOrdinaryWordBodyParagraph(paragraph, source)) {
       paragraph.dataset.wordFloatingSpaceSource = 'true';
+      if (wordJustificationCandidate(paragraph)) paragraph.dataset.wordJustify = wordLayout.wordHyphenateEnglish ? 'en-US' : 'latin';
+    }
   const wrappingAnchors = wordFlowHasWrappingAnchors(source);
   // The surrounding paragraphs also determine which sheet receives the table.
   // Keep the existing high-density policy for Word flows without tables.
@@ -128,6 +131,8 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
       const ordinary = isOrdinaryWordBodyParagraph(paragraph, source);
       if (wordLayout.wordHangingSpaces && (ordinary || isWordAlignedBulletParagraph(paragraph)))
         paragraph.dataset.wordHangingSpaces = 'true';
+      if (wordLayout.wordHangingSpaces && isWordAlignedBulletParagraph(paragraph, 'calibri'))
+        paragraph.dataset.printCalibriBullet = 'true';
       if (wordLayout.wordBodyStrut && ordinary) paragraph.dataset.wordBodyStrut = 'true';
     }
   }
@@ -245,7 +250,7 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
     layoutFurnitureImages(paper);
     const meaningful = (element: HTMLElement) => element.textContent?.trim() || element.querySelector('img,table');
     const story = {
-      top: meaningful(header) ? header.offsetTop + header.getBoundingClientRect().height + 2 : 0,
+      top: meaningful(header) ? header.offsetTop + header.getBoundingClientRect().height + storyExtraSpace(header) : 0,
       bottom: meaningful(footer) ? parseFloat(footer.style.bottom) + footer.getBoundingClientRect().height + 2 : 0,
     };
     const top = Math.max(margins.top * PX, story.top), bottom = Math.max(margins.bottom * PX, story.bottom);

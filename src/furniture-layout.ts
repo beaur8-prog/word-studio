@@ -1,9 +1,34 @@
 import {inlineDrawingAnchor,prepareDrawingGroupAnchors} from './drawing-group';
 import {prepareStaticTextBoxes,layoutTextBoxes} from './textbox-frame';
 import { imageFloating } from './image-floating';
+import { nativeWordAutoHeight } from './word-native-metrics';
 import { documentScale } from './document-scale';
 import { editorLayoutResume } from './editor-layout-task';
 import { hasUniformTablePageBody, type PageSettings } from './types';
+
+// The single auto-spaced header already includes leading on both sides
+// of the baseline. Spacing in a complex story still uses its safety gap.
+export function storyExtraSpace(story: HTMLElement) {
+  return story.hasAttribute('data-word-measured-header') ? 0 : 2;
+}
+
+function measureWordHeader(story: HTMLElement) {
+  const p = story.firstElementChild;
+  const valid = story.matches('.paper-header,.section-header,.print-header') &&
+    story.childElementCount === 1 && p instanceof HTMLParagraphElement &&
+    p.matches('[data-word-paragraph-style][data-word-line-rule="auto"]') &&
+    !p.querySelector('br,img:not([data-image-floating]),svg,[data-page-number],[data-document-textbox]') &&
+    !!p.textContent?.trim() && (p.style.lineHeight === '1' || p.hasAttribute('data-word-auto-header'));
+  const height = valid ? nativeWordAutoHeight(p, getComputedStyle(p), true) : null;
+  if (height != null && p instanceof HTMLParagraphElement) {
+    if (p.style.lineHeight !== `${height}px`) p.style.lineHeight = `${height}px`;
+    p.toggleAttribute('data-word-auto-header', true);
+  } else if (p instanceof HTMLParagraphElement && p.hasAttribute('data-word-auto-header')) {
+    p.style.lineHeight = '1';
+    p.removeAttribute('data-word-auto-header');
+  }
+  story.toggleAttribute('data-word-measured-header', height != null);
+}
 
 export function tableStoryExtent(story: HTMLElement, side: 'top' | 'bottom') {
   if (!story.textContent?.trim()) return 0;
@@ -14,7 +39,7 @@ export function tableStoryExtent(story: HTMLElement, side: 'top' | 'bottom') {
   range.selectNodeContents(story);
   const ink = range.getBoundingClientRect();
   const occupied = side === 'top' ? Math.max(box.bottom, ink.bottom) - sheet.top : sheet.bottom - Math.min(box.top, ink.top);
-  return occupied / scale + 2;
+  return occupied / scale + storyExtraSpace(story);
 }
 
 /** The eligibility can change after furniture renders even without resizing
@@ -68,7 +93,10 @@ export function layoutFurnitureImages(paper: HTMLElement) {
   positionFloatingImages(paper);
   // Source tabs can separate a floating logo from its title or page fields.
   // Resolve them after drawings leave the text flow, in every paper/story.
-  for (const story of paper.querySelectorAll<HTMLElement>('.document-furniture')) layoutTabs(story);
+  for (const story of paper.querySelectorAll<HTMLElement>('.document-furniture')) {
+    measureWordHeader(story);
+    layoutTabs(story);
+  }
   layoutTextBoxes(paper);
 }
 

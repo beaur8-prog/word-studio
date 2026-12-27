@@ -8,8 +8,8 @@ export const unresolvedWordListMarker = (label: unknown) => typeof label === 'st
 
 /** A source list tab at the body margin removes the browser's extra gutter
  * from continued lines. Keep the native marker and the first glyph in place. */
-export function nativeWordListIndents(item: HTMLElement, paragraph: HTMLElement) {
-  if (!paragraph.dataset.wordNumberingTabs || !item.dataset.listGlyph || item.dataset.listFormat !== 'bullet' ||
+export function nativeWordListIndents(item: HTMLElement, paragraph: HTMLElement, implicit = false) {
+  if ((!implicit && !paragraph.dataset.wordNumberingTabs) || !item.dataset.listGlyph || item.dataset.listFormat !== 'bullet' ||
       (item.dataset.listSuffix && item.dataset.listSuffix !== 'tab') ||
       paragraph.tagName !== 'P' ||
       item.closest('li li,td,th,.document-furniture,[data-document-note],[data-document-textbox],[data-column-count]:not([data-column-count="1"])') ||
@@ -24,7 +24,8 @@ export function nativeWordListIndents(item: HTMLElement, paragraph: HTMLElement)
       !paragraph.hasAttribute('data-word-native-list-indent')) return null;
   const stops = parseWordNumberingTabs(paragraph.dataset.wordNumberingTabs);
   const left = cssPixels(paragraph.style.marginLeft);
-  if (stops.length !== 1 || left === null || Math.round(left * 15) !== stops[0]) return null;
+  const defaultTab = implicit && !paragraph.dataset.wordNumberingTabs && left !== null && left > 0 && left % 48 === 0;
+  if (left === null || (!defaultTab && (stops.length !== 1 || Math.round(left * 15) !== stops[0]))) return null;
   const continuation = item.hasAttribute('data-print-list-continuation');
   const originalIndent = paragraph.style.textIndent;
   const hanging = continuation ? 0 : originalIndent.startsWith('-') ? cssPixels(originalIndent.slice(1)) : null;
@@ -36,7 +37,7 @@ export function nativeWordListIndents(item: HTMLElement, paragraph: HTMLElement)
       !['left', 'start'].includes(paragraphStyle.textAlign) || markerStyle.listStylePosition !== 'outside') return null;
   const gutter = parseFloat(getComputedStyle(list).paddingLeft) || 0;
   if (gutter <= 0 || left < gutter) return null;
-  return { left: left - gutter, first: continuation ? 0 : gutter - hanging };
+  return { left: left - gutter, first: (continuation || implicit) ? 0 : gutter - hanging };
 }
 
 let markerContext: CanvasRenderingContext2D | null | undefined;

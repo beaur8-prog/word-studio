@@ -1852,10 +1852,27 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
             tag = tag.replace(/>$/, ` data-hwp-fit-line="${available} ${fitCount}${blankFields}">`);
           }
         }
-        if (wrap && reference && outer && (cellPages.get(index)?.size ?? 0) > 0) {
-          const text = outer - px(c.paddingLeft + c.paddingRight) - properties.marginLeft - properties.marginRight + Math.min(0, properties.indent);
-          if (text > 0 && text <= outer && outer <= 10000) {
-            reference.cellWidth = { outer, text: Math.round(text * 1000) / 1000 };
+        // A repeated control/cell index in another section can contaminate
+        // the painted box query. Recover the measure only when the complete
+        // fixed, single-column grid and every stored line agree independently.
+        let wrapOuter = outer;
+        if (wrap && reference && dims.colCount === 1 && c.colSpan === 1 && c.rowSpan === 1 &&
+            tableProperties.treatAsChar && !tableProperties.cellSpacing && !c.textDirection &&
+            c.width > 0 && (!outer || Math.abs(outer - px(c.width)) > .1)) {
+          const gridWidth = px(c.width);
+          const available = gridWidth - px(c.paddingLeft + c.paddingRight) - properties.marginLeft - properties.marginRight;
+          try {
+            const address = JSON.stringify([{ controlIndex: control, cellIndex: index, cellParaIndex: cellParagraph - 1 }]);
+            const recorded = JSON.parse(doc.getParagraphLineMetrics(section, para, address));
+            if (recorded.stored && recorded.controlCount === 0 && recorded.lines?.length === reference.ends.length &&
+                recorded.lines.every((line: { width: number }) => Math.abs(line.width - available) < .1))
+              wrapOuter = gridWidth;
+          } catch { /* Without line evidence, keep the previous layout. */ }
+        }
+        if (wrap && reference && wrapOuter && ((cellPages.get(index)?.size ?? 0) > 0 || wrapOuter !== outer)) {
+          const text = wrapOuter - px(c.paddingLeft + c.paddingRight) - properties.marginLeft - properties.marginRight + Math.min(0, properties.indent);
+          if (text > 0 && text <= wrapOuter && wrapOuter <= 10000) {
+            reference.cellWidth = { outer: wrapOuter, text: Math.round(text * 1000) / 1000 };
             const ink = splitCellLines.get(key);
             if (intactColumnCell && ink && pitch && !header && !c.verticalAlign && !c.textDirection &&
                 !c.diagonalSlash && !c.diagonalBackSlash && tableProperties.treatAsChar && tableProperties.pageBreak === 0 &&

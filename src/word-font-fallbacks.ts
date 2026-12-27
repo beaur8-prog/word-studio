@@ -41,7 +41,7 @@ export type RegularFontFallbackFamily = {
   nativeNames: readonly string[];
   faces: readonly { style: 'normal'|'italic'; source: string; ascent: string; descent: string; unicodeRange: string }[];
 };
-const regularFamilies: readonly RegularFontFallbackFamily[] = [{
+const gillSans: RegularFontFallbackFamily = {
   family: 'Gill Sans MT',
   nativeNames: ['Gill Sans MT', 'GillSansMT', 'Gill Sans MT Bold', 'GillSansMT-Bold',
     'Gill Sans MT Italic', 'GillSansMT-Italic', 'Gill Sans MT Bold Italic', 'GillSansMT-BoldItalic'],
@@ -51,7 +51,7 @@ const regularFamilies: readonly RegularFontFallbackFamily[] = [{
     { style: 'normal', source: 'local("GillSans")', ascent: '92.919921875%', descent: '23.046875%', unicodeRange: 'U+20-024F,U+2000-206F' },
     { style: 'italic', source: 'local("GillSans-Italic")', ascent: '92.919921875%', descent: '23.046875%', unicodeRange: 'U+20-024F,U+2000-206F' },
   ],
-}];
+};
 const registeredRegularFamilies = new Map<string, FontFace[]>();
 
 // Only our measured fallback faces opt into fractional Word line metrics.
@@ -60,6 +60,8 @@ const metricFaces = new Map<FontFace, { family: string; weight: string; style: s
 export const wordFontMetricsChanged = 'studio-word-font-metrics-changed';
 
 let calibriSpaceProbe: CanvasRenderingContext2D | null = null;
+// The local-face probe outranks a system alias returned for a missing family.
+export function usesCalibriSpaceFallback() { return calibriSpaceProbe !== null; }
 const calibriSpaceRatios = new Map<string, number | null>();
 const calibriNormalBoxes = new Map<string, number>();
 const appleRegularProbeFamily = 'Studio Apple Gothic space probe';
@@ -187,6 +189,35 @@ export async function initializeRegularFontFallback(profile: RegularFontFallback
   return 'fallback';
 }
 
+// Use a complete set of OFL Latin substitutes only when neither the native
+// family nor the local regular/italic pair is available. Register atomically
+// so a late or unavailable cut cannot leave the paragraph at a different width.
+async function initializeGillSans(changed: () => void) {
+  const profile = gillSans;
+  if (await initializeRegularFontFallback(profile, changed) !== 'unavailable') return;
+  const family = profile.family;
+  const descriptor = { ascentOverride: '92.919921875%', descentOverride: '23.046875%',
+    lineGapOverride: '0%', unicodeRange: 'U+20-024F,U+2000-206F,U+20AC' };
+  const sources = [
+    ['400', 'normal', new URL('./assets/fonts/studio-humanist-regular.ttf', import.meta.url).href],
+    ['400', 'italic', new URL('./assets/fonts/studio-humanist-italic.ttf', import.meta.url).href],
+    ['700', 'normal', new URL('./assets/fonts/studio-humanist-bold.ttf', import.meta.url).href],
+    ['700', 'italic', new URL('./assets/fonts/studio-humanist-bolditalic.ttf', import.meta.url).href],
+  ] as const;
+  try {
+    const faces = await Promise.all(sources.map(([weight, style, url]) =>
+      new FontFace(family, `url(${JSON.stringify(url)})`, { ...descriptor, weight, style }).load()));
+    const key = family.toLowerCase();
+    if ([...document.fonts].some(f => f.family.replace(/["']/g, '').toLowerCase() === key)) return;
+    for (const face of faces) {
+      document.fonts.add(face);
+      metricFaces.set(face, { family: key, weight: face.weight, style: face.style, ratio: 2375 / 2048 });
+    }
+    registeredRegularFamilies.set(key, faces);
+    changed();
+  } catch { /* A missing optional font does not prevent opening a document. */ }
+}
+
 /** Activate the bundled Gothic only where the measured narrow CoreText face
  * is available. Requested installed faces remain first in the CSS stack. */
 export async function initializeNarrowKoreanGothic(changed?: () => void): Promise<boolean> {
@@ -267,7 +298,7 @@ export async function initializeWordFontFallbacks(profiles: readonly FontFallbac
       } catch { /* An optional font cannot prevent opening or recovering documents. */ }
     }
   })), ...(profiles === families ? [initializeNativeKoreanSerif(changed), initializeNarrowKoreanGothic(changed),
-    initializeCalibriSpaceProbe(changed), ...regularFamilies.map(profile => initializeRegularFontFallback(profile, changed))] : [])]);
+    initializeCalibriSpaceProbe(changed), initializeGillSans(changed)] : [])]);
   // A stalled optional local-font probe must not leave the startup window
   // blank. Late results still register and notify the measurement owners.
   let timer: ReturnType<typeof setTimeout> | undefined;

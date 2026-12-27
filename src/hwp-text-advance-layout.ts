@@ -1,3 +1,4 @@
+import { useWindowsHwpMetrics } from './hwp/layout-platform';
 import type { LayoutCheckpoint } from './editor-layout-task';
 import { hwpNestedCellFaceAttribute } from './hwp-nested-table-layout';
 import { characterScaleProperty, parseCharacterScale } from './character-scale';
@@ -11,10 +12,11 @@ const sourceFaces: Record<string, readonly string[]> = {
   '한양중고딕': ['한양중고딕'],
   '휴먼명조': ['휴먼명조'],
   '돋움': ['돋움', 'Dotum'],
+  '돋움체': ['돋움체', 'DotumChe'],
 };
 const familyName = (value: string) => {
   const family = value.split(',')[0].trim().replace(/^["']|["']$/g, '').toLowerCase();
-  return family === '맑은 고딕' ? 'malgun gothic' : family === 'dotum' ? '돋움' : family;
+  return family === '맑은 고딕' ? 'malgun gothic' : family === 'dotum' ? '돋움' : family === 'dotumche' ? '돋움체' : family;
 };
 const knownFaces = new Map<string, Promise<boolean>>();
 const paragraphs = `p[${hwpSourceSpacesAttribute}="true"]`;
@@ -83,7 +85,17 @@ function createAdvanceMeasurements() {
     const programs = new Map<HTMLElement, InlineAdjustment[]>();
     try {
       for (const { paragraph, text, css, family } of selected) {
-        if (!availability.get(family)) continue;
+        // The installed Windows bitmap cut snaps a whole Hangul glyph
+        // to an even pixel count. Its Latin characters occupy half that
+        // width. Restrict corrections to unchanged HWP text with measured
+        // source breaks, never to ordinary DOCX text or a substituted face.
+        const bitmap = family === '돋움체';
+        if (bitmap) {
+          if (!useWindowsHwpMetrics() || availability.get(family) !== false ||
+              !paragraph.closest('td') || css.fontWeight !== '400' || css.fontStyle !== 'normal') continue;
+          const record = parseHwpSourceWrap(paragraph.getAttribute(hwpSourceWrapAttribute));
+          if (!record || record.ends.length < 2 || record.fingerprint !== hwpWrapFingerprint(paragraph.textContent ?? '')) continue;
+        } else if (!availability.get(family)) continue;
         const size = parseFloat(css.fontSize);
         if (!(size > 0) || !['normal', '0px'].includes(css.wordSpacing)) continue;
         const props = [css.fontFamily, css.fontSize, css.fontWeight, css.fontStyle,
@@ -99,10 +111,15 @@ function createAdvanceMeasurements() {
           measured = { hangul, space: sample.getBoundingClientRect().width / 8 };
           measurements.set(key, measured);
         }
+        if (bitmap && (Math.abs(measured.hangul - measured.space * 2) > 1 / 64 ||
+            !Number.isInteger(measured.space) || Math.abs(size - measured.hangul) > size / 10 ||
+            Math.abs(size - measured.hangul) < 1 / 64)) continue;
         const runs = programs.get(paragraph) ?? [];
-        for (const match of text.data.matchAll(/[가-힣]+| +/gu)) {
+        const parts = bitmap ? /[가-힣]+|[\x21-\x7e]+| +/gu : /[가-힣]+| +/gu;
+        for (const match of text.data.matchAll(parts)) {
           const hangul = match[0][0] !== ' ', width = hangul ? measured.hangul : measured.space;
-          const delta = size * (hangul ? 1 : .5) - width;
+          const half = bitmap && /^[\x21-\x7e]/.test(match[0]);
+          const delta = (size * (hangul ? 1 : .5) - width) * (half ? .5 : 1);
           if (!(width > 0) || Math.abs(delta) < 1 / 64) continue;
           const base = hangul ? parseFloat(css.letterSpacing) || 0 : 0;
           const style = advanceStyle(hangul, base + delta);

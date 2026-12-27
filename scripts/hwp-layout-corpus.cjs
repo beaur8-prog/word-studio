@@ -271,7 +271,7 @@ function summarize(items, results) {
   }
 }
 
-async function run(browser, base, item, exportDir, traceLines) {
+async function run(browser, base, item, exportDir, traceLines, proofDir) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, deviceScaleFactor: 1 });
   const errors = [];
   page.on('pageerror', e => errors.push(e.name));
@@ -293,7 +293,7 @@ async function run(browser, base, item, exportDir, traceLines) {
     const value = await Promise.race([page.evaluate(async options => {
       const { measure } = await import('/scripts/hwp-layout-probe.js');
       return measure(document.getElementById('layout-sample').files[0], options);
-    }, { keepDocx: !!exportDir, traceLines }), new Promise((_, reject) => {
+    }, { keepDocx: !!exportDir, traceLines, proofPdf: !!proofDir }), new Promise((_, reject) => {
       timer = setTimeout(() => reject(Error('Measurement timed out')), 1800000);
     })]);
     assert.deepEqual(errors, [], 'Unexpected browser error ' + errors.join(', '));
@@ -304,6 +304,11 @@ async function run(browser, base, item, exportDir, traceLines) {
       const name = path.basename(item.file, '.docx') + '.docx';
       fs.writeFileSync(path.join(exportDir, name), bytes, { flag: 'wx' });
       value.docxSha256 = hash(bytes);
+    }
+    if (proofDir && value.before) {
+      const name = path.basename(item.file, '.docx') + '.pdf';
+      const pdf = await page.pdf({ preferCSSPageSize: true, printBackground: true, displayHeaderFooter: false });
+      fs.writeFileSync(path.join(proofDir, name), pdf, { flag: 'wx' });
     }
     return value;
   } finally {
@@ -358,7 +363,7 @@ async function main() {
     return;
   }
   const withWord = args.includes('--docx10');
-  const selection = args.filter(x => !['--compare-windows', '--strict-lines', '--docx10', '--emit-docx', '--trace-lines'].includes(x));
+  const selection = args.filter(x => !['--compare-windows', '--strict-lines', '--docx10', '--emit-docx', '--trace-lines', '--proof-pdf'].includes(x));
   let items;
   if (selection.length === 1 && selection[0] === '--quick')
     items = corpus.filter(x => quick.has(x.file) || x.expected !== 'convert');
@@ -390,6 +395,8 @@ async function main() {
     const output = path.join(dir, process.platform + '-' + Date.now() + '.json');
     const exportDir = args.includes('--emit-docx') ? output.slice(0, -5) : undefined;
     if (exportDir) fs.mkdirSync(exportDir);
+    const proofDir = args.includes('--proof-pdf') ? output.slice(0, -5) + '-pdf' : undefined;
+    if (proofDir) fs.mkdirSync(proofDir);
     const report = { version: 1, startedUtc: new Date().toISOString(),
       sourceTree: execFileSync('git', ['rev-parse', 'HEAD:src'], { cwd: root, encoding: 'utf8' }).trim(),
       platform: process.platform, arch: process.arch, os: os.release(), cpu: os.cpus()[0].model.trim(),
@@ -403,7 +410,7 @@ async function main() {
       const record = { file: item.file, sha256: item.sha256 };
       console.log(item.file);
       try {
-        Object.assign(record, await run(browser, base, item, exportDir, args.includes('--trace-lines')));
+        Object.assign(record, await run(browser, base, item, exportDir, args.includes('--trace-lines'), proofDir));
         if (record.result === 'convert' && args.includes('--trace-lines'))
           record.sourceTrace = await traceOriginal(item, record);
         if (item.expected === 'docx') record.wordWebPages = item.pages;

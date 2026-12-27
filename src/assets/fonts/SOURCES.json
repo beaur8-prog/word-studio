@@ -80,5 +80,45 @@
     "licenseCompanion": "electron/licenses/LPPL-1.3c.txt",
     "version": "2.501",
     "use": "Unmodified fallback for missing Century Gothic; original installed face and original DOCX font names take priority"
+  },
+  {
+    "file": "studio-humanist-bold.ttf",
+    "source": "https://github.com/google/fonts/tree/47d54ca1ebb14fd864695f1d39dc734f39017c33/ofl/cabin",
+    "sha256": "e30b9b8b019477b056bb4318618226c665556e4eb285106d314dcafd1228691b",
+    "license": "SIL Open Font License 1.1",
+    "licenseFile": "electron/licenses/StudioHumanist-OFL.txt",
+    "version": "1.000",
+    "use": "Renamed static Latin subset of Cabin. Adjusted outlines, advances and vertical metrics for missing Gill Sans MT. Native faces take priority.",
+    "build": "scripts/build-studio-humanist.py"
+  },
+  {
+    "file": "studio-humanist-bolditalic.ttf",
+    "source": "https://github.com/google/fonts/tree/47d54ca1ebb14fd864695f1d39dc734f39017c33/ofl/cabin",
+    "sha256": "e272721df9c587000595db2a8749f9bec9b627bf98c2b37d1f468ac90539c6f6",
+    "license": "SIL Open Font License 1.1",
+    "licenseFile": "electron/licenses/StudioHumanist-OFL.txt",
+    "version": "1.000",
+    "use": "Renamed static Latin subset of Cabin. Adjusted outlines, advances and vertical metrics for missing Gill Sans MT. Native faces take priority.",
+    "build": "scripts/build-studio-humanist.py"
+  },
+  {
+    "file": "studio-humanist-italic.ttf",
+    "source": "https://github.com/google/fonts/tree/47d54ca1ebb14fd864695f1d39dc734f39017c33/ofl/cabin",
+    "sha256": "33a10107db8c83d1980c8848a7d524b760c22faa03471d5e3939b4fa983949fa",
+    "license": "SIL Open Font License 1.1",
+    "licenseFile": "electron/licenses/StudioHumanist-OFL.txt",
+    "version": "1.000",
+    "use": "Renamed static Latin subset of Cabin. Adjusted outlines, advances and vertical metrics for missing Gill Sans MT. Native faces take priority.",
+    "build": "scripts/build-studio-humanist.py"
+  },
+  {
+    "file": "studio-humanist-regular.ttf",
+    "source": "https://github.com/google/fonts/tree/47d54ca1ebb14fd864695f1d39dc734f39017c33/ofl/cabin",
+    "sha256": "ab3e2c1e359c89971695b220977e0cda7e1a02c72b17364e5bb7b7aa7d6efb92",
+    "license": "SIL Open Font License 1.1",
+    "licenseFile": "electron/licenses/StudioHumanist-OFL.txt",
+    "version": "1.000",
+    "use": "Renamed static Latin subset of Cabin. Adjusted outlines, advances and vertical metrics for missing Gill Sans MT. Native faces take priority.",
+    "build": "scripts/build-studio-humanist.py"
   }
 ]

@@ -38,6 +38,24 @@ export function parseWordReflection(serialized: unknown): Reflection | null {
   } catch { return null; }
 }
 
+/** Reserve the visible part of a vertical reflection below a single
+ * reflected heading. Other effects and mixed runs have different extents. */
+export function reflectionReserve(p: HTMLElement, lineHeight: number) {
+  const source = p.dataset.wordParagraphReflection;
+  if (!source || !/^H[1-6]$/.test(p.tagName) || p.dataset.wordLineRule !== 'auto' ||
+      !p.textContent?.trim() || p.querySelector('br:not([data-flow-widget],.ProseMirror-trailingBreak),img,svg') ||
+      p.closest('table,[data-document-textbox],[data-hwp-body-line]')) return;
+  const run = p.querySelector('[data-word-reflection]');
+  if (!run || run.getAttribute(wordReflectionAttribute) !== source || run.textContent !== p.textContent) return;
+  const effect = parseWordReflection(source);
+  if (effect?.sy !== '-100000' || effect.dir !== '5400000' || effect.fadeDir !== effect.dir ||
+      !Number(effect.stA) || Number(effect.endA) !== 0 || !Number(effect.endPos) ||
+      Number(effect.kx || 0) || Number(effect.ky || 0)) return;
+  const distance = Number(effect.dist || 0) / 9525;
+  if (distance > lineHeight) return;
+  return lineHeight * Number(effect.endPos) / 100000 + distance;
+}
+
 export function readWordReflection(properties?: Element | null): string | undefined {
   const matches = Array.from(properties?.children ?? []).filter(element =>
     element.namespaceURI === wordReflectionNamespace && element.localName === 'reflection');

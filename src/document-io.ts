@@ -1832,7 +1832,13 @@ export async function exportDocx(document: StudioDocument, { interactive = false
             cells.push(
               new PreservedTableCell({
                 children,
-                ...(cell.attrs?.wordCellWidthAuto === true ? { width: { size: 0, type: WidthType.AUTO } } : {}),
+                ...(cell.attrs?.wordCellWidthAuto === true ? { width: { size: 0, type: WidthType.AUTO } } :
+                  cell.attrs?.whiteSpace === 'nowrap' && typeof cell.attrs.wordNoWrapDxa === 'number' &&
+                  Number.isInteger(cell.attrs.wordNoWrapDxa) && cell.attrs.wordNoWrapDxa > 0 && cell.attrs.wordNoWrapDxa <= 31680
+                    ? { width: { type: WidthType.DXA,
+                      // Preserve twips across pixel rounding, but honor a resized grid.
+                      size: Math.abs(cell.attrs.wordNoWrapDxa - cellWidth) <= 8 * span ? cell.attrs.wordNoWrapDxa : cellWidth } }
+                    : {}),
                 columnSpan: Number(cell.attrs?.colspan) || 1,
                 rowSpan: Number(cell.attrs?.rowspan) || 1,
                 ...(color || cell.attrs?.backgroundColor === 'transparent' ? { shading: { fill: color ?? 'auto' } } : {}),

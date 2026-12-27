@@ -7,6 +7,7 @@ import { pageMargins, paperDimensions, type PageSettings } from './types';
 import { textBoxFrame, type TextBoxDecoration, type TextBoxFrame } from './textbox-frame';
 const A='http://schemas.openxmlformats.org/drawingml/2006/main';
 const WP='http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
+const WP14='http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing';
 const WPS='http://schemas.microsoft.com/office/word/2010/wordprocessingShape';
 const WPG='http://schemas.microsoft.com/office/word/2010/wordprocessingGroup';
 const EMU=9525;
@@ -130,11 +131,31 @@ function modernFrame(shape:Element,page:PageSettings,palette:Awaited<ReturnType<
   parent=parent.parentElement;
  }
  const margins=pageMargins(page),dimensions=paperDimensions(page).map(n=>n*96/25.4);
+ // Word stores a cached wp:extent as well as an optional percentage
+ // size. Apply the latter to the whole unrotated group before positioning
+ // its children, decorations, insets and square wrapping exclusion.
+ const relativeSize = (vertical: boolean) => {
+  if (!grouped || !simpleHorizontalTransform || anchor?.localName !== 'anchor') return 1;
+  const axis = first(anchor, vertical ? 'sizeRelV' : 'sizeRelH');
+  const pct = first(axis, vertical ? 'pctHeight' : 'pctWidth');
+  const reference = axis?.getAttribute('relativeFrom');
+  const value = Number(pct?.textContent);
+  const extent = number(first(anchor, 'extent'), vertical ? 'cy' : 'cx') / EMU;
+  if (axis?.namespaceURI !== WP14 || pct?.namespaceURI !== WP14 ||
+      !Number.isInteger(value) || value <= 0 || value > 100000 || !(extent > 0) ||
+      (reference !== 'page' && reference !== 'margin')) return 1;
+  const inset = vertical ? margins.top + margins.bottom : margins.left + margins.right;
+  const basis = dimensions[vertical ? 1 : 0] - (reference === 'margin' ? inset * 96 / 25.4 : 0);
+  return basis > 0 ? (basis * value / 100000) / extent : 1;
+ };
+ const horizontalScale = relativeSize(false), verticalScale = relativeSize(true);
+ x *= horizontalScale; width *= horizontalScale; insetScale *= horizontalScale;
+ y *= verticalScale; height *= verticalScale;
  const position=(name:string,vertical:boolean)=>{
   const p=anchorPosition(anchor,name),relative=p?.getAttribute('relativeFrom')||'page',axis=vertical?1:0;
   const start=(vertical?margins.top:margins.left)*96/25.4,end=(vertical?margins.bottom:margins.right)*96/25.4;
   const isMargin=['margin','column'].includes(relative),base=isMargin?start:0,available=dimensions[axis]-(isMargin?start+end:0);
-  const own=anchor ? number(first(anchor,'extent'),vertical?'cy':'cx')/EMU : (vertical?height:width)/EMU;
+  const own=anchor ? number(first(anchor,'extent'),vertical?'cy':'cx')/EMU*(vertical?verticalScale:horizontalScale) : (vertical?height:width)/EMU;
   const align=first(p,'align')?.textContent,pct=first(p,vertical?'pctPosVOffset':'pctPosHOffset');
   return {offset:pct ? base+available*Number(pct.textContent)/100000 : first(p,'posOffset') ? base+Number(first(p,'posOffset')!.textContent)/EMU : align==='center'?base+(available-own)/2 : ['right','bottom','outside'].includes(align||'')?base+available-own:base,relative};
  };

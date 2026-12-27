@@ -605,8 +605,86 @@ function tryMixedColumnPair(paragraph: HTMLElement, text: string, cut: number, p
   return restore;
 }
 
+// A native DotumChe bitmap advances a Hangul glyph by two whole device
+// pixels per Latin cell. Admit only the unchanged HWP grid. DOCX rounds
+// fixed columns to pixels, and conversion.ts can reclaim .75 px per side
+// in a compact form. Neither allowance permits a resized paragraph.
+function measuredWindowsCell(p: HTMLElement, cell: HTMLTableCellElement, width: NonNullable<HwpSourceWrap['cellWidth']>,
+  cellBox: DOMRect, box: DOMRect) {
+  const table = cell.closest('table');
+  if (!table || !fixedSingleLineTable(table) || !useWindowsHwpMetrics() ||
+      cell.rowSpan !== 1 || cell.tagName !== 'TD' || (cell.colSpan > 1 && cell.parentElement?.children.length !== 1) ||
+      getComputedStyle(table).borderCollapse !== 'collapse' || p.hasAttribute('data-print-soft-end') ||
+      p.querySelector('[data-hwp-source-advance-run]') || !p.hasAttribute('data-exact-line-height')) return;
+  const css = getComputedStyle(p);
+  if (!/^(?:돋움체|DotumChe)$/i.test(css.fontFamily.split(',')[0].replace(/["']/g, '').trim()) ||
+      !['left', 'justify'].includes(css.textAlign) || css.direction !== 'ltr' ||
+      css.writingMode !== 'horizontal-tb' || css.transform !== 'none') return;
+  const precision = .05 + 1 / 15 + 2 / 64;
+  const c = getComputedStyle(cell);
+  const border = (parseFloat(c.borderLeftWidth) + parseFloat(c.borderRightWidth)) / 2;
+  const rounded = Math.round(width.outer);
+  if (Math.min(Math.abs(width.outer - cellBox.width), Math.abs(rounded - cellBox.width)) > precision) return;
+  const projected = width.text + cellBox.width - width.outer - border;
+  if (Math.abs(projected - box.width) > precision &&
+      !(width.outer >= 85 && Math.abs(projected + 1.5 - box.width) <= precision)) return;
+  const size = parseFloat(css.fontSize);
+  const ctx = document.createElement('canvas').getContext('2d');
+  if (!ctx || !Number.isFinite(size) || size <= 0) return;
+  ctx.font = css.fontSize + ' ' + css.fontFamily;
+  const em = ctx.measureText('가').width, space = ctx.measureText(' ').width;
+  if (!Number.isInteger(space) || em !== 2 * space || ctx.measureText('A').width !== space ||
+      em < size - 1 / 64 || em > size * 1.1) return;
+  return { width: box.width, indent: Math.min(0, parseFloat(css.textIndent) || 0), size, family: css.fontFamily,
+    rounding: Math.max(0, em - size) };
+}
+
+// Only take back excess advance on an overflowing stored line, bounded by
+// the measured bitmap rounding and a single spacing twip. Explicit original
+// run styling is retained. tryWrap validates every offset, cell, row and ink
+// box afterwards, or discards the complete trial.
+function fitWindowsCellLines(lines: HTMLElement[], measure: NonNullable<ReturnType<typeof measuredWindowsCell>>) {
+  for (const [index, line] of lines.entries()) {
+    const room = measure.width - (index ? 0 : measure.indent);
+    const excess = line.getBoundingClientRect().width - room;
+    if (excess <= 0) continue;
+    const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+    const runs: { node: Text; base: number }[] = [];
+    let count = 0;
+    while (walker.nextNode()) {
+      const node = walker.currentNode as Text;
+      if (!node.length) continue;
+      const style = getComputedStyle(node.parentElement!);
+      if (style.fontFamily !== measure.family || parseFloat(style.fontSize) !== measure.size ||
+          style.fontStyle !== 'normal' || style.transform !== 'none' ||
+          /[\u0300-\u036f\ud800-\udfff]/.test(node.data)) return false;
+      count += node.length;
+      runs.push({ node, base: parseFloat(style.letterSpacing) || 0 });
+    }
+    if (!count) return false;
+    const delta = Math.min((excess + 1 / 32) / count, measure.rounding + 1 / 15);
+    // The HWP engine can also justify the spaces within a recorded line.
+    // Leave at least a quarter em between words after tracking. A larger
+    // change keeps the natural wrap instead of squeezing the glyphs.
+    const rest = Math.max(0, excess + 1 / 32 - delta * count);
+    const spaces = (line.textContent?.match(/ /g) ?? []).length;
+    if (rest > 1 / 64 && !spaces) return false;
+    const gap = rest > 1 / 64 ? rest / spaces : 0;
+    if (gap && (gap > measure.size / 8 || runs.some(({ node, base }) =>
+        node.data.includes(' ') && measure.size / 2 + base - delta - gap < measure.size / 4))) return false;
+    for (const { node, base } of runs) {
+      const span = document.createElement('span');
+      span.style.letterSpacing = `${base - delta}px`;
+      if (gap) span.style.wordSpacing = `${-gap}px`;
+      node.replaceWith(span);
+      span.append(node);
+    }
+  }
+  return true;
+}
+
 function tryWrap(paragraph: HTMLElement, reference: HwpSourceWrap, sourceBreaks: number[], range: Range,
-  fragment = false, explicit = false, preserveMatchingBreaks = false) {
+  { fragment = false, explicit = false, preserveMatchingBreaks = false, transparentBody = false } = {}) {
   const terminal = !fragment && !!reference.cellWidth && paragraph.dataset.hwpCellTerminal === 'true';
   const column = reference.columnWidth !== undefined;
   const columnCell = reference.columnCellHeight !== undefined;
@@ -624,7 +702,12 @@ function tryWrap(paragraph: HTMLElement, reference: HwpSourceWrap, sourceBreaks:
   const elements = [paragraph, parent, sheet];
   let columnBounds: { left: number; right: number; top: number; bottom: number } | undefined;
   let roundedCellMeasure = false;
-  if (parent instanceof HTMLTableCellElement && parent.tagName === 'TD' && parent.rowSpan === 1 && parent.colSpan === 1 && reference.cellWidth) {
+  const bitmap = !fragment && !explicit && !columnCell && !column && reference.cellWidth &&
+    parent instanceof HTMLTableCellElement && !preserveMatchingBreaks
+    ? measuredWindowsCell(paragraph, parent, reference.cellWidth, parentBox, paragraphBox) : undefined;
+  if (bitmap) {
+    elements.push(parent.parentElement!, parent.closest('table')!);
+  } else if (parent instanceof HTMLTableCellElement && parent.tagName === 'TD' && parent.rowSpan === 1 && parent.colSpan === 1 && reference.cellWidth) {
     const css = getComputedStyle(parent);
     const borders = (parseFloat(css.borderLeftWidth) || 0) + (parseFloat(css.borderRightWidth) || 0);
     const tolerance = borders + .05 + 1 / 15;
@@ -758,13 +841,16 @@ function tryWrap(paragraph: HTMLElement, reference: HwpSourceWrap, sourceBreaks:
     for (const line of projectedLines.children)
       if (line instanceof HTMLSpanElement) line.style.fontFamily = '휴먼명조';
   }
-  if (column || columnCell) {
+  if (column || columnCell || transparentBody) {
     // The synthetic line wrapper should not contribute another font strut.
     // Its children still inherit the preserved white-space policy.
     for (const line of projectedLines.children)
       if (line instanceof HTMLSpanElement) line.style.display = 'contents';
   }
   paragraph.replaceChildren(projectedLines);
+  if (bitmap && !fitWindowsCellLines([...paragraph.querySelectorAll<HTMLElement>(':scope > span')], bitmap)) {
+    restore(); return false;
+  }
   if (terminalMetrics) {
     const { font, advance, end } = terminalMetrics;
     const terminalPlacement = hwpCellTerminalLayout(paragraph, font, advance, end);
@@ -1450,7 +1536,7 @@ export function preserveHwpCellLinesBeforeSplit(paragraph: HTMLElement) {
   // Keep its authored line ends if all original ink and geometry still fit.
   // When a nested table is a direct sibling, verify its own box too.
   const natural = tryWrap(paragraph, reference, ends, range);
-  const restore = natural || (related && tryWrap(paragraph, reference, ends, range, false, true, true));
+  const restore = natural || (related && tryWrap(paragraph, reference, ends, range, { explicit: true, preserveMatchingBreaks: true }));
   if (!restore) return;
   if (sibling && nestedTableGeometry !== geometry(sibling)) { restore(); return; }
   return restore;
@@ -1565,10 +1651,19 @@ function* sourceCellLineSteps(root: HTMLElement) {
     if (!reference || hwpWrapFingerprint(text) !== reference.fingerprint ||
       normalizeHwpWrapText(text).length !== reference.ends.at(-1)) continue;
     const ends = reference.ends.slice(0, -1);
-    const restore = tryWrap(paragraph, reference, ends, range);
+    let restore = tryWrap(paragraph, reference, ends, range);
+    // Retain a successful projection. Windows may give a synthetic wrapper
+    // the Palatino ascent even for Korean serif text. Only after failure
+    // retry without its strut, with the very same line and ink checks.
+    // The reopened DOCX can have just the East Asian paragraph face.
+    if (restore === false && reference.bodyWidth && paragraph.hasAttribute('data-exact-line-height') &&
+        (paragraph.dataset.hwpKoreanSerifStrut === 'true' ||
+          (paragraph.hasAttribute('data-hwp-body-line') && paragraph.style.fontFamily === '휴먼명조')) &&
+        useWindowsHwpMetrics())
+      restore = tryWrap(paragraph, reference, ends, range, { transparentBody: true });
     if (restore) rollback.push(restore);
     else if (restore === false && reference.cellWidth && !reference.columnCellHeight) {
-      const alternate = tryWrap(paragraph, reference, ends, range, false, true);
+      const alternate = tryWrap(paragraph, reference, ends, range, { explicit: true });
       if (alternate) rollback.push(alternate);
     }
   }
@@ -1583,7 +1678,7 @@ function* sourceCellLineSteps(root: HTMLElement) {
     let valid = true;
     for (const [index, paragraph] of group.entries()) {
       yield;
-      const restore = tryWrap(paragraph, reference, breaks[index], range, true);
+      const restore = tryWrap(paragraph, reference, breaks[index], range, { fragment: true });
       if (restore === false) { valid = false; break; }
       if (restore) applied.push(restore);
     }

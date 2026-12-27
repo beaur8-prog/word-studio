@@ -42,7 +42,7 @@ async function readDocx(file) {
     { ...loaded.document, content: parseDocumentHtml(loaded.html) });
 }
 
-export async function measure(file, { keepDocx, traceLines } = {}) {
+export async function measure(file, { keepDocx, traceLines, proofPdf } = {}) {
   const reader = file.name.endsWith('.docx') ? null : new HwpReaderSession();
   const timingsMs = {};
   let start = performance.now();
@@ -80,6 +80,19 @@ export async function measure(file, { keepDocx, traceLines } = {}) {
         r.readAsDataURL(blob);
       });
       result.docx = url.split(',')[1];
+    }
+    if (proofPdf) {
+      // Leave the same DOCX the user opens in Word for the web on screen.
+      // Render after measurements to keep PDF work out of the timing report.
+      const source = reader ? reopened : doc;
+      const layout = await createPrintLayout(generateHTML(source.content, editorExtensions), source.page, undefined, undefined,
+        { ...wordLayoutOptions(source), nativeDesktop: true });
+      if (layout.pages !== (reader ? after : before).length) throw Error('PDF proof page count changed');
+      layout.element.classList.replace('measuring', 'preview');
+      document.body.classList.add('studio-printing');
+      await document.fonts.ready;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      // The harness prints this page and closes its isolated context.
     }
     return { ...result, timingsMs, before, after };
   }

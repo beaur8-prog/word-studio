@@ -1,7 +1,7 @@
 import type { Node as PMNode } from '@tiptap/pm/model';
 import { defaultPage, pageMargins, pageFurniture, printedPageNumber, paperDimensions, type PageSettings } from './types';
 import { sanitizeImportedHtml } from './document-html';
-import { layoutFurnitureImages, updateUniformTablePageBody } from './furniture-layout';
+import { layoutFurnitureImages, storyExtraSpace, updateUniformTablePageBody } from './furniture-layout';
 
 export function sectionSettings(raw: unknown): PageSettings {
   try {
@@ -80,7 +80,7 @@ export class SectionNodeView {
       }
     }
     const occupied = (selector: string, distance: number) => Math.max(0, ...[...this.backgrounds.querySelectorAll<HTMLElement>(selector)].map(el =>
-      el.textContent?.trim() || el.querySelector('img,table') ? distance * px + el.offsetHeight + 2 : 0));
+      el.textContent?.trim() || el.querySelector('img,table') ? distance * px + el.offsetHeight + storyExtraSpace(el) : 0));
     const story = {
       top: occupied('.section-header', page.headerDistance ?? Math.max(0, margins.top / 2 - 3)),
       bottom: occupied('.section-footer', page.footerDistance ?? Math.max(0, margins.bottom / 2 - 3)),

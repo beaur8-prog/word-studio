@@ -112,7 +112,7 @@ export function sanitizeImportedHtml(source: string): {
       "data-word-auto-space-de", "data-word-auto-space-dn",
       "data-word-paragraph-style", "data-word-paragraph-style-name", "data-word-outline-level", "data-word-contextual-spacing", "data-word-keep-next", "data-word-keep-lines",
       "data-word-paragraph-bottom-border", "data-paragraph-border-box", wordReflectionAttribute, wordParagraphReflectionAttribute,
-      "data-word-table-layout", "data-word-table-width-auto", "data-word-cell-width-auto", "data-cell-tl2br", "data-cell-tr2bl", "data-word-compound-top", "data-word-compound-right", "data-word-compound-bottom", "data-word-compound-left", "data-word-text-alignment",
+      "data-word-table-layout", "data-word-table-width-auto", "data-word-cell-width-auto", "data-word-no-wrap-dxa", "data-cell-tl2br", "data-cell-tr2bl", "data-word-compound-top", "data-word-compound-right", "data-word-compound-bottom", "data-word-compound-left", "data-word-text-alignment",
       "data-exact-line-height",
       "data-hwp-cell-line", "data-hwp-fit-line", "data-hwp-fit-table", hwpCenteredCellLabelsAttribute, hwpCellRasterFillAttribute, hwpSourceSpacesAttribute, hwpSourceWrapAttribute,
       "data-hwp-body-line", "data-hwp-inline-table-spaces", "data-hwp-grid-row", "data-hwp-row-continued", "data-hwp-split-row-minimum", "data-hwp-row-reserve", "data-hwp-row-intact", hwpIntactRowAttribute, "data-hwp-kept-table-page", "data-hwp-table-continuation", hwpInlineTableTopAttribute, hwpInlineTableBottomAttribute, measuredGridAttribute, hwpNativeGridAttribute, hwpLatinFontAttribute, hwpSourceTrackingAttribute, hwpWordSpaceAttribute,

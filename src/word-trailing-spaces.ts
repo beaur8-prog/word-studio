@@ -9,12 +9,15 @@ export type WordLayoutOptions = {
   wordHangingSpaces?: boolean;
   wordBodyStrut?: boolean;
   language?: string;
+  wordHyphenateEnglish?: true;
 };
 
 export function wordLayoutOptions(doc: StudioDocument): WordLayoutOptions {
+  const language = wordContentLanguage(doc.wordDefaultLanguage);
   return {
     wordHangingSpaces: usesWordHangingSpaces(doc),
-    language: wordContentLanguage(doc.wordDefaultLanguage),
+    language,
+    ...(doc.wordAutoHyphenation && language?.toLowerCase() === 'en-us' ? { wordHyphenateEnglish: true } : {}),
     // The explicit OOXML flag models one whitespace behavior. Either setting
     // still carries Word's layout policy, as does the recovered Word default.
     wordBodyStrut: doc.wordWrapTrailSpaces !== undefined || doc.wordDefaultHangingSpaces === true,
@@ -37,10 +40,10 @@ export function isOrdinaryWordBodyParagraph(paragraph: HTMLElement, root: HTMLEl
 
 /** The numbering tab is the leading list separator. It is independent of
  * spaces following words at the end of lines in the actual paragraph. */
-export function isWordAlignedBulletParagraph(paragraph: HTMLElement): boolean {
+export function isWordAlignedBulletParagraph(paragraph: HTMLElement, font: 'symbol' | 'calibri' = 'symbol'): boolean {
   const item = paragraph.parentElement;
   if (!item?.matches('li[data-list-id][data-list-level="0"][data-list-format="bullet"]') ||
-    item.dataset.listFont?.toLowerCase() !== 'symbol' || item.dataset.listPattern !== '\uf0b7' ||
+    item.dataset.listFont?.toLowerCase() !== font || item.dataset.listPattern !== (font === 'symbol' ? '\uf0b7' : '•') ||
     (item.dataset.listSuffix && item.dataset.listSuffix !== 'tab') ||
     item.closest('li li,table,blockquote,[data-column-count],[data-document-textbox],[data-document-note],.document-furniture') ||
     item.children.length !== 1 ||
