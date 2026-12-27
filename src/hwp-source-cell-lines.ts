@@ -1,5 +1,6 @@
 import type { LayoutCheckpoint } from './editor-layout-task';
 import { useWindowsHwpMetrics } from './hwp/layout-platform';
+import { dotumCellMetrics } from './hwp/dotum-cell-metrics';
 import { documentScale } from './document-scale';
 import { characterScaleProperty, parseCharacterScale } from './character-scale';
 import { authoredCellParagraphScale, cellCharacterScaleDimensions } from './cell-character-scale';
@@ -640,8 +641,7 @@ function tryMixedColumnPair(paragraph: HTMLElement, text: string, cut: number, p
   return restore;
 }
 
-// A native DotumChe bitmap advances a Hangul glyph by two whole device
-// pixels per Latin cell. Admit only the unchanged HWP grid. DOCX rounds
+// Admit only the unchanged HWP grid. DOCX rounds
 // fixed columns to pixels, and conversion.ts can reclaim .75 px per side
 // in a compact form. Neither allowance permits a resized paragraph.
 function measuredWindowsCell(p: HTMLElement, cell: HTMLTableCellElement, width: NonNullable<HwpSourceWrap['cellWidth']>,
@@ -688,9 +688,9 @@ function measuredWindowsCell(p: HTMLElement, cell: HTMLTableCellElement, width: 
   if (hanging) return { nested, preserveAdvances: true as const };
   const font = visible.fontSize + ' ' + css.fontFamily;
   ctx.font = font;
-  const em = ctx.measureText('가').width, space = ctx.measureText(' ').width;
-  if (!Number.isInteger(space) || em !== 2 * space || ctx.measureText('A').width !== space ||
-      em < size - 1 / 64 || em > size * 1.1) return;
+  const metrics = dotumCellMetrics(ctx, size);
+  if (!metrics) return;
+  const { em, space, outline } = metrics;
   // The Windows synthetic bold strike can add a whole pixel to each
   // glyph, including the half-width characters. HWP keeps its original
   // advance. Verify both widths before accounting for that extra pixel.
@@ -704,12 +704,16 @@ function measuredWindowsCell(p: HTMLElement, cell: HTMLTableCellElement, width: 
     ctx.font = '700 ' + font;
     return ctx.measureText(value).width - regular === value.length;
   };
-  return { width: box.width, indent: Math.min(0, parseFloat(css.textIndent) || 0), size, family: css.fontFamily, nested,
-    rounding: Math.max(0, em - size), boldAddsPixel, preserveAdvances: false as const };
+  // Chromium prints a collapsed hairline as a whole CSS pixel, even
+  // when a high-density display needs less. Reserve the difference and
+  // one twip plus the two rounded edges to keep WBR on its original line.
+  const reserve = outline && window.devicePixelRatio > 1 ? Math.max(0, 1 - border) + 1 / 15 + 2 / 64 : 0;
+  return { width: box.width - reserve, indent: Math.min(0, parseFloat(css.textIndent) || 0), size, family: css.fontFamily, nested,
+    maxTracking: outline ? size / 25 : Math.max(0, em - size) + 1 / 15, boldAddsPixel, preserveAdvances: false as const };
 }
 
 // Only take back excess advance on an overflowing stored line, bounded by
-// the measured bitmap rounding and a single spacing twip. Explicit original
+// bitmap rounding plus one twip, or 4% of an outline em. Explicit original
 // run styling is retained. tryWrap validates every offset, cell, row and ink
 // box afterwards, or discards the complete trial.
 function fitWindowsCellLines(lines: HTMLElement[], measure: Extract<ReturnType<typeof measuredWindowsCell>, { preserveAdvances: false }>) {
@@ -739,7 +743,7 @@ function fitWindowsCellLines(lines: HTMLElement[], measure: Extract<ReturnType<t
     if (!count) return false;
     const boldDelta = boldCount ? Math.min((excess + 1 / 32) / boldCount, 1) : 0;
     const needed = Math.max(0, excess + 1 / 32 - boldDelta * boldCount);
-    const delta = Math.min(needed / count, measure.rounding + 1 / 15);
+    const delta = Math.min(needed / count, measure.maxTracking);
     // The HWP engine can also justify the spaces within a recorded line.
     // Leave at least a quarter em between words after tracking. A larger
     // change keeps the natural wrap instead of squeezing the glyphs.
@@ -820,13 +824,13 @@ function tryWrap(paragraph: HTMLElement, reference: HwpSourceWrap, sourceBreaks:
   const elements = [paragraph, parent, sheet];
   let columnBounds: { left: number; right: number; top: number; bottom: number } | undefined;
   let roundedCellMeasure = false;
-  const bitmap = !fragment && !explicit && !columnCell && !column && reference.cellWidth &&
+  const windowsCell = !fragment && !explicit && !columnCell && !column && reference.cellWidth &&
     parent instanceof HTMLTableCellElement && !preserveMatchingBreaks
     ? measuredWindowsCell(paragraph, parent, reference.cellWidth, parentBox, paragraphBox, !!reference.nestedMeasure) : undefined;
-  if (reference.nestedMeasure && !bitmap) return false;
+  if (reference.nestedMeasure && !windowsCell) return false;
   const mergedTerminal = terminal && !explicit && !column && !columnCell && reference.cellWidth &&
     parent instanceof HTMLTableCellElement && fullRowTerminal(parent, reference.cellWidth, parentBox, paragraphBox);
-  if (bitmap || mergedTerminal) {
+  if (windowsCell || mergedTerminal) {
     elements.push(parent.parentElement!);
     if (!terminal) elements.push(parent.closest('table')!);
   } else if (parent instanceof HTMLTableCellElement && parent.tagName === 'TD' && parent.rowSpan === 1 && parent.colSpan === 1 && reference.cellWidth) {
@@ -921,7 +925,7 @@ function tryWrap(paragraph: HTMLElement, reference: HwpSourceWrap, sourceBreaks:
       left: Math.max(parentBox.left - .5, Math.min(...oldRects.map(rect => rect.left))),
       // A shorter previous word is not the edge of a measured nested
       // cell. The final test below checks every glyph inside both edges.
-      right: bitmap?.nested ? Math.min(parentBox.right, paragraphBox.right) :
+      right: windowsCell?.nested ? Math.min(parentBox.right, paragraphBox.right) :
         Math.min(parentBox.right + .5, Math.max(...oldRects.map(rect => rect.right))),
       top: Math.max(parentBox.top - .5, Math.min(...oldRects.map(rect => rect.top))),
       bottom: Math.min(parentBox.bottom + .5, Math.max(...oldRects.map(rect => rect.bottom))),
@@ -973,7 +977,7 @@ function tryWrap(paragraph: HTMLElement, reference: HwpSourceWrap, sourceBreaks:
       if (line instanceof HTMLSpanElement) line.style.display = 'contents';
   }
   paragraph.replaceChildren(projectedLines);
-  if (bitmap && !bitmap.preserveAdvances && !fitWindowsCellLines([...paragraph.querySelectorAll<HTMLElement>(':scope > span')], bitmap)) {
+  if (windowsCell && !windowsCell.preserveAdvances && !fitWindowsCellLines([...paragraph.querySelectorAll<HTMLElement>(':scope > span')], windowsCell)) {
     restore(); return false;
   }
   if (terminalMetrics) {
@@ -1012,7 +1016,7 @@ function tryWrap(paragraph: HTMLElement, reference: HwpSourceWrap, sourceBreaks:
   }
   const envelope = terminalBounds ?? columnBounds ?? { left: parentBox.left - .5, right: parentBox.right + .5,
     top, bottom: paragraphBox.bottom + .5 };
-  if (bitmap?.nested && !terminalMetrics && !horizontalInkFits(paragraph, range, parentBox)) {
+  if (windowsCell?.nested && !terminalMetrics && !horizontalInkFits(paragraph, range, parentBox)) {
     restore(); return false;
   }
   const crossesEnvelope = boxes.some(rect => rect.left < envelope.left || rect.right > envelope.right ||
@@ -1028,7 +1032,8 @@ function tryWrap(paragraph: HTMLElement, reference: HwpSourceWrap, sourceBreaks:
   const roundedAdvance = crossesEnvelope && !explicit && !columnCell && (
     column ? roundedColumn
       : reference.cellWidth && parent instanceof HTMLTableCellElement &&
-        (mergedTerminal || parent.closest('table[data-hwp-table-continuation]')) &&
+        (mergedTerminal || parent.closest('table[data-hwp-table-continuation]') ||
+          windowsCell?.nested && windowsCell.preserveAdvances && terminalMetrics) &&
         roundedRightEdge(boxes, envelope, 1) && horizontalInkFits(paragraph, range, terminalMetrics
           ? { left: terminalMetrics.inkLeft, right: Math.min(parentBox.right, paragraphBox.right) } : parentBox));
   const outside = crossesEnvelope && !roundedAdvance && (!explicit || !boxes.length ||

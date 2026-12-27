@@ -277,7 +277,7 @@ function summarize(items, results) {
   }
 }
 
-async function run(browser, base, item, exportDir, traceLines, proofDir) {
+async function run(browser, base, item, exportDir, traceLines, proofDir, windowsOutlines) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, deviceScaleFactor: 1 });
   const errors = [];
   page.on('pageerror', e => errors.push(e.name));
@@ -289,6 +289,10 @@ async function run(browser, base, item, exportDir, traceLines, proofDir) {
     });
     await page.goto(base, { timeout: 120000 });
     await page.locator('.ProseMirror').first().waitFor({ state: 'attached' });
+    if (windowsOutlines) {
+      const { loadWindowsOutlines } = require('./windows-qa/outline-fonts.cjs');
+      assert(await loadWindowsOutlines(page), 'Windows DotumChe outlines did not load');
+    }
     await page.evaluate(() => {
       const input = document.createElement('input');
       input.type = 'file';
@@ -370,10 +374,16 @@ async function main() {
     return;
   }
   const withWord = args.includes('--docx10');
+  const windowsOutlines = args.includes('--windows-outlines');
+  if (windowsOutlines) {
+    assert(process.platform === 'win32', '--windows-outlines requires Windows');
+    const { installedOutlineFonts } = require('../electron/outline-fonts.cjs');
+    assert((await installedOutlineFonts()).length, 'Missing Windows Korean supplemental fonts');
+  }
   const strictSource = args.includes('--strict-source-lines');
   const traceLines = strictSource || args.includes('--trace-lines');
   const selection = args.filter(x => !['--compare-windows', '--strict-lines', '--docx10', '--emit-docx',
-    '--trace-lines', '--strict-source-lines', '--proof-pdf'].includes(x));
+    '--trace-lines', '--strict-source-lines', '--proof-pdf', '--windows-outlines'].includes(x));
   let items;
   if (selection.length === 1 && selection[0] === '--quick')
     items = corpus.filter(x => quick.has(x.file) || x.expected !== 'convert');
@@ -413,6 +423,7 @@ async function main() {
       sourceTree: execFileSync('git', ['rev-parse', 'HEAD:src'], { cwd: root, encoding: 'utf8' }).trim(),
       platform: process.platform, arch: process.arch, os: os.release(), cpu: os.cpus()[0].model.trim(),
       ramGiB: Math.round(os.totalmem() / 1024 ** 3), node: process.version, browser: browser.version(),
+      ...(windowsOutlines && { windowsOutlines: true }),
       documents: [] };
     if (windows) assert.equal(windows.version, report.version, 'Incompatible baseline');
     if (wordWindows) assert.equal(wordWindows.version, report.version, 'Incompatible Word baseline');
@@ -422,7 +433,7 @@ async function main() {
       const record = { file: item.file, sha256: item.sha256 };
       console.log(item.file);
       try {
-        Object.assign(record, await run(browser, base, item, exportDir, traceLines, proofDir));
+        Object.assign(record, await run(browser, base, item, exportDir, traceLines, proofDir, windowsOutlines));
         if (record.result === 'convert' && traceLines)
           record.sourceTrace = await traceOriginal(item, record);
         if (item.expected === 'docx') record.wordWebPages = item.pages;

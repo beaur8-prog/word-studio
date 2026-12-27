@@ -1,4 +1,7 @@
 import { expect, test } from '@playwright/test';
+import { createRequire } from 'node:module';
+
+const { loadWindowsOutlines } = createRequire(import.meta.url)('../scripts/windows-qa/outline-fonts.cjs');
 
 test('a nested grid measure is bounded and exclusive to its cell', async ({ page }) => {
   await page.goto('/');
@@ -15,19 +18,21 @@ test('a nested grid measure is bounded and exclusive to its cell', async ({ page
   expect(checked).toEqual([true, false, false, false, false, false, false, false, true, false, false, false, false, false]);
 });
 
-for (const [fixture, counts, pages] of [
+for (const outlines of [false, true]) for (const [fixture, counts, pages] of [
   ['standard-lease.hwp', [92, 75], 6],
   ['deposit-guarantee-consent.hwp', [34, 34], 2],
   ['public/01-employment-contract.hwp', [21, 9], 7],
 ] as const) {
-  test(`Windows preserves independently measured cell lines in ${fixture} through DOCX`, async ({ page }) => {
+  test(`Windows preserves independently measured cell lines in ${fixture} through DOCX (${outlines ? 'desktop outlines' : 'bitmap'})`, async ({ page }) => {
     test.setTimeout(120000);
+    test.skip(outlines && process.platform !== 'win32', 'The Windows desktop reads a local Korean font collection.');
     await page.goto('/');
-    const proof = await page.evaluate(async pathName => {
+    if (outlines) test.skip(!await loadWindowsOutlines(page), 'Requires the installed Windows Korean supplemental fonts.');
+    const proof = await page.evaluate(async ({ pathName, outlines }) => {
       const { useWindowsHwpMetrics } = await import('/src/hwp/layout-platform.ts');
       const ctx = document.createElement('canvas').getContext('2d')!;
       ctx.font = '10pt 돋움체';
-      if (!useWindowsHwpMetrics() || ctx.measureText('가').width !== 14 || ctx.measureText(' ').width !== 7) return;
+      if (!useWindowsHwpMetrics() || (!outlines && (ctx.measureText('가').width !== 14 || ctx.measureText(' ').width !== 7))) return;
       const { measure } = await import('/scripts/hwp-layout-probe.js');
       const { default: init, HwpDocument } = await import('/vendor/rhwp-core/rhwp.js');
       const { paragraphLineOffsets } = await import('/src/paragraph-fragments.ts');
@@ -102,7 +107,7 @@ for (const [fixture, counts, pages] of [
           differences.push('final grid gap');
       }
       return { counts, differences, pages: result.after.length, stable: JSON.stringify(result.before) === JSON.stringify(result.after) };
-    }, fixture);
+    }, { pathName: fixture, outlines });
     test.skip(!proof, 'Requires the measured Windows DotumChe bitmap strikes.');
     expect(proof).toEqual({ counts, differences: [], pages, stable: true });
   });

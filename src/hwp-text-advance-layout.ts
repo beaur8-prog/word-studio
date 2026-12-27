@@ -80,7 +80,7 @@ function candidateText(root: Iterable<HTMLElement>) {
   return selected;
 }
 
-function createAdvanceMeasurements() {
+function createAdvanceMeasurements(zoom = 1) {
   const sample = document.createElement('span');
   sample.style.cssText = 'position:fixed;left:-100000px;visibility:hidden;white-space:pre;letter-spacing:0;word-spacing:0';
   const measurements = new Map<string, { hangul: number; space: number }>();
@@ -115,12 +115,15 @@ function createAdvanceMeasurements() {
         const key = JSON.stringify(props);
         let measured = measurements.get(key);
         if (!measured) {
-          if (!sample.isConnected) document.body.append(sample);
+          if (!sample.isConnected) {
+            if (zoom !== 1) sample.style.zoom = String(zoom);
+            document.body.append(sample);
+          }
           [sample.style.fontFamily, sample.style.fontSize, sample.style.fontWeight, sample.style.fontStyle, sample.lang] = props;
           sample.textContent = '한글가나다라사아';
-          const hangul = sample.getBoundingClientRect().width / 8;
+          const hangul = sample.getBoundingClientRect().width / 8 / zoom;
           sample.textContent = '        ';
-          measured = { hangul, space: sample.getBoundingClientRect().width / 8 };
+          measured = { hangul, space: sample.getBoundingClientRect().width / 8 / zoom };
           measurements.set(key, measured);
         }
         if (bitmap) {
@@ -157,13 +160,13 @@ async function knownMissingFaces(families: Iterable<string>) {
   return new Map(await Promise.all([...new Set(families)].map(async family => [family, await fontUnavailable(family)] as const)));
 }
 
-async function candidates(root: HTMLElement, checkpoint?: LayoutCheckpoint): Promise<ParagraphAdjustment[]> {
+async function candidates(root: HTMLElement, checkpoint?: LayoutCheckpoint, zoom = 1): Promise<ParagraphAdjustment[]> {
   const selected = candidateText(root.querySelectorAll<HTMLElement>(paragraphs));
   if (!selected.length) return [];
   const faces = await knownMissingFaces(selected.map(run => run.family));
   const pause = checkpoint?.();
   if (pause) await pause;
-  return createAdvanceMeasurements()(selected, faces);
+  return createAdvanceMeasurements(zoom)(selected, faces);
 }
 
 function replaceRuns(runs: InlineAdjustment[]) {
@@ -777,8 +780,8 @@ async function correctSourceCellWidths(programs: ParagraphAdjustment[], checkpoi
 
 /** Keep all previous physical paragraph and row boundaries. The measured
  * advance affects text inside that space and leaves the source font intact. */
-export async function layoutHwpSourceAdvances(root: HTMLElement, checkpoint?: LayoutCheckpoint) {
-  const programs = await candidates(root, checkpoint);
+export async function layoutHwpSourceAdvances(root: HTMLElement, checkpoint?: LayoutCheckpoint, zoom = 1) {
+  const programs = await candidates(root, checkpoint, zoom);
   const original = new Map(programs.map(({ paragraph }) => [paragraph, geometry(paragraph)]));
   const accepted = await chooseAdvances(programs, inkWithinPage, checkpoint);
   const widths = await correctSourceCellWidths(programs, checkpoint);

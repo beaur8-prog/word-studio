@@ -40,6 +40,7 @@ import { layoutHwpInlineTextBoxLines } from './hwp-inline-textbox-print';
 import { hwpFloatingBoxFontFallback, hwpFloatingBoxProofSelector, layoutHwpFloatingTextBoxLines } from './hwp-floating-textbox-print';
 import { layoutNestedHwpHangingScale } from './hwp-nested-hanging-layout';
 import { layoutHwpSourceAdvances, layoutShortHwpCellWidths, layoutMixedHwpCellRuns, prepareHwpSourceFlow } from './hwp-text-advance-layout';
+import { hwpPrintBodyCandidates, prepareHwpPrintBodies } from './hwp-print-body-density';
 import { layoutHwpPaintedHangingLines, layoutHwpAuthoredHangingCellScale, layoutHwpCellWidthFallbacks, layoutHwpCompactCellFaces, layoutHwpExpandedCellRows, layoutHwpFittedCellLineEnds, layoutHwpScaledCellLines, layoutHwpSingleCellLines, layoutHwpSourceCellLines, markHwpSourceCellLineGroups, preserveHwpCellLinesBeforeSplit, restoreHwpContinuedTableLines, sourceLineBoundaries } from './hwp-source-cell-lines';
 import { measuredHwpPageCut } from './hwp-page-cut';
 import { clearSourceBodyEndPaint, layoutHwpAuthoredBodyLines, layoutHwpBodyLines, restoreHwpHangingBodyFlow, restoreHwpBodyBeforeKeptTable, restoreHwpBodyBeforePageBreak, sourceAuthoredTailInkBottom, sourceBodyEndBottom, sourceForcedBodyEndBottom } from './hwp-body-line-metrics';
@@ -1169,6 +1170,7 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
     // them once so every new sheet does not invalidate the live editor's styles.
     style.textContent = [...new Set(pageStyles)].join('\n');
     await layoutWordCellSpacing(host);
+    const nativeBodies = windowsDensity && !wordLayout.hwpNativeExport ? hwpPrintBodyCandidates(host) : [];
     await layoutHwpSourceAdvances(host, wordLayout.interactive ? layoutCheckpoint(() => signal?.throwIfAborted()) : undefined);
     if (wordLayout.paintHwpCellLines !== false) {
       await layoutHwpSourceCellLines(host, wordLayout.interactive ? layoutCheckpoint(() => signal?.throwIfAborted()) : undefined);
@@ -1196,6 +1198,8 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
         group.style.setProperty('--native-print-column-height', height);
       }
     }
-    return { element: host, pages: pageNumber, pageSettings, warnings: [...warnings], dispose: () => host.remove() };
+    const release = nativeBodies.length ? await prepareHwpPrintBodies(host, nativeBodies, signal) : undefined;
+    return { element: host, pages: pageNumber, pageSettings, warnings: [...warnings],
+      dispose: () => { release?.(); host.remove(); } };
   } catch (error) { host.remove(); throw error; }
 }

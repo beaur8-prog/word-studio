@@ -15,7 +15,7 @@ import { HwpReaderSession } from './reader';
 import { layoutCheckpoint, type LayoutCheckpoint } from '../editor-layout-task';
 import { checkHwpHtmlSize, hwpHtmlBytes, type EditableHwp } from './conversion';
 import { createPrintLayout } from '../print-layout';
-import { useWindowsHwpMetrics } from './layout-platform';
+import { setHwpPrintMeasureScale, useWindowsHwpMetrics } from './layout-platform';
 import { fitWindowsTerminalSpacing } from './windows-flow';
 import { hwpPageCutSource } from '../hwp-page-cut';
 import { applyOverflowFits } from './measured-flow';
@@ -384,7 +384,10 @@ export function fitMeasuredHwpLines(root: HTMLElement) {
       if (column) copy.dataset.hwpColumnSerifPrint = 'true';
       copy.querySelectorAll('img[data-image-floating]').forEach(image => image.remove());
       if (measure === 'cell') {
-        if (windowsMetrics && count) fitMixedCellLines(p, copy, probe, width, count, firstInset);
+        if (windowsMetrics && count && firstInset) {
+          const offsets = firstInset.split(',').map(Number);
+          if (offsets.length === count) fitMixedCellLines(p, copy, probe, width, offsets);
+        }
         continue;
       }
       if (measure === 'tab') {
@@ -508,6 +511,11 @@ function fitPageTables(root: HTMLElement) {
       }
       probe.style.width = copy.style.width;
       probe.replaceChildren(copy);
+      // A fractional display border changes the height of a full-page
+      // grid. Compare its unscaled print height to the HWP target.
+      const measuredCells = copy.querySelector('td > p[data-hwp-source-wrap*="nestedMeasure"],td > p[data-hwp-source-wrap*="cellWidth"]');
+      const scale = measuredCells ? setHwpPrintMeasureScale(probe) : 1;
+      if (!measuredCells) probe.style.removeProperty('zoom');
       const fitRows = kind === 'grid' || kind === 'form' || kind === 'inline' || !!copy.querySelector('table');
       const lines = paragraphs.map(p => ({ p, line: parseFloat(p.style.lineHeight),
         font: parseFloat(getComputedStyle(p).fontSize) }));
@@ -527,9 +535,9 @@ function fitPageTables(root: HTMLElement) {
         }
         if (fitRows) for (const {row, height} of rows) if (height > 0)
           row.style.height = (height * (1 - Math.min(amount, .1))) + 'px';
-        return copy.getBoundingClientRect().height;
+        return copy.getBoundingClientRect().height / scale;
       };
-      const natural = copy.getBoundingClientRect().height;
+      const natural = copy.getBoundingClientRect().height / scale;
       if (natural <= target + 1 || natural > target * (kind === 'diagram' ? 1.55 : 1.4)) continue;
       if (kind === 'form' && !useWindowsHwpMetrics() && natural <= target + 10) continue;
       let lo = 0, hi = kind === 'form' ? .055 : kind === 'inline' ? .09 : .22;

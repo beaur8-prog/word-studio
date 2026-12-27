@@ -35,6 +35,7 @@ import { encodeHwpCellRasterFill, hwpCellRasterFillAttribute, hwpCellRasterSourc
 import { tableAnchor, tableWrapFits, paragraphTableNamespace } from './table-anchor';
 import { hwpInlineTableBottom, hwpInlineTableBottomAttribute, hwpInlineTableTop, hwpInlineTableTopAttribute, hwpKeptTablePage, hwpTableTopGap } from './table-anchor-data';
 import { cssPixels, encodeHwpCellLine, hwpCellLineNamespace, parseHwpCellLine } from './hwp-cell-line';
+import { refitMixedCellLines } from './hwp/fit-mixed-cell-lines';
 import { restoreHwpWordTracking } from './hwp-word-cell-tracking';
 import { restoreHwpGridInsets } from './hwp-word-grid-insets';
 import { hwpSourceSpacesAttribute, hwpSourceSpacesNamespace, hwpSourceWrapAttribute, parseHwpSourceWrap } from './hwp-text-advances';
@@ -100,12 +101,14 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
   restoreHwpGridInsets(body);
   flattenDocxCheckboxes(body);
   const format = await docxFormat(zip);
+  const mixedCells = new Map<Element, number[]>();
   const singleSection = body.getElementsByTagNameNS(W, 'sectPr').length === 1;
   // Word requires a final paragraph after a body table. Our small structural
   // carrier is not an authored blank line. Keep it if an external editor has
   // added content, a bookmark, section settings or changed its geometry.
   for (const p of all(body, 'p')) {
-    restoreHwpWordTracking(p, singleSection);
+    const starts = restoreHwpWordTracking(p, singleSection);
+    if (starts) mixedCells.set(p, starts);
     const props = child(p, 'pPr'), run = child(props, 'rPr');
     if (val(child(props, 'pStyle')) !== TABLE_END_STYLE || p.parentElement?.localName !== 'body' ||
       p.previousElementSibling?.localName !== 'tbl' || p.nextElementSibling && p.nextElementSibling.localName !== 'sectPr' ||
@@ -284,6 +287,7 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
       restoreDocxCheckboxInputs(template.content);
       const sizedTables = new Map<HTMLTableElement, Element>();
       const sizedCells = new WeakMap<HTMLElement, Element>();
+      const mixed = new Map<HTMLElement, number[]>();
       const tableGaps = new Map<HTMLElement, number>();
       const tableAnchorParagraphs = new Set<HTMLElement>();
       const tableOffsetParagraphs = new Map<HTMLElement, Element>();
@@ -597,6 +601,8 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
               sourceWrap.fixedCell || sourceWrap.authoredCellRuns || sourceWrap.cellInk || sourceWrap.cellTopLeading || sourceWrap.cellWidthFallback || sourceWrap.scaledCellLine && sourceWrap.ends.length > 1 ? wordCell?.localName === 'tc' && !nestedWordCell :
             sourceSpaces || sourceWrap.ends.length === 1 && wordCell?.localName === 'tc'))
           p.setAttribute(hwpSourceWrapAttribute, JSON.stringify(sourceWrap));
+        const starts = mixedCells.get(marker.paragraph);
+        if (starts && p.hasAttribute(hwpSourceWrapAttribute)) mixed.set(p, starts);
         const storedBodyLine = marker.paragraph.getAttributeNS(hwpBodyLineNamespace, 'bodyLine');
         const sourceInlineTableSpaces = marker.paragraph.getAttributeNS(hwpBodyLineNamespace, 'inlineTableSpaces') === '1';
         if (sourceInlineTableSpaces && p.tagName === 'P' && /^ +$/.test(p.textContent ?? '') &&
@@ -951,6 +957,7 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
         table.style.marginBottom = `${Math.max(parseFloat(table.style.marginBottom) || 0, gap)}px`;
         next.style.marginTop = '0px';
       }
+      if (mixed.size) refitMixedCellLines(mixed);
       return template.innerHTML;
     },
   };

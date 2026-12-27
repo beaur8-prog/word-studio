@@ -60,6 +60,24 @@ test('a verified DotumChe cell uses editable spacing and rejects stale measureme
     const { doc, p, tag } = make();
     const spacing = () => [...p.getElementsByTagNameNS(W, 'r')].map(r =>
       r.getElementsByTagNameNS(W, 'spacing')[0]?.getAttributeNS(W, 'val') ?? null);
+    // A 15-character line with 2960 twips of room lands exactly on the
+    // five-twip threshold at -3. A separately rounded hanging indent needs
+    // another twip of clearance. A change back to -3 in Word is an edit.
+    const hanging = [];
+    for (const mode of ['new', 'edited', 'legacy']) {
+      const item = make(), ind = item.doc.createElementNS(W, 'w:ind');
+      ind.setAttributeNS(W, 'w:left', '15');
+      ind.setAttributeNS(W, 'w:hanging', '15');
+      item.tag('pPr').append(ind);
+      item.p.setAttributeNS(A, 'wsa:wrap', JSON.stringify({ ...wrap, cellWidth: { outer: 200, text: 2945 / 15 } }));
+      await projectHwpWordTracking(item.doc);
+      const spacing = () => item.tag('rPr').getElementsByTagNameNS(W, 'spacing')[0];
+      const saved = spacing()?.getAttributeNS(W, 'val');
+      if (mode !== 'new') spacing().setAttributeNS(W, 'w:val', '-3');
+      if (mode === 'legacy') item.p.setAttributeNS(A, 'wsa:tracking', '[null,null]');
+      restoreHwpWordTracking(item.p);
+      hanging.push([saved, spacing()?.getAttributeNS(W, 'val') ?? null, item.p.hasAttributeNS(A, 'wrap')]);
+    }
     const stages = [];
     for (let i = 0; i < 2; i++) {
       await projectHwpWordTracking(doc);
@@ -70,12 +88,13 @@ test('a verified DotumChe cell uses editable spacing and rejects stale measureme
     tag('rPr').getElementsByTagNameNS(W, 'spacing')[0].setAttributeNS(W, 'w:val', '6');
     restoreHwpWordTracking(p);
     await projectHwpWordTracking(doc);
-    return { stages, text, ignored, changed: spacing(), stale: p.hasAttributeNS(A, 'wrap') };
+    return { stages, text, ignored, hanging, changed: spacing(), stale: p.hasAttributeNS(A, 'wrap') };
   });
   const projected = { text: result.text, spacing: ['-3', null], breaks: 0 };
   const original = { text: result.text, spacing: [null, null] };
   expect(result.stages).toEqual([projected, original, projected, original]);
   expect(result.ignored).toEqual(['column', 'font', 'text', 'words', 'auto', 'glyphs']);
+  expect(result.hanging).toEqual([['-4', null, true], ['-4', '-3', false], ['-4', null, true]]);
   expect(result.changed).toEqual(['6', null]);
   expect(result.stale).toBe(false);
 });

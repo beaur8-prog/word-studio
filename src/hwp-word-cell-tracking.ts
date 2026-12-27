@@ -133,9 +133,10 @@ function proportionalLine(delta: Int8Array, spaces: number[], first: number, ink
   for (let j = first; j < ink; j++) delta[j] = gaps[j - first] + extra;
 }
 
-function plan(cell: Cell, base: Spacing[]) {
+function plan(cell: Cell, base: Spacing[], protectHanging = true) {
   const breaks = offsets(cell);
   if (!breaks) return;
+  let hangingReserve = false;
   const advances: number[] = [], spaces: number[] = [], delta = new Int8Array(cell.text.length);
   // Undo the measured Windows bitmap adjustment for the Word projection.
   // A manual line break is a separate run and must never receive spacing.
@@ -166,21 +167,25 @@ function plan(cell: Cell, base: Spacing[]) {
     }
     const following = advances.slice(ink, stop).reduce((sum, n) => sum + n, 0);
     const explicit = cell.manual && (next === cell.text.length || cell.text[next - 1] === '\n');
-    // Allow a quarter point for the print engine's line-end quantization.
-    if (width <= room - 5 && (explicit || width + following > room + 5)) continue;
+    // Word rounds the hanging indent separately. At exactly a quarter
+    // point of clearance an in-word break can still lose its last glyph.
+    // Reserve the next twip only for that first line, never a manual end.
+    const reserve = protectHanging && cell.mono && !i && cell.hanging > 0 && !explicit && ink === next ? 6 : 5;
+    if (width <= room - reserve && (explicit || width + following > room + 5)) continue;
     if (!cell.mono) {
       proportionalLine(delta, spaces, first, ink, room - width, following, cell.words);
       continue;
     }
-    const adjustment = Math.floor((room - width - 5) / count);
+    const adjustment = Math.floor((room - width - reserve) / count);
     // A Windows-compressed short label can need most of that space
     // back. Only relax the cap for uniformly tight nested labels.
     const limit = cell.nested && adjustment > 0 && base.every(n => n !== null && n <= -15) ? 21 : 12;
     if (!adjustment || Math.abs(adjustment) > limit ||
         !explicit && width + adjustment * count + following <= room + 5) continue;
+    if (reserve === 6 && (room - width - 5) % count === 0) hangingReserve = true;
     delta.fill(delta[first] + adjustment, first, explicit ? ink : next);
   }
-  return delta.some(Boolean) ? delta : undefined;
+  return delta.some(Boolean) ? { delta, hangingReserve } : undefined;
 }
 
 function setSpacing(run: Element, amount: Spacing) {
@@ -191,7 +196,7 @@ function setSpacing(run: Element, amount: Spacing) {
   spacing.setAttributeNS(W, 'w:val', String(amount));
 }
 
-function project(p: Element, cell: Cell, delta: Int8Array) {
+function project(p: Element, cell: Cell, delta: Int8Array, hangingReserve = false) {
   const originals: Spacing[] = [];
   const splits: [Element, Element[]][] = [];
   let offset = 0;
@@ -213,7 +218,9 @@ function project(p: Element, cell: Cell, delta: Int8Array) {
     splits.push([run, parts]);
   }
   for (const [run, parts] of splits) run.replaceWith(...parts);
-  p.setAttributeNS(hwpSourceSpacesNamespace, 'wsa:tracking', JSON.stringify(originals));
+  // Identify the applied rule only when it changes the result. Accepting
+  // both calculations on import would erase a one-twip edit made in Word.
+  p.setAttributeNS(hwpSourceSpacesNamespace, 'wsa:tracking', JSON.stringify(hangingReserve ? { hanging: originals } : originals));
   p.setAttributeNS(mc, 'mc:PreserveAttributes', p.getAttributeNS(mc, 'PreserveAttributes') + ' wsa:tracking');
 }
 
@@ -256,13 +263,14 @@ export async function projectHwpWordTracking(body: Document) {
     const cell = readCell(p, single);
     if (!cell) continue;
     const base = cell.runs.map(r => r.base);
-    const delta = plan(cell, base);
-    if (!delta) continue;
+    const projection = plan(cell, base);
+    if (!projection) continue;
+    const { delta, hangingReserve } = projection;
     if (saved) {
       if (!cell.mono && spacingProof(cell, base, delta) === saved) project(p, cell, delta);
       continue;
     }
-    if (cell.mono) project(p, cell, delta);
+    if (cell.mono) project(p, cell, delta, hangingReserve);
     else {
       for (const r of cell.runs) requested.set(key(r), r);
       pending.push([p, cell, delta]);
@@ -279,9 +287,12 @@ function tryRestore(p: Element, raw: string, single: boolean) {
   if (!cell) return;
   let original: unknown;
   try { original = JSON.parse(raw); } catch { return; }
+  const hanging = !!original && typeof original === 'object' && 'hanging' in original && Object.keys(original).length === 1;
+  if (hanging) original = (original as { hanging: unknown }).hanging;
   if (!Array.isArray(original) || original.length !== cell.runs.length || !original.every(validSpacing)) return;
-  const delta = plan(cell, original);
-  if (!delta) return;
+  const projection = plan(cell, original, hanging);
+  if (!projection || projection.hangingReserve !== hanging) return;
+  const { delta } = projection;
   let offset = 0;
   for (const [i, r] of cell.runs.entries()) {
     const step = delta[offset];
@@ -294,7 +305,7 @@ function tryRestore(p: Element, raw: string, single: boolean) {
     if (parseHwpSourceWrap(value)) p.setAttributeNS(hwpSourceSpacesNamespace, 'wsa:wrap', value);
   }
   cell.runs.forEach((r, i) => setSpacing(r.run, original[i]));
-  return true;
+  return { starts: cell.fit && offsets(cell)?.slice(0, -1) };
 }
 
 export function restoreHwpWordTracking(p: Element, single?: boolean) {
@@ -304,6 +315,8 @@ export function restoreHwpWordTracking(p: Element, single?: boolean) {
   // The exported widths, marks or text changed elsewhere. Keep those
   // edits on subsequent saves as well as on the initial import.
   const singleSection = single ?? p.ownerDocument.getElementsByTagNameNS(W, 'sectPr').length === 1;
-  if (!tryRestore(p, raw, singleSection)) p.removeAttributeNS(hwpSourceSpacesNamespace, 'wrap');
+  const verified = tryRestore(p, raw, singleSection);
+  if (!verified) p.removeAttributeNS(hwpSourceSpacesNamespace, 'wrap');
   p.removeAttributeNS(hwpSourceSpacesNamespace, 'tracking');
+  return verified?.starts;
 }
