@@ -701,6 +701,9 @@ function measuredWindowsCell(p: HTMLElement, cell: HTMLTableCellElement, width: 
 // run styling is retained. tryWrap validates every offset, cell, row and ink
 // box afterwards, or discards the complete trial.
 function fitWindowsCellLines(lines: HTMLElement[], measure: NonNullable<ReturnType<typeof measuredWindowsCell>>) {
+  // Each line is a separate no-wrap box. Reading their widths together
+  // avoids laying the whole table out again after each run is wrapped.
+  const changes: { node: Text; spacing: number; gap: number }[] = [];
   for (const [index, line] of lines.entries()) {
     const room = measure.width - (index ? 0 : measure.indent);
     const excess = line.getBoundingClientRect().width - room;
@@ -734,13 +737,15 @@ function fitWindowsCellLines(lines: HTMLElement[], measure: NonNullable<ReturnTy
     const gap = rest > 1 / 64 ? rest / spaces : 0;
     if (gap && (gap > measure.size / 8 || runs.some(({ node, base }) =>
         node.data.includes(' ') && measure.size / 2 + base - delta - gap < measure.size / 4))) return false;
-    for (const { node, base, bold } of runs) {
-      const span = document.createElement('span');
-      span.style.letterSpacing = `${base - delta - (bold ? boldDelta : 0)}px`;
-      if (gap) span.style.wordSpacing = `${-gap}px`;
-      node.replaceWith(span);
-      span.append(node);
-    }
+    for (const { node, base, bold } of runs)
+      changes.push({ node, spacing: base - delta - (bold ? boldDelta : 0), gap });
+  }
+  for (const { node, spacing, gap } of changes) {
+    const span = document.createElement('span');
+    span.style.letterSpacing = `${spacing}px`;
+    if (gap) span.style.wordSpacing = `${-gap}px`;
+    node.replaceWith(span);
+    span.append(node);
   }
   return true;
 }
