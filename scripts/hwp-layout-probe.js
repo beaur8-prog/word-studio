@@ -30,7 +30,11 @@ async function pageSignature(body, traceLines) {
     signature.paragraphs = await Promise.all(breaks.map(async ([text, starts], i) => ({
       text: await digest(text), starts,
       inCell: !!paragraphs[i].closest('td,th'),
-      simple: !paragraphs[i].querySelector('br,img,svg,[data-docx-tab]'),
+      // The HWP source trace excludes control characters. Classify a
+      // literal tab and its equivalent Word tab node the same way, so
+      // both forms stay out of the plain-text sample. They still count
+      // in every full-page and per-paragraph round-trip comparison.
+      simple: !text.includes('\t') && !paragraphs[i].querySelector('br,img,svg,[data-docx-tab]'),
     })));
   }
   return signature;

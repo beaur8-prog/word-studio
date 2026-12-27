@@ -2,6 +2,7 @@ import { sourceTabbedColumnTail } from '../hwp-tabbed-column-tail';
 import { clippedShadowGroup, restoreTextFrame } from './inline-group-bounds';
 import { sourceMergedTailHeight } from './source-merge-tail';
 import { sourceCellInk } from './source-cell-ink';
+import { paintedCellTabStops } from './painted-tabs';
 import { sourceJoinedColumnMetrics } from './source-mixed-latin';
 import { rowInsidePaintedMerge, sourceColumnRuns, sourceJustifiedCellRuns } from './source-column-runs';
 import type { HwpCenteredBorderMode } from '../hwp-table-border-mode';
@@ -1795,18 +1796,17 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
         if (text.includes('\t') && !tag.includes('data-tab-stops')) {
           let stops = tabs?.(index, cellParagraph - 1) ?? '';
           // The source's default tab interval differs from Word's. A
-          // single painted line can supply explicit left stops in a form.
+          // single painted line can supply explicit stops in a form.
           const lines = splitCellLines.get(key);
           const ends = lines?.length === 1 && lines[0].charStart === 0 && lines[0].tabEnds;
           const left = pitches.get('ink-left:' + key), width = authoredCellWidths.get(index);
-          if (!stops && ends && ends.length >= 2 && ends.length === text.split('\t').length - 1 &&
+          if (!stops && ends && ends.length === text.split('\t').length - 1 &&
               !c.textDirection && (properties.alignment === 'left' || properties.alignment === 'justify') &&
               width && left !== undefined && cellPages.get(index)?.size === 1 &&
               !/<(?:img|table|br|sup|sub|a)\b/.test(text)) {
             const origin = left - properties.marginLeft - Math.max(0, properties.indent);
-            const offsets = ends.map(x => Math.round((x - origin) * 15) / 15);
-            if (offsets.every((x, i) => x > (offsets[i - 1] ?? 0) + 1 && x < width))
-              stops = hwpTabAttribute(offsets.map(position => ({ type: 'left', position })));
+            stops = hwpTabAttribute(paintedCellTabStops(ends, origin, width, properties, c,
+              () => paragraphPaint(lines[0].page, index, cellParagraph - 1).at(-1)));
           }
           if (stops) tag = tag.replace(/>$/, `${stops}>`);
         }
