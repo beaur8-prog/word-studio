@@ -1117,6 +1117,30 @@ table[data-hwp-centered-borders-active="true"] > :is(thead, tbody) > tr > :is(td
   print-color-adjust: exact;
   pointer-events: none;
 }
+/* Keep the text in normal PDF reading order. A positioned pair of
+   rules can cause Chromium to emit the heading after the following text. */
+.tiptap [data-word-top-border-layout] {
+  --word-rule: linear-gradient(var(--word-bottom-border-color) 0 0);
+  padding-top: calc(var(--word-bottom-border-space) + var(--word-bottom-border-width));
+  background-image: var(--word-rule);
+  background-position: left top;
+  background-repeat: no-repeat;
+  background-size: 100% var(--word-bottom-border-width);
+  print-color-adjust: exact;
+}
+.tiptap [data-word-top-border-layout][data-word-bottom-border-layout]:not([data-print-soft-end]) {
+  position: static;
+  background-image: var(--word-rule), var(--word-rule);
+  background-position: left var(--word-rule-top, 0px), left bottom;
+}
+.tiptap [data-word-top-border-layout][data-word-bottom-border-layout]::before {
+  content: none;
+}
+/* Cleared lines already include their clearance above the text. */
+.tiptap [data-word-top-border-layout][data-word-bottom-border-floating] {
+  --word-rule-top: calc(100% - 1lh - 2 * var(--word-bottom-border-space) - var(--word-bottom-border-width));
+  padding-block: 0;
+}
 .tiptap [data-print-trailing-break]::after { content: '\200b'; }
 /* Restore natural line boxes while measuring pagination. The document model,
    paragraph marks and undo history retain the original blank paragraphs. */

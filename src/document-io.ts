@@ -27,7 +27,7 @@ import { wordListFontName } from './word-list-marker';
 import { prepareTextBoxes, textBoxAnchorStyle, writeTextBoxes, type TextBoxExport } from './docx-textboxes';
 import { textBoxFrame } from './textbox-frame';
 import { wordHeadingMarks } from './word-heading-defaults';
-import { parseWordParagraphBottomBorder } from './word-paragraph-border';
+import { paragraphRuleOOXML, parseWordParagraphBottomBorder } from './word-paragraph-border';
 import { paragraphBorderBoxOOXML, parseParagraphBorderBox } from './paragraph-border-box';
 import { parseWordReflection, wordReflectionXmlAttributes } from './word-reflection';
 import { sanitizeImportedHtml, validImage, safeLink, RASTER_DATA } from "./document-html";
@@ -1217,7 +1217,7 @@ function paragraphOptions(node: JSONContent, defaultAfter = 150, measuredCellLin
         : {}),
     },
     ...(typeof node.attrs?.wordContextualSpacing === 'boolean' ? { contextualSpacing: node.attrs.wordContextualSpacing } : {}),
-    ...(borderBox ? { border: paragraphBorderBoxOOXML(borderBox) } : bottomBorder ? { border: { bottom: bottomBorder } } : {}),
+    ...(borderBox ? { border: paragraphBorderBoxOOXML(borderBox) } : bottomBorder ? { border: paragraphRuleOOXML(bottomBorder) } : {}),
     // Flatten the visible policy. Native/HWP headings have no Word keep
     // attributes; do not acquire docx's built-in heading keeps on reopen.
     keepNext: node.attrs?.wordKeepNext === true,
@@ -1276,7 +1276,7 @@ async function imageRun(
   width = Math.max(1, floating ? width : Math.round(width * scale));
   height = Math.max(1, floating ? height : Math.round(height * scale));
   const name = String(node.attrs?.title || '그림');
-  const geometryId = floating?.zIndex || floating?.polygon || floating?.drawingGroup || floating?.hwpBodyFlow || floating?.hwpPaperDrawing ||
+  const geometryId = floating?.behindHeight !== undefined || floating?.zIndex || floating?.polygon || floating?.drawingGroup || floating?.hwpBodyFlow || floating?.hwpPaperDrawing ||
     floating?.hwpCellRasterFill || floating?.hwpRasterPictureBrightness ? `wsFloat_${crypto.randomUUID()}` : undefined;
   if (geometryId) geometries.set(geometryId, { name, geometry: floating! });
   return new ImageRun({

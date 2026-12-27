@@ -27,6 +27,46 @@ export function ancestor(element: Element, name: string): Element | null {
 }
 const on = (el: Element) => !['0', 'false', 'off'].includes(val(el));
 
+// Word flattens table style regions in this order, with the cell's own
+// formatting last (MS-OI29500, tblStylePr). Use the XML grid so a merged
+// cell, a nested table, or a repeated header on a new page cannot shift it.
+function tableStyleRegions(cell: Element, table: Element, properties: (Element | undefined)[]) {
+  const row = cell.parentElement!;
+  if (row.localName !== 'tr' || row.parentElement !== table) return [];
+  const rows = Array.from(table.children).filter(el => el.localName === 'tr');
+  const y = rows.indexOf(row), x = tableCellGridOffset(cell);
+  const span = (c: Element) => Number(val(child(child(c, 'tcPr'), 'gridSpan'))) || 1;
+  const columns = child(table, 'tblGrid')?.childElementCount ||
+    Array.from(row.children).filter(c => c.localName === 'tc').reduce((n, c) => n + span(c), 0) +
+      (Number(val(child(child(row, 'trPr'), 'gridBefore'))) || 0) + (Number(val(child(child(row, 'trPr'), 'gridAfter'))) || 0);
+  const setting = (name: string) => properties.map(pr => child(pr, name)).filter(Boolean).at(-1);
+  const look = child(child(row, 'tblPrEx'), 'tblLook') ?? setting('tblLook');
+  const mask = parseInt(val(look), 16) || 0;
+  const enabled = (name: string, flag: number) => {
+    const value = val(look, name);
+    return value ? ['1', 'on', 'true'].includes(value) : !!(mask & flag);
+  };
+  const firstRow = enabled('firstRow', 0x20), lastRow = enabled('lastRow', 0x40);
+  const firstCol = enabled('firstColumn', 0x80), lastCol = enabled('lastColumn', 0x100);
+  const top = firstRow && y === 0, bottom = lastRow && y === rows.length - 1;
+  const left = firstCol && x === 0, right = lastCol && x + span(cell) === columns;
+  const band = (pos: number, name: string) => Math.floor(pos / Math.max(1, Number(val(setting(name))) || 1)) % 2 ? 'band2' : 'band1';
+  const regions: string[] = [];
+  if (!enabled('noHBand', 0x200) && !top && !bottom)
+    regions.push(band(y - Number(firstRow), 'tblStyleRowBandSize') + 'Horz');
+  if (!enabled('noVBand', 0x400) && !left && !right)
+    regions.push(band(x - Number(firstCol), 'tblStyleColBandSize') + 'Vert');
+  if (left) regions.push('firstCol');
+  if (right) regions.push('lastCol');
+  if (top) regions.push('firstRow');
+  if (bottom) regions.push('lastRow');
+  if (top && left) regions.push('nwCell');
+  if (top && right) regions.push('neCell');
+  if (bottom && left) regions.push('swCell');
+  if (bottom && right) regions.push('seCell');
+  return regions;
+}
+
 /** Resolve property-by-property: direct formatting overrides character/paragraph
  * styles, basedOn ancestors, then document defaults. Paragraph-mark rPr belongs
  * to the empty paragraph/line box; it must never become a table-cell default. */
@@ -35,7 +75,7 @@ export async function docxFormat(zip: JSZip) {
   const styles = new DOMParser().parseFromString(file ? await file.async('string') : '<styles/>', 'application/xml');
   const byId = new Map(all(styles, 'style').map(s => [val(s, 'styleId'), s]));
   const normal = all(styles, 'style').find(s => val(s, 'type') === 'paragraph' && ['1', 'true', 'on'].includes(val(s, 'default')));
-  const normalTable = all(styles, 'style').find(s => val(s, 'type') === 'table' && val(s, 'default') === '1');
+  const normalTable = all(styles, 'style').filter(s => val(s, 'type') === 'table' && ['1', 'true', 'on'].includes(val(s, 'default'))).at(-1);
   const defaults = all(styles, 'docDefaults')[0];
   const language = child(child(child(defaults, 'rPrDefault'), 'rPr'), 'lang');
   const wordDefaultLanguage = language?.namespaceURI === W ? {
@@ -104,23 +144,68 @@ export async function docxFormat(zip: JSZip) {
   function paragraphStyles(p: Element) {
     return chain(val(child(child(p, 'pPr'), 'pStyle')) || val(normal, 'styleId'));
   }
-  const tableParagraphCache = new WeakMap<Element, (Element | undefined)[]>();
-  function tableParagraphProperties(p: Element): (Element | undefined)[] {
-    let cell = p.parentElement;
-    // A textbox is a separate story. A nested table uses its own style rather
-    // than inheriting the surrounding cell's table paragraph defaults.
-    while (cell && cell.localName !== 'tc') {
-      if (cell.localName === 'txbxContent') return [];
-      cell = cell.parentElement;
-    }
-    const table = cell && ancestor(cell, 'tbl');
-    if (!table) return [];
-    const cached = tableParagraphCache.get(table);
+  const tableStyles = new WeakMap<Element, {
+    layers: Element[];
+    properties: (Element | undefined)[];
+    paragraphs: (Element | undefined)[];
+    regions: Map<string, Element[]>;
+  }>();
+  function tableStyle(table: Element) {
+    const cached = tableStyles.get(table);
     if (cached) return cached;
-    const id = val(child(child(table, 'tblPr'), 'tblStyle')) || val(normalTable, 'styleId');
-    const properties = chain(id).map(style => child(style, 'pPr'));
-    tableParagraphCache.set(table, properties);
-    return properties;
+    const direct = child(table, 'tblPr');
+    const layers = chain(val(child(direct, 'tblStyle')) || val(normalTable, 'styleId'));
+    const regions = new Map<string, Element[]>();
+    function add(key: string, source: Element) {
+      if (!child(source, 'rPr') && !child(child(source, 'tcPr'), 'shd')) return;
+      const list = regions.get(key) ?? [];
+      list.push(source);
+      regions.set(key, list);
+    }
+    for (const layer of layers) {
+      add('wholeTable', layer);
+      for (const entry of layer.children)
+        if (entry.namespaceURI === W && entry.localName === 'tblStylePr') add(val(entry, 'type'), entry);
+    }
+    const style = { layers, properties: layers.map(s => child(s, 'tblPr')),
+      paragraphs: layers.map(s => child(s, 'pPr')), regions };
+    tableStyles.set(table, style);
+    return style;
+  }
+
+  type CellStyle = { runs: Element[]; shading?: Element };
+  const cellStyles = new WeakMap<Element, CellStyle>();
+  function cellStyle(cell: Element): CellStyle {
+    const cached = cellStyles.get(cell);
+    if (cached) return cached;
+    const result: CellStyle = { runs: [] };
+    const table = ancestor(cell, 'tbl');
+    if (table) {
+      const { regions, properties } = tableStyle(table);
+      const keys = regions.size && (regions.size > 1 || !regions.has('wholeTable')) ?
+        tableStyleRegions(cell, table, [...properties, child(table, 'tblPr')]) : [];
+      for (const key of ['wholeTable', ...keys]) for (const part of regions.get(key) ?? []) {
+        result.shading = child(child(part, 'tcPr'), 'shd') ?? result.shading;
+        const run = child(part, 'rPr');
+        if (run) result.runs.push(run);
+      }
+    }
+    cellStyles.set(cell, result);
+    return result;
+  }
+
+  function paragraphCell(p: Element) {
+    // A textbox is a separate story. A nested table uses its own style.
+    for (let parent = p.parentElement; parent; parent = parent.parentElement) {
+      if (parent.localName === 'txbxContent') break;
+      if (parent.localName === 'tc') return parent;
+    }
+    return null;
+  }
+  function tableParagraphProperties(p: Element) {
+    const cell = paragraphCell(p);
+    const table = cell && ancestor(cell, 'tbl');
+    return table ? tableStyle(table).paragraphs : [];
   }
   function paragraphProperties(p: Element) {
     return [child(child(defaults, 'pPrDefault'), 'pPr'), ...tableParagraphProperties(p),
@@ -189,7 +274,9 @@ export async function docxFormat(zip: JSZip) {
     return { id, level, definition, start: Number(val(child(override, 'startOverride')) || val(child(definition, 'start'))) || 1 };
   }
   function runLayers(p: Element, run?: Element) {
-    return [child(child(defaults, 'rPrDefault'), 'rPr'), ...paragraphStyles(p).map(s => child(s, 'rPr')),
+    const cell = paragraphCell(p);
+    return [child(child(defaults, 'rPrDefault'), 'rPr'), ...(cell ? cellStyle(cell).runs : []),
+      ...paragraphStyles(p).map(s => child(s, 'rPr')),
       ...(run ? chain(val(child(child(run, 'rPr'), 'rStyle'))).map(s => child(s, 'rPr')) : []),
       run ? child(run, 'rPr') : undefined];
   }
@@ -329,6 +416,11 @@ export async function docxFormat(zip: JSZip) {
       const bottom = read('bottom');
       if (!bottom) return {};
       if (sides.size === 1) return { bottom };
+      const opposite = sides.size === 2 && read('top');
+      if (opposite && opposite.style === 'single' && bottom.style === 'single' &&
+          opposite.size === bottom.size && (opposite.space ?? 0) === (bottom.space ?? 0) &&
+          (opposite.color ?? 'auto') === (bottom.color ?? 'auto'))
+        return { bottom: { ...bottom, paired: true as const } };
       if (bottom.style !== 'single' || (bottom.space ?? 0) ||
           [...sides.keys()].some(edge => !['top', 'left', 'bottom', 'right', 'between'].includes(edge)) ||
           (sides.has('between') && !['none', 'nil'].includes(val(sides.get('between'))))) return {};
@@ -391,13 +483,11 @@ export async function docxFormat(zip: JSZip) {
       numberCache.set(p, info); return info;
     },
     cell(cell: HTMLElement, source: Element) {
-      const table = ancestor(source, 'tbl')!, props = child(table, 'tblPr');
-      const layers = chain(val(child(props, 'tblStyle')) || val(normalTable, 'styleId')).map(s => child(s, 'tblPr'));
-      decorateCell(cell, source, layers);
+      const table = ancestor(source, 'tbl')!;
+      decorateCell(cell, source, tableStyle(table).properties, cellStyle(source).shading, themeColors);
     },
     tableRowSplit(table: Element): 'allow' | 'avoid' | null {
-      const id = val(child(child(table, 'tblPr'), 'tblStyle')) || val(normalTable, 'styleId');
-      const layers = chain(id);
+      const { layers } = tableStyle(table);
       // Conditional row styles need their own applicability/precedence pass.
       // Keep the previous atomic fallback until that policy is resolved;
       // direct cantSplit still takes precedence in the importer.
@@ -411,8 +501,7 @@ export async function docxFormat(zip: JSZip) {
     },
     tableLayout(table: Element): 'fixed' | 'autofit' {
       const direct = child(table, 'tblPr');
-      const defaultStyle = all(styles, 'style').find(s => val(s, 'type') === 'table' && ['1', 'true', 'on'].includes(val(s, 'default')));
-      const layers = chain(val(child(direct, 'tblStyle')) || val(defaultStyle, 'styleId')).map(s => child(s, 'tblPr'));
+      const layers = tableStyle(table).properties;
       let layout: 'fixed' | 'autofit' = 'autofit';
       for (const props of [...layers, direct]) {
         const value = val(child(props, 'tblLayout'), 'type');
@@ -540,7 +629,8 @@ export function tableCellGridOffset(source: Element): number {
     Number(val(child(child(row, 'trPr'), 'gridBefore'))) || 0);
 }
 
-export function decorateCell(cell: HTMLElement, source: Element, tableLayers: (Element | undefined)[] = []) {
+export function decorateCell(cell: HTMLElement, source: Element, tableLayers: (Element | undefined)[] = [],
+  styleShading?: Element, themeColors?: Element) {
   const props = child(source, 'tcPr');
   const noWrap = child(props, 'noWrap');
   if (noWrap && !['0', 'false', 'off'].includes(val(noWrap))) cell.style.whiteSpace = 'nowrap';
@@ -554,8 +644,16 @@ export function decorateCell(cell: HTMLElement, source: Element, tableLayers: (E
   const offset = tableCellGridOffset(source);
   const widths = grid.slice(offset, offset + span(source));
   if (widths.length === span(source) && widths.every(n => n > 0)) cell.setAttribute('colwidth', widths.map(n => Math.max(1, Math.round(n))).join(','));
-  const shading = child(props, 'shd');
+  // An explicit clear/auto or nil cancels inherited shading. Word stores
+  // the resolved RGB for transformed theme fills alongside the theme slot.
+  const shading = child(props, 'shd') ?? styleShading;
   let fill = hex(val(shading, 'fill'));
+  const themeFill = val(shading, 'themeFill');
+  if (themeFill && !val(shading, 'themeFillTint') && !val(shading, 'themeFillShade')) {
+    const slot = child(themeColors, themeFill)?.firstElementChild;
+    fill = hex(slot?.getAttribute('val') || '') || hex(slot?.getAttribute('lastClr') || '') || fill;
+  }
+  if (val(shading) === 'nil') fill = '';
   const percentage = val(shading).match(/^pct(\d+(?:\.\d+)?)$/);
   if (percentage) {
     const foreground = hex(val(shading, 'color')) || '#000000', background = fill || '#ffffff';

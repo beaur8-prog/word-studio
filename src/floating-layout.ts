@@ -1083,7 +1083,7 @@ function planFloatingLayoutPass(root: HTMLElement, pageFlow: PageFlow | undefine
       let bottomBorderInset: number | undefined;
       let bottomBorderLineHeight = 0;
       const bottomBorder = !own.length && !p.hasAttribute('data-print-paragraph-fragment') && !p.hasAttribute('data-print-soft-end') &&
-        p.hasAttribute(wordBottomBorderEnd) && firstIndent === 0 && ['left', 'start'].includes(style.textAlign) &&
+        p.hasAttribute(wordBottomBorderEnd) && firstIndent === 0 &&
         style.direction === 'ltr' && style.writingMode === 'horizontal-tb' && !projection &&
         !root.querySelector('[data-note-reference],table[data-table-anchor],[data-column-count]:not([data-column-count="1"])')
         ? floatingBottomBorderDimensions(p) : null;
@@ -1098,8 +1098,18 @@ function planFloatingLayoutPass(root: HTMLElement, pageFlow: PageFlow | undefine
                 (pic) => pic.top + pic.height + (pic.geometry.margins?.bottom || 0) / 9525,
               ),
             )
-        )
+        ) {
+          // The tail below the last obstacle normally needs no widgets.
+          // Still measure its line for paired rules after empty slots.
+          if (bottomBorder?.paired && start === 0 && line > 1 && !tokens.some(t => t.hard)) {
+            const tail = metrics(0, tokens.length);
+            if (tail.width <= width - fitReserve) {
+              bottomBorderInset = 0;
+              bottomBorderLineHeight = tail.height;
+            }
+          }
           break;
+        }
         const indent = line === 1 ? firstIndent : 0;
         const hard = tokens.findIndex((token, i) => i >= start && token.hard);
         const end = hard < 0 ? tokens.length : hard,
@@ -1163,9 +1173,14 @@ function planFloatingLayoutPass(root: HTMLElement, pageFlow: PageFlow | undefine
           arranged = arrange(lineHeight);
         }
         if (wordSpaceAdjustment !== null && !arranged.supported) wordSpaces?.rejected.add(pi);
-        if (bottomBorder && line === 1 && arranged.supported && arranged.nextStart === tokens.length) {
-          bottomBorderInset = arranged.spans[0][0] - x;
-          bottomBorderLineHeight = lineHeight;
+        if (bottomBorder && lineStart === 0 && arranged.nextStart === tokens.length) {
+          const full = arranged.spans.length === 1 && Math.abs(arranged.spans[0][0] - x) < .1 &&
+            Math.abs(arranged.spans[0][1] - x - width) < .1;
+          if (bottomBorder.paired ? full && line > 1 :
+              line === 1 && arranged.supported && ['left', 'start'].includes(style.textAlign)) {
+            bottomBorderInset = arranged.spans[0][0] - x;
+            bottomBorderLineHeight = lineHeight;
+          }
         }
         if (arranged.blocked) {
           const jump = Math.max(
@@ -1217,7 +1232,7 @@ function planFloatingLayoutPass(root: HTMLElement, pageFlow: PageFlow | undefine
       insertWidgets(p, widgets);
       if (bottomBorderInset !== undefined && bottomBorder) {
         const paper = ownerPaper(p, copy), rect = p.getBoundingClientRect();
-        const strokeTop = rect.bottom + bottomBorder.gap;
+        const strokeTop = bottomBorder.paired ? rect.bottom - bottomBorder.stroke : rect.bottom + bottomBorder.gap;
         const strokeLeft = x + bottomBorderInset;
         const band = slots(flowing, x, strokeTop, width, bottomBorder.stroke);
         // Pictures with no text wrap do not contribute to slots, but their
@@ -1229,7 +1244,18 @@ function planFloatingLayoutPass(root: HTMLElement, pageFlow: PageFlow | undefine
         // Use the verified interval at the stroke, not a block-wide border
         // through a nearby picture or a line whose clear interval changes.
         const reflection = parseFloat(style.getPropertyValue('--word-reflection-reserve')) || 0;
-        if (paper && !crossesPicture && rect.height / paper.scale <= bottomBorderLineHeight + reflection + .5 &&
+        if (bottomBorder.paired) {
+          // Only paint around the final clear line. Earlier flow widgets
+          // represent exclusions and must not receive the upper stroke.
+          const top = rect.bottom - lh - 2 * (bottomBorder.gap + bottomBorder.stroke);
+          const clear = (at: number) => ![...pictures, ...flowing].some(pic => !pic.offPage &&
+            pic.left < x + width && pic.left + pic.width > x && pic.top < at + bottomBorder.stroke && pic.top + pic.height > at);
+          if (paper && top >= rect.top && Math.abs(bottomBorderLineHeight - lh) < .5 &&
+              clear(top) && clear(strokeTop) && paper.y + rect.height / paper.scale <=
+                paper.page * (paper.height + 24) + paper.height - paper.bottom - .5)
+            applyFloatingBottomBorder(p, bottomBorderInset);
+          else bottomBorderInset = undefined;
+        } else if (paper && !crossesPicture && rect.height / paper.scale <= bottomBorderLineHeight + reflection + .5 &&
             isRightSlot(band, 0) && Math.abs(band[0][0] - x - bottomBorderInset) < .1 &&
             paper.y + rect.height / paper.scale + reserve <=
               paper.page * (paper.height + 24) + paper.height - paper.bottom - .5)

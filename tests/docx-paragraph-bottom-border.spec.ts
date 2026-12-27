@@ -156,3 +156,54 @@ test('Word main-story bottom borders retain their values and explicit removal th
     })));
   }
 });
+
+test('matching horizontal rules group across paragraphs and a blank separator survives DOCX saves', async ({ page }) => {
+  await page.goto('/');
+  const zip = await JSZip.loadAsync(await fixture());
+  const xml = await zip.file('word/document.xml')!.async('string');
+  const edge = (name: string) => '<w:' + name + ' w:val="single" w:sz="4" w:space="1" w:color="443322"/>';
+  const rule = (text: string, paired = true) => '<w:p><w:pPr><w:pBdr>' +
+    (paired ? edge('top') : '') + edge('bottom') + '</w:pBdr></w:pPr>' +
+    (text ? '<w:r><w:t>' + text + '</w:t></w:r>' : '') + '</w:p>';
+  const body = rule('One') + rule('Two') + rule('Three') + '<w:p/>' + rule('', false) + rule('Single');
+  zip.file('word/document.xml', xml.slice(0, xml.indexOf('<w:body>') + 8) + body + xml.slice(xml.indexOf('<w:sectPr>')));
+  const input = await zip.generateAsync({ type: 'nodebuffer' });
+  const { saves, states } = await page.evaluate(async data => {
+    const { importFile, exportDocx } = await import('/src/document-io.ts');
+    const { parseDocumentHtml } = await import('/src/extensions.ts');
+    const { createPrintLayout } = await import('/src/print-layout.ts');
+    const { parseWordParagraphBottomBorder } = await import('/src/word-paragraph-border.ts');
+    if (parseWordParagraphBottomBorder('{"style":"single","size":4,"paired":"true"}'))
+      throw Error('Invalid rule flag accepted');
+    let file = new File([new Uint8Array(data)], 'rules.docx');
+    const saves = [], states = [];
+    for (let pass = 0; pass <= 2; pass++) {
+      const imported = await importFile(file);
+      const model = { ...imported.document, content: parseDocumentHtml(imported.html!) };
+      const layout = await createPrintLayout(imported.html!, model.page);
+      try {
+        const edges = (name: string) => [...layout.element.querySelectorAll('[data-word-' + name + '-border-layout]')];
+        const names = (name: string) => edges(name).map(p => p.textContent);
+        const both = edges('top').at(-1)!;
+        states.push({ pages: layout.pages, top: names('top'), bottom: names('bottom'),
+          fills: getComputedStyle(both).backgroundImage.split('linear-gradient(').length - 1 });
+      } finally { layout.dispose(); }
+      if (pass < 2) {
+        const output = await exportDocx(model);
+        saves.push([...new Uint8Array(await output.arrayBuffer())]);
+        file = new File([output], 'rules.docx');
+      }
+    }
+    return { saves, states };
+  }, [...input]);
+  for (const state of states)
+    expect(state).toEqual({ pages: 1, top: ['One', 'Single'], bottom: ['Three', '', 'Single'], fills: 2 });
+  for (const bytes of saves) {
+    const output = Buffer.from(bytes);
+    const rows = await inspectStandardXml(page, output);
+    const both = ['top', 'bottom'];
+    expect(rows.map(row => row.sides)).toEqual([both, both, both, [], ['bottom'], both]);
+    const saved = await (await JSZip.loadAsync(output)).file('word/document.xml')!.async('string');
+    expect(saved).not.toContain('paired=');
+  }
+});

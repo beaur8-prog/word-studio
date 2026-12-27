@@ -6,6 +6,7 @@ export type HwpBodyPictureFlow = { anchorY: number; height: number; followingEm:
 type HwpPaperDrawing = { width: number; height: number };
 export type ImageFloating = IFloating & {
   polygon?: [number, number][];
+  behindHeight?: number;
   drawingGroup?: DrawingGroup;
   hwpBodyFlow?: HwpBodyPictureFlow;
   hwpPaperDrawing?: HwpPaperDrawing;
@@ -73,6 +74,8 @@ export async function restoreImageGeometry(zip: JSZip, records: Map<string, Imag
       properties.setAttribute("name", record.name);
       if(record.geometry.drawingGroup)properties.parentElement!.setAttribute("data-ws-drawing-group",JSON.stringify(record.geometry.drawingGroup));
       const anchor = properties.parentElement;
+      if (anchor?.localName === 'anchor' && record.geometry.behindHeight !== undefined)
+        anchor.setAttribute('relativeHeight', String(record.geometry.behindHeight));
       const brightness = record.geometry.hwpCellRasterFill
         ? record.geometry.hwpCellRasterBrightness : record.geometry.hwpRasterPictureBrightness;
       if (brightness && anchor) {
@@ -217,6 +220,12 @@ export function imageFloating(value: unknown): ImageFloating | undefined {
         data.layoutInCell === false && data.wrap.type === 0 && !data.behindDocument && !group && !paperDrawing &&
         !hwpBodyFlow && data.horizontalPosition.relative === 'page' && data.verticalPosition.relative === 'page'
         ? { zIndex: data.zIndex } : {}),
+      // Word can wrap around a picture while painting it behind the text.
+      // Its relativeHeight must stay independent of the HWP foreground layer.
+      ...(data.behindDocument === true && [1, 2, 4].includes(data.wrap.type) &&
+        Number.isInteger(data.behindHeight) && data.behindHeight >= 0 && data.behindHeight <= 0x7fffffff &&
+        !group && !paperDrawing && !hwpBodyFlow && !cellRasterFill
+        ? { behindHeight: data.behindHeight } : {}),
       behindDocument: data.behindDocument === true,
       allowOverlap: true,
       layoutInCell: data.layoutInCell !== false,
@@ -227,7 +236,10 @@ export function imageFloating(value: unknown): ImageFloating | undefined {
 }
 
 export function floatingLayer(data: ImageFloating) {
-  return data.behindDocument ? -1 : data.zIndex ?? 1;
+  // Keep the full ordering even for consecutive layer numbers. All layers
+  // behind text must stay negative, including the frontmost such picture.
+  if (data.behindDocument) return data.behindHeight === undefined ? -1 : data.behindHeight - 0x80000000;
+  return data.zIndex ?? 1;
 }
 
 export function floatingCss(value: unknown, width: number) {
@@ -316,7 +328,9 @@ export function drawingFloating(drawing: Element) {
       // the layer. Other generated images have size-derived defaults.
       ...(anchor.getAttributeNS(hwpBodyFlowNamespace, 'ordered') === 'true'
         ? { zIndex: Number(anchor.getAttribute('relativeHeight')) } : {}),
-      behindDocument: anchor.getAttribute("behindDoc") === "1",
+      ...(/^\d+$/.test(anchor.getAttribute('relativeHeight') || '') ?
+        { behindHeight: Number(anchor.getAttribute('relativeHeight')) } : {}),
+      behindDocument: ['1', 'true', 'on'].includes(anchor.getAttribute('behindDoc') || ''),
       layoutInCell: !["0", "false", "off"].includes(anchor.getAttribute("layoutInCell") || ""),
       ...(hwpBodyFlow ? { hwpBodyFlow } : {}),
       ...(paperDrawing ? { hwpPaperDrawing: paperDrawing } : {}),

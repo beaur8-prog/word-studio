@@ -226,3 +226,42 @@ for (const scenario of cases) {
     await check(first, 'print');
   });
 }
+
+test('paired rules follow the cleared line below a wide picture in the editor and in print', async ({ page }) => {
+  const edge = { style: BorderStyle.SINGLE, size: 4, color: '124422', space: 1 };
+  const source = await Packer.toBuffer(new Document({ sections: [{ children: [
+    new Paragraph({ spacing: { before: 0, after: 0, line: 15, lineRule: LineRuleType.EXACT },
+      children: [picture('Full line', 590, 52, 17, 96, TextWrappingType.SQUARE)] }),
+    new Paragraph({
+      alignment: AlignmentType.CENTER, text: 'Information',
+      spacing: { before: 0, after: 120, line: 360, lineRule: LineRuleType.EXACT },
+      border: { top: edge, bottom: edge },
+    }),
+    new Paragraph('Following text'),
+  ] }] }));
+  await page.goto('/');
+  await page.locator('input[type=file]').first().setInputFiles({
+    name: 'paired-rules.docx', buffer: source,
+    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  });
+  const editor = page.getByRole('textbox', { name: '문서 편집 영역', exact: true });
+  async function verify(area: Locator) {
+    const rule = area.locator('p[data-word-top-border-layout]');
+    await expect(rule).toHaveText('Information');
+    await expect(rule).toHaveAttribute('data-word-bottom-border-floating', 'true');
+    const result = await rule.evaluate(el => {
+      const css = getComputedStyle(el), line = parseFloat(css.lineHeight);
+      const image = el.parentElement!.querySelector('img')!;
+      return { layers: css.backgroundImage.split('linear-gradient(').length - 1,
+        clearance: el.getBoundingClientRect().bottom - line - image.getBoundingClientRect().bottom,
+        padding: parseFloat(css.paddingTop) + parseFloat(css.paddingBottom) };
+    });
+    expect(result.layers).toBe(2);
+    expect(result.clearance).toBeGreaterThanOrEqual(4);
+    expect(result.padding).toBe(0);
+  }
+  await verify(editor);
+  await page.getByRole('button', { name: '보기', exact: true }).click();
+  await page.getByRole('button', { name: '인쇄 미리보기', exact: true }).first().click();
+  await verify(page.locator('.print-layout.preview .print-content').first());
+});

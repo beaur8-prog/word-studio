@@ -101,6 +101,7 @@ export function splitText(element: HTMLElement, offset: number): [HTMLElement, H
   a.append(before.cloneContents()); b.append(after.cloneContents());
   a.removeAttribute(paragraphBorderBoxEnd);
   b.removeAttribute(paragraphBorderBoxStart);
+  b.removeAttribute('data-word-top-border-layout');
   a.dataset.printSoftEnd = 'true'; delete a.dataset.printTrailingBreak;
   if (element.dataset.fragmentOffset !== undefined) b.dataset.fragmentOffset = String(Number(element.dataset.fragmentOffset) + offset);
   // Fragment boundaries retain the same line budget as editor continuation.
