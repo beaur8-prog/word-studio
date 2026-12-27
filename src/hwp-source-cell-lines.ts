@@ -1650,10 +1650,10 @@ export function preserveHwpCellLinesBeforeSplit(paragraph: HTMLElement) {
  * row or the sizing/spacing supplied by the authored text runs. */
 function restoreFittedCellLineEnds(paragraph: HTMLParagraphElement, reference: HwpSourceWrap, range: Range) {
   const cell = paragraph.parentElement, table = cell?.closest('table'), body = cell?.closest('.print-content');
-  const source = reference.cellWidth;
+  const source = reference.fixedCell ?? reference.cellWidth;
   if (!source || !(cell instanceof HTMLTableCellElement) || cell.tagName !== 'TD' ||
       cell.rowSpan !== 1 || cell.colSpan !== 1 || !table || !body ||
-      table.dataset.hwpCenteredBorders !== 'continuation' || !fixedSingleLineTable(table) ||
+      (!reference.fixedCell && table.dataset.hwpCenteredBorders !== 'continuation') || !fixedSingleLineTable(table) ||
       paragraph.matches('[data-print-paragraph-fragment],[data-print-soft-end],[data-paragraph-border-box],[data-word-paragraph-bottom-border]') ||
       paragraph.querySelector(excludedInline + ',:not(span,strong,b,em,i,u),[data-note-reference],[data-document-field],[data-word-overlap],[data-flow-widget]')) return;
 
@@ -1671,8 +1671,16 @@ function restoreFittedCellLineEnds(paragraph: HTMLParagraphElement, reference: H
   const rounded = cellBox.width - source.outer;
   const precision = .05 + 1 / 15 + 2 / 64;
   const hanging = Math.min(0, (parseFloat(style.textIndent) || 0) * scale);
-  const wholeWidth = reference.cellWidthFallback?.intactRow?.textWidth ?? (reference.authoredCellFace ? source.text : undefined);
+  const wholeWidth = reference.cellWidthFallback?.intactRow?.textWidth ?? (reference.authoredCellFace || reference.fixedCell ? source.text : undefined);
   const expectedWidth = wholeWidth === undefined ? source.text : wholeWidth + hanging;
+  // The rounded fixed column must still be the one recorded by HWP.
+  // Ignore a stale line hint after an edit to the column, even if generous
+  // collapsed borders could hide the change in the cell's bounding box.
+  if (reference.fixedCell) {
+    const column = Number(cell.getAttribute('colwidth'));
+    if (!Number.isFinite(column) || Math.abs(column - source.outer) > .5 + precision ||
+        !['left', 'start', 'justify'].includes(style.textAlign)) return;
+  }
   if (Math.abs(rounded) > borders + .5 + precision ||
       Math.abs(paragraphBox.width - expectedWidth - rounded) > borders + precision) return;
 
@@ -1736,7 +1744,10 @@ function fragmentBreaks(group: HTMLElement[], reference: HwpSourceWrap) {
  * paragraph must still have the original text and a cut at a source line end. */
 function* sourceCellLineSteps(root: HTMLElement) {
   const paragraphs = [...root.querySelectorAll<HTMLElement>(`p[${hwpSourceWrapAttribute}]`)]
-    .filter(paragraph => (parseHwpSourceWrap(paragraph.dataset.hwpSourceWrap)?.ends.length ?? 0) > 1);
+    .filter(paragraph => {
+      const source = parseHwpSourceWrap(paragraph.dataset.hwpSourceWrap);
+      return source && !source.fixedCell && source.ends.length > 1;
+    });
   if (!paragraphs.length) return;
   const range = document.createRange(), groups = new Map<string, HTMLElement[]>();
   const boxes = [...root.querySelectorAll('.print-page,.print-content,table,tr,td,th,p,h1,h2,h3,h4,h5,h6')];
@@ -1811,7 +1822,8 @@ export function layoutHwpSourceCellLines(root: HTMLElement, checkpoint?: LayoutC
  * layout so a changed peer cannot undo an earlier, unrelated restoration. */
 export function layoutHwpFittedCellLineEnds(root: HTMLElement) {
   const range = document.createRange();
-  for (const table of root.querySelectorAll<HTMLTableElement>('.print-content table[data-hwp-centered-borders="continuation"]')) {
+  const targets = '.print-content table:is([data-hwp-centered-borders="continuation"],:has(p[data-hwp-source-wrap*="fixedCell"]))';
+  for (const table of root.querySelectorAll<HTMLTableElement>(targets)) {
     if (!fixedSingleLineTable(table)) continue;
     const paragraphs = table.querySelectorAll<HTMLParagraphElement>(`td > p[${hwpSourceWrapAttribute}]`);
     if (!paragraphs.length) continue;
@@ -1821,7 +1833,7 @@ export function layoutHwpFittedCellLineEnds(root: HTMLElement) {
     for (const paragraph of paragraphs) {
       const reference = parseHwpSourceWrap(paragraph.getAttribute(hwpSourceWrapAttribute));
       const text = paragraph.textContent ?? '';
-      if (!reference?.cellWidth || reference.columnCellHeight || reference.ends.length < 2 ||
+      if (!reference || !(reference.cellWidth || reference.fixedCell) || reference.columnCellHeight || reference.ends.length < 2 ||
           reference.fingerprint !== hwpWrapFingerprint(text) || reference.ends.at(-1) !== normalizeHwpWrapText(text).length) continue;
       const restore = restoreFittedCellLineEnds(paragraph, reference, range);
       if (restore) rollback.push(restore);

@@ -52,3 +52,23 @@ test('fixed-space conversion binds the existing source line evidence to the save
   const stale = { ...original, fingerprint: advances.hwpWrapFingerprint('다른 텍스트') };
   assert.equal(restoreHwpFixedSpaces(html(stale), before, [1]), tag(stale) + '<span>' + after + '</span></p>');
 });
+
+test('fixed cell line hints require an intact source with unambiguous widths and offsets', () => {
+  const { fixedHwpCellWrap, parseHwpSourceWrap, hwpWrapFingerprint } = advances;
+  const text = '가나다 라마바 사아자';
+  const metrics = { stored: true, controlCount: 0, lines: [
+    { textStart: 0, width: 120 }, { textStart: 4, width: 120 }, { textStart: 8, width: 120 },
+  ] };
+  const hint = parseHwpSourceWrap(fixedHwpCellWrap(metrics, () => text, 140));
+  assert.deepEqual(hint, { fingerprint: hwpWrapFingerprint(text), ends: [3, 6, 9], fixedCell: { outer: 140, text: 120 } });
+  const changed = patch => fixedHwpCellWrap({ ...metrics, ...patch }, () => text, 140);
+  for (const input of [{ stored: false }, { controlCount: 1 }, { lines: [] }, { lines: metrics.lines.slice(0, 1) },
+    ...[{ width: 110 }, { textStart: 3 }, { textStart: 1.5 }, { textStart: 0 }, { textStart: 12 }]
+      .map(patch => ({ lines: [metrics.lines[0], { ...metrics.lines[1], ...patch }] }))])
+    assert.equal(changed(input), undefined);
+  assert.equal(fixedHwpCellWrap(metrics, () => text.replace(' ', '\t'), 140), undefined);
+  assert.equal(fixedHwpCellWrap(metrics, () => text, 100), undefined);
+  for (const patch of [{ ends: [3] }, { ends: [3, 3] }, { cellWidth: hint.fixedCell },
+    { fixedCell: { text: 120, outer: 90 } }, { fixedCell: { text: 120, outer: 140, scale: 2 } }])
+    assert.equal(parseHwpSourceWrap(JSON.stringify({ ...hint, ...patch })), undefined);
+});

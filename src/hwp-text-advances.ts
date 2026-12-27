@@ -40,7 +40,7 @@ export type HwpTailInk = HwpAuthoredBodyLines & { rightMargin: number };
 export type HwpAuthoredPageHead = { page: number; y: number; nextY: number; spacer: number; next: string };
 export type HwpForcedBodyEnd = { baseline: number; room: number; width: number; spaceBefore: number; pitch: number;
   font: number; hanging: number; preceding: string; precedingLines: number };
-export type HwpSourceWrap = { fingerprint: string; ends: number[]; origin?: HwpSourceOrigin; cellWidth?: HwpSourceCellWidth;
+export type HwpSourceWrap = { fingerprint: string; ends: number[]; origin?: HwpSourceOrigin; cellWidth?: HwpSourceCellWidth; fixedCell?: HwpSourceCellWidth;
   bodyWidth?: number; mixedBodyPitches?: number[]; columnWidth?: number; columnPitches?: [number, number]; scaleRun?: HwpSourceScaleRun; nestedHanging?: HwpNestedHangingScale; singleCellLine?: true; singleHeaderLine?: true;
   scaledCellLine?: HwpScaledCellLine; splitCell?: true; splitRowEnd?: true; singleBodyFallback?: true; columnCellHeight?: number;
   columnCellPitch?: number; columnCellStories?: number; expandedRowHeight?: number; expandedMergedSpan?: number;
@@ -83,6 +83,26 @@ function validOrigin(origin: HwpSourceOrigin | undefined): origin is HwpSourceOr
     Number.isFinite(origin.x) && origin.x >= 0 && Number.isFinite(origin.y) && origin.y >= 0;
 }
 
+/** These are break opportunities only. They carry no font, tracking,
+ * forced line break or row-height override. Require actual stored lines,
+ * not the reader's estimates for a paragraph with controls or a changed width. */
+export function fixedHwpCellWrap(metrics: { stored: boolean; controlCount: number;
+    lines?: { textStart: number; width: number }[] }, readText: () => string, outer: number) {
+  const lines = metrics.lines;
+  if (!metrics.stored || metrics.controlCount !== 0 || !Array.isArray(lines) ||
+      lines.length < 2 || lines.length > 16 || lines[0].textStart !== 0) return;
+  const text = readText(), width = lines[0].width;
+  if (text.length > 4000 || /[\u0000-\u001f\ud800-\udfff\ufffc]/.test(text) ||
+      !lines.every(({ textStart, width: measure }, i) => Number.isInteger(textStart) &&
+        measure === width && textStart < text.length &&
+        (!i || textStart > lines[i - 1].textStart && !/\s/u.test(text[textStart])))) return;
+  const ends = lines.slice(1).map(line => normalizeHwpWrapText(text.slice(0, line.textStart)).length);
+  ends.push(normalizeHwpWrapText(text).length);
+  const proof = JSON.stringify({ fingerprint: hwpWrapFingerprint(text), ends,
+    fixedCell: { outer: Math.round(outer * 1000) / 1000, text: Math.round(width * 1000) / 1000 } });
+  return parseHwpSourceWrap(proof) ? proof : undefined;
+}
+
 export function parseHwpSourceWrap(value: unknown): HwpSourceWrap | undefined {
   if (typeof value !== 'string' || value.length > 1600) return;
   try {
@@ -91,6 +111,14 @@ export function parseHwpSourceWrap(value: unknown): HwpSourceWrap | undefined {
         Array.isArray(source.ends) && source.ends.length > 0 && source.ends.length <= 80 &&
         source.ends.every((end: unknown, index: number) => Number.isInteger(end) &&
           Number(end) > (index ? source.ends[index - 1] : 0) && Number(end) <= 20000)) {
+      if (source.fixedCell !== undefined) {
+        const cell = source.fixedCell;
+        if (!cell || Object.keys(source).length !== 3 || Object.keys(cell).length !== 2 ||
+            source.ends.length < 2 || source.ends.length > 16 ||
+            !Number.isFinite(cell.outer) || cell.outer <= 0 || cell.outer > 10000 ||
+            !Number.isFinite(cell.text) || cell.text < 12 || cell.text > cell.outer + .16) return;
+        return { fingerprint: source.fingerprint, ends: source.ends, fixedCell: { outer: cell.outer, text: cell.text } };
+      }
       if (source.cellInk !== undefined) {
         const { cellInk } = source;
         if (Object.keys(source).length !== 3 || !validCellInk(cellInk, source.ends.at(-1)) ||

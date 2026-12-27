@@ -16,7 +16,7 @@ import { sourceNestedParagraphMargins, sourceNestedTableLayout } from './source-
 import { boxedDigitHtml } from '../hwp-boxed-digit';
 import { circledCompositionHtml } from './circled-composition';
 import { characterScaleProperty } from '../character-scale';
-import { hwpScaledCellFace, hwpShortCellExpression, hwpShortCellLabel, hwpSourceWrapAttribute, hwpWrapFingerprint, normalizeHwpWrapText, parseHwpSourceWrap, type HwpSourceWrap } from '../hwp-text-advances';
+import { fixedHwpCellWrap, hwpScaledCellFace, hwpShortCellExpression, hwpShortCellLabel, hwpSourceWrapAttribute, hwpWrapFingerprint, normalizeHwpWrapText, parseHwpSourceWrap, type HwpSourceWrap } from '../hwp-text-advances';
 import type { HwpDocument } from '@rhwp/core';
 import { activeHwpHorizontalMargin, parseHwpHorizontalMargins, type PageSettings } from '../types';
 import documentLimits from '../../electron/document-limits.json';
@@ -1642,6 +1642,27 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
         first && cursor.pageIndex === first.pageIndex && Math.abs(cursor.x - first.x) <= sourceCellBoundsTolerance &&
         origin >= 0 && origin <= Math.round(bodyWidth * 15)) measured += ' ' + origin;
   }
+  // The Word writer scales an oversized unmeasured grid. Preserve the
+  // same rounded columns that the editor already used if only a border
+  // or the right-hand padding crosses the body edge. The recorded width
+  // must still match both the grid and section at save/reopen time.
+  let fixedMeasure: string | undefined, fixedText: boolean | undefined;
+  function fixedGridFits() {
+    if (measured || !pageBoxes.length || pageBoxes.some(box => box.pageIndex !== pageBoxes[0].pageIndex)) return true;
+    const page = JSON.parse(doc.getPageInfo(pageBoxes[0].pageIndex));
+    const available = page.columns?.length === 1 && Number(page.columns[0].width);
+    const total = columns.reduce((sum, width) => sum + Math.max(1, Math.round(width)), 0);
+    if (!available || total < available - 1) return true;
+    const overhang = px(tableProperties.tableWidth) - available;
+    const padded = cells.every(c => c.col + c.colSpan !== columns.length || px(c.paddingRight) >= overhang);
+    if (physicalColumns && tableProperties.treatAsChar && !tableProperties.hasCaption &&
+        (overhang <= 1 || padded) && total <= page.width - page.bodyLeft &&
+        pageBoxes.every(box => box.x >= 0 && box.x + box.w <= page.width + .1)) {
+      fixedMeasure = Math.round(total * 15) + ' ' + Math.round(available * 15);
+      return true;
+    }
+    return total <= available;
+  }
   let result = html.replace(/<\/?(?:table|tr|td|p)\b[^>]*>/g, (tag, offset: number) => {
     if (/^<table\b/.test(tag)) {
       if (++depth !== 1) return tag;
@@ -2288,6 +2309,19 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
             }
           } catch { /* Invalid optional ink evidence keeps the normal cell layout. */ }
         }
+        if (!tag.includes(hwpSourceWrapAttribute) && outer && !header && !tableSpaces &&
+            !c.textDirection && c.rowSpan === 1 && c.colSpan === 1 && !c.diagonalSlash && !c.diagonalBackSlash &&
+            !tableProperties.cellSpacing && cellPages.get(index)?.size === 1 && !pitches.has('cross-page:' + key) &&
+            (properties.alignment === 'left' || properties.alignment === 'justify') &&
+            !/<(?:br|img|svg|table|a|sub|sup)\b|\t|<!--/i.test(text)) {
+          try {
+            const path = JSON.stringify([{ controlIndex: control, cellIndex: index, cellParaIndex: cellParagraph - 1 }]);
+            const proof = fixedHwpCellWrap(JSON.parse(doc.getParagraphLineMetrics(section, para, path)),
+              () => doc.getTextInCellByPath(section, para, path, 0, 0xffffffff), outer);
+            if (proof && (fixedText ??= fixedGridFits()))
+              tag = tag.replace(/>$/, ' ' + hwpSourceWrapAttribute + '="' + escape(proof) + '">');
+          } catch { /* Optional line evidence must not alter normal cell formatting. */ }
+        }
         const margins = nestedParagraphMargins && sourceIndex !== undefined && nestedParagraphMargins.get(Number(sourceIndex));
         if (margins && !tableSpaces) {
           if (margins.before && margins.before === Number(properties.spacingBefore) / 2) paragraphCssValue += `margin-top:${margins.before}px;`;
@@ -2362,6 +2396,7 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
       : style(tag, 'background-color:transparent;color:#000;font-weight:normal;');
     return style(tag.replace(/^<td/, header ? '<th' : '<td').replace(/>$/, `${diagonalAttributes(c)}${hwpCompoundBorderAttributes(c)} colwidth="${width.join(',')}">`), `width:${px(c.width)}px;height:${px(c.height)}px;padding:${verticalInset(c.paddingTop, header ? undefined : c.borderTop)}px ${horizontalInset(c.paddingRight, c.width)}px ${verticalInset(c.paddingBottom, header ? undefined : c.borderBottom)}px ${horizontalInset(c.paddingLeft, c.width)}px;vertical-align:${['top', 'middle', 'bottom'][c.verticalAlign] ?? 'top'};${noWrap ? 'white-space:nowrap;' : ''}${hwpExplicitWhiteFill(c, whiteFills)}${borders}`);
   });
+  if (fixedMeasure) result = result.replace(/^<table\b/, '<table ' + measuredGridAttribute + '="' + fixedMeasure + '"');
   if (measureFlow && singlePageGrid && !compactInset && !paddedGrid && !columnLabel)
     result = result.replace(/^<table\b/, '<table data-hwp-grid-inset="true"');
   if (nativeGrid) result = result.replace(/^<table\b/, `<table ${hwpNativeGridAttribute}="${nativeGrid}"`);

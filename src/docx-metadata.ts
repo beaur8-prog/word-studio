@@ -589,7 +589,7 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
             sourceWrap.columnWidth !== undefined || sourceWrap.authoredBodyLines || sourceWrap.authoredNativeLine ||
               sourceWrap.authoredColumnRuns || sourceWrap.noteTerminal ? wordCell?.localName === 'body' :
             sourceWrap.columnCellHeight !== undefined || sourceWrap.expandedRowHeight !== undefined || sourceWrap.authoredCellFace ||
-              sourceWrap.authoredCellRuns || sourceWrap.cellInk || sourceWrap.cellTopLeading || sourceWrap.cellWidthFallback || sourceWrap.scaledCellLine && sourceWrap.ends.length > 1 ? wordCell?.localName === 'tc' && !nestedWordCell :
+              sourceWrap.fixedCell || sourceWrap.authoredCellRuns || sourceWrap.cellInk || sourceWrap.cellTopLeading || sourceWrap.cellWidthFallback || sourceWrap.scaledCellLine && sourceWrap.ends.length > 1 ? wordCell?.localName === 'tc' && !nestedWordCell :
             sourceSpaces || sourceWrap.ends.length === 1 && wordCell?.localName === 'tc'))
           p.setAttribute(hwpSourceWrapAttribute, JSON.stringify(sourceWrap));
         const storedBodyLine = marker.paragraph.getAttributeNS(hwpBodyLineNamespace, 'bodyLine');
