@@ -1,4 +1,4 @@
-import { deferHwpFrameStart, rowCanContinue, rowSplitPolicy } from './row-split-policy';
+import { deferHwpFrameStart, hwpWordFrameEnd, rowCanContinue, rowSplitPolicy } from './row-split-policy';
 import type { EditorView } from '@tiptap/pm/view';
 import { DOMSerializer, type Node as ModelNode } from '@tiptap/pm/model';
 import { matchingHwpSplitRow, splitRowPartsForBody, splitRowTailHeight } from './hwp-split-row-minimum';
@@ -148,6 +148,10 @@ export function paginateCellRow(view: EditorView, row: HTMLTableRowElement, rowP
           parseHwpSourceWrap(p.dataset.hwpSourceWrap)?.fingerprint === hwpWrapFingerprint(p.textContent ?? ''));
       const retainedEnds = new Map<number, number>(), gutters = new Map<number, number>();
       const recordRetained = (page: number, end: number) => retainedEnds.set(page, Math.max(retainedEnds.get(page) ?? 0, end));
+      const frame = current === row && bounds.height / g.scale > bodyHeight &&
+        Math.abs(naturalTop + g.extra + offset - (startPage * stride + g.top)) <= 1
+        ? hwpWordFrameEnd(current, bodyHeight) : undefined;
+      let frameBottom = 0;
       let flowedContentBottom = 0, physicalGaps = 0;
       for (const cell of sourceCells) {
         let extra = 0, cellGaps = 0;
@@ -234,6 +238,9 @@ export function paginateCellRow(view: EditorView, row: HTMLTableRowElement, rowP
               }
             }
             const { gap, repeatedEdge: sharedEdge, page, destination, gutter } = gapFor(line.top, line.bottom, offset + extra, before + (line.before || 0), lineAfter, ownIn(block, line.top, line.bottom), repeatedEdge);
+            if (frame && block === frame.end && gap && page === startPage && destination === page + 1 &&
+                frame.height + reserve(destination) + 1 <= bodyHeight)
+              frameBottom = destination * stride + g.top + frame.height;
             if (canMeasureNestedHead && gap) nestedHeadPages.add(page);
             if (canShareHead) {
               if (gap && destination !== page + 1) canShareHead = false;
@@ -298,7 +305,7 @@ export function paginateCellRow(view: EditorView, row: HTMLTableRowElement, rowP
       const observed = physicalGaps && current === row ? editorContainerHeight(view, current, pos) : undefined;
       const minimumGaps = observed === undefined ? physicalGaps : physicalGaps + observed - rowBox.height / g.scale;
       const contentGrowth = flowedContentBottom - naturalBottom;
-      let extra = Math.max(minimumGaps, contentGrowth, 0);
+      let extra = Math.max(minimumGaps, contentGrowth, frameBottom ? frameBottom - naturalBottom - g.extra - offset : 0, 0);
       if (canShareHead && (!physicalGaps || gutters.size === 1 && startingGutter !== undefined)) {
         const available = startPage * stride + g.height - g.bottom - reserve(startPage) - (naturalTop + g.extra + offset);
         const measured = rowBox.height / g.scale;

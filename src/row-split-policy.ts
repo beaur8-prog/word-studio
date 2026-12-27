@@ -23,23 +23,43 @@ export function rowCanContinue(attrs: Record<string, unknown> | null | undefined
 }
 
 /** Older HWP conversions can have an outer, centred Word cell with
- * measured paragraphs and a nested table, but no direct cantSplit flag.
- * Do not strand one line of its opening paragraph above the page break.
- * Only move the start. The rest of an oversized row may still split. */
-export function deferHwpFrameStart(row: HTMLTableRowElement, available: number, scale = 1): boolean {
+ * measured paragraphs and a nested table, but no direct cantSplit flag. */
+function legacyWordFrame(row: HTMLTableRowElement) {
   if (row.dataset.rowSplit || row.dataset.wordRowSplit !== 'allow' || row.dataset.wordRowRule === 'exact' ||
-      row.cells.length !== 1 || !(parseFloat(row.style.height) > 0)) return false;
+      row.cells.length !== 1 || !(parseFloat(row.style.height) > 0)) return;
   const cell = row.cells[0], table = row.closest('table');
   if (!table || cell.tagName !== 'TD' || cell.rowSpan !== 1 || cell.colSpan !== 1 ||
       table.parentElement?.closest('td,th') || [...table.rows].some(r => r !== row && !r.classList.contains('ProseMirror-widget')) ||
       !cell.querySelector(':scope table p[data-hwp-cell-line]') ||
-      cell.querySelector('[data-note-reference],[data-document-textbox],img:not(.ProseMirror-separator)')) return false;
+      cell.querySelector('[data-note-reference],[data-document-textbox],img:not(.ProseMirror-separator)')) return;
+  // The editor temporarily paints split cells top-aligned.
+  return cell.style.verticalAlign === 'middle' ? cell : undefined;
+}
+
+/** A shaded frame ending in an authored, empty HWP paragraph keeps its
+ * minimum height on the final sheet when that paragraph alone moves.
+ * The caller must first verify the break. Never create a page for it. */
+export function hwpWordFrameEnd(row: HTMLTableRowElement, bodyHeight: number) {
+  const cell = legacyWordFrame(row), end = cell?.lastElementChild;
+  if (!cell || !end?.matches('p[data-hwp-cell-line]') || end.textContent?.trim() ||
+      end.querySelector('br:not(.ProseMirror-trailingBreak),[data-docx-tab],[data-document-field]') ||
+      !cell.style.backgroundColor || !row.style.height.endsWith('px')) return;
+  const height = parseFloat(row.style.height);
+  const style = getComputedStyle(cell);
+  const edges = parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
+  if (height + edges <= bodyHeight && style.backgroundColor !== 'rgba(0, 0, 0, 0)')
+    return { end, height };
+}
+
+/** Do not strand one line of the opening paragraph above the page break.
+ * Only move the start. The rest of an oversized row may still split. */
+export function deferHwpFrameStart(row: HTMLTableRowElement, available: number, scale = 1): boolean {
+  const cell = legacyWordFrame(row);
+  if (!cell) return false;
   const first = cell.querySelector<HTMLElement>(':scope > :not(.ProseMirror-widget)');
   if (!first?.matches('p[data-exact-line-height][data-word-paragraph-style]') || !first.textContent?.trim()) return false;
   const style = getComputedStyle(cell), pitch = parseFloat(getComputedStyle(first).lineHeight);
-  // The editor temporarily paints split cells top-aligned while it measures
-  // continuations. Read the imported alignment, as for intact HWP rows.
-  if (cell.style.verticalAlign !== 'middle' || !(pitch > 0) || first.getBoundingClientRect().height / scale < 2 * pitch - .5) return false;
+  if (!(pitch > 0) || first.getBoundingClientRect().height / scale < 2 * pitch - .5) return false;
   const edges = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom) +
     parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
   return available + .5 < 2 * pitch + edges;

@@ -1,6 +1,6 @@
 import { measuredHwpInkAtLineOffsets } from './hwp-line-ink';
 import { hwpCenteredLabelInkFits, matchesHwpCenteredCellLabels, matchesHwpCenteredMergeHeadLabel, restoreHwpCompactPeerSplit } from './hwp-centered-cell-labels';
-import { rowCanContinue, rowSplitPolicy } from './row-split-policy';
+import { hwpWordFrameEnd, rowCanContinue, rowSplitPolicy } from './row-split-policy';
 import { layoutHwpCellLines } from './hwp-cell-line-metrics';
 import { hasUnchangedSourceWrap } from './hwp-text-advance-layout';
 import { cssPixels, parseHwpCellLine } from './hwp-cell-line';
@@ -477,6 +477,8 @@ export function tableFragmenter(context: FragmentContext) {
         const available = boundary - row.getBoundingClientRect().top;
         if (available <= .5) return null;
         const parts = row.dataset.hwpSplitRowMinimum ? measuredSplitRowParts(row, context.bodyHeight()) : undefined;
+        const frame = height > context.bodyHeight() && available >= context.bodyHeight() - 1
+          ? hwpWordFrameEnd(row, context.bodyHeight()) : undefined;
         const tail = row.cloneNode(false) as HTMLTableRowElement;
         row.style.removeProperty('height');
         let moved = false, reservedSpace = false;
@@ -537,7 +539,10 @@ export function tableFragmenter(context: FragmentContext) {
         // spacing lost at the break. Let both fragments grow with the text.
         const remaining = parts ? splitRowTailHeight(parts, available)
           : Math.max(0, height - row.getBoundingClientRect().height);
-        tail.style.height = remaining + 'px';
+        if (frame && tail.cells[0].childElementCount === 1 && tail.cells[0].firstElementChild === frame.end) {
+          tail.style.height = Math.max(frame.height, remaining) + 'px';
+          tail.cells[0].style.borderTopColor = 'transparent';
+        } else tail.style.height = remaining + 'px';
         return tail;
       }
     }
