@@ -302,3 +302,23 @@ test('an adjoining smaller suffix is one line while the next row and hard break 
   expect(result.next).toEqual([3]);
   expect(result.manual).toEqual([4]);
 });
+
+test('leading tab glyphs are on the first text line unless the word actually wraps', async ({ page }) => {
+  await page.goto('/');
+  const offsets = await page.evaluate(async () => {
+    const { paragraphLineOffsets } = await import('/src/paragraph-fragments.ts');
+    const p = document.body.appendChild(document.createElement('p'));
+    p.style.cssText = 'position:absolute;top:10px;left:10px;white-space:pre-wrap;font:16px/24px monospace;width:250px';
+    const tab = '<span data-docx-tab="true" class="document-tab" style="width:24px">\t</span>';
+    try {
+      p.innerHTML = tab + tab + '<span style="display:inline-block">word</span>';
+      const first = paragraphLineOffsets(p);
+      p.style.width = '56px';
+      const wrapped = paragraphLineOffsets(p);
+      p.style.width = '250px';
+      p.innerHTML = 'A<br>' + tab + 'word';
+      return { first, wrapped, hard: paragraphLineOffsets(p) };
+    } finally { p.remove(); }
+  });
+  expect(offsets).toEqual({ first: [], wrapped: [2], hard: [2] });
+});

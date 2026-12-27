@@ -813,6 +813,11 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
             span.setAttribute(hwpBoxedDigitAttribute, marker.id!);
             span.textContent = marker.parts![0];
             span.style.cssText = marker.style || '';
+            // The Word run is only the 70% inner digit. The inline grid
+            // already scales it, and aligns to the surrounding font's
+            // x-height. Restore the verified full-size square here.
+            const box = parseHwpBoxedDigit(marker.id);
+            if (box) span.style.fontSize = box.size / 2 + 'pt';
             item.replaceWith(span);
             continue;
           }

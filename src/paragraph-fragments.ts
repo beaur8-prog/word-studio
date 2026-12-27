@@ -50,7 +50,18 @@ export function paragraphLineOffsets(element: HTMLElement) {
   while (walker.nextNode()) {
     if (walker.currentNode instanceof HTMLBRElement) { breaks.add(++offset); previousTop = undefined; previous = undefined; continue; }
     const node = walker.currentNode as Text;
-    if (node.parentElement?.closest('[data-docx-tab]')) { offset += node.length; continue; }
+    if (node.parentElement?.closest('[data-docx-tab]')) {
+      // A leading tab has a zero-height outer box. Its text range still
+      // occupies the actual line. Distinguish that row from a wrapped
+      // first word without counting the tab's invisible default width.
+      if (previousTop === undefined && node.length) {
+        range.selectNodeContents(node);
+        const tab = range.getBoundingClientRect();
+        if (tab.height >= 1) previousTop = tab.top;
+      }
+      offset += node.length;
+      continue;
+    }
     range.selectNodeContents(node);
     let offsets: number[] | undefined;
     for (const rect of range.getClientRects()) {

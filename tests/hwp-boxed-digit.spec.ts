@@ -60,6 +60,8 @@ for (const format of ['hwp', 'hwpx'] as const) test(format + ' square digits sur
             const rect = span.getBoundingClientRect(), digit = span.firstElementChild!;
             const ink = digit.getBoundingClientRect();
             return { value: span.textContent, parent: span.closest('p')!.textContent!.trim(),
+              top: rect.top - span.closest('p')!.getBoundingClientRect().top,
+              parentSize: getComputedStyle(span.parentElement!).fontSize,
               width: rect.width, height: rect.height, ink: ink.width, border: getComputedStyle(span).boxShadow };
           }));
         } finally { layout.dispose(); }
@@ -79,6 +81,9 @@ for (const format of ['hwp', 'hwpx'] as const) test(format + ' square digits sur
       ['1', 'BODY1MID2END'], ['2', 'BODY1MID2END'], ['3', 'NESTED3END'],
     ]);
     for (const box of boxes) {
+      const original = result.states[0].find(item => item.value === box.value)!;
+      expect(box.parentSize).toBe(original.parentSize);
+      expect(Math.abs(box.top - original.top)).toBeLessThanOrEqual(.1);
       expect(box.width).toBeCloseTo(20);
       expect(box.height).toBeCloseTo(20);
       expect(box.ink).toBeGreaterThan(0);
