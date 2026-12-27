@@ -372,3 +372,58 @@ test('grouped Word textbox scales horizontal insets, paints stroke outside line 
     await assertLayout(page.locator('.print-content'), wrapTrailSpaces);
   }
 });
+
+test('percentage group sizes keep effect clearance outside the text and retain it through two saves', async ({ page }) => {
+  const zip = await JSZip.loadAsync(await scaledGroupFixture(false));
+  const part = 'word/document.xml';
+  const wp14 = 'http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing';
+  const doc = (await zip.file(part)!.async('string'))
+    .replace('<wp:anchor ', '<wp:anchor xmlns:wp14="' + wp14 + '" ')
+    .replace('<wp:wrapSquare ', '<wp:effectExtent l="0" t="0" r="38100" b="19050"/><wp:wrapSquare ')
+    .replace('<wp:posOffset>571500</wp:posOffset>', '<wp:align>center</wp:align>')
+    .replace('</wp:anchor>', '<wp14:sizeRelH relativeFrom="margin"><wp14:pctWidth>75000</wp14:pctWidth></wp14:sizeRelH>' +
+      '<wp14:sizeRelV relativeFrom="page"><wp14:pctHeight>12500</wp14:pctHeight></wp14:sizeRelV></wp:anchor>');
+  await page.goto('/');
+  for (const mode of ['relative', 'rotated', 'namespace', 'invalid']) {
+    const xml = mode === 'rotated' ? doc.replace('<wpg:grpSpPr><a:xfrm>', '<wpg:grpSpPr><a:xfrm rot="5400000">')
+      : mode === 'namespace' ? doc.replace(wp14, 'urn:unrelated')
+      : mode === 'invalid' ? doc.replace('>75000<', '>0<').replace('>12500<', '>125000<') : doc;
+    zip.file(part, xml);
+    const states = await page.evaluate(async ({ buffer, repeat }) => {
+      const { importFile, exportDocx, validateDocument } = await import('/src/document-io.ts');
+      const { parseDocumentHtml } = await import('/src/extensions.ts');
+      let file = new File([new Uint8Array(buffer)], 'group.docx');
+      const states = [];
+      for (let i = 0; i <= repeat; i++) {
+        const opened = await importFile(file);
+        const content = parseDocumentHtml(opened.html!);
+        const document = { ...opened.document, content };
+        validateDocument(document);
+        const frames: any[] = [];
+        const walk = (node: any) => {
+          if (node.type === 'documentTextBox') frames.push(JSON.parse(node.attrs.frame));
+          for (const child of node.content ?? []) walk(child);
+        };
+        walk(content);
+        states.push(frames);
+        if (i < repeat) file = new File([await exportDocx(document)], 'again.docx');
+      }
+      return states;
+    }, { buffer: [...await zip.generateAsync({ type: 'nodebuffer' })], repeat: mode === 'relative' ? 2 : 0 });
+    for (const frames of states) {
+      expect(frames, mode).toHaveLength(2);
+      const [first, second] = frames;
+      // Letter size, 1 inch margins. Only the outer rectangle participates
+      // in centering. Horizontal and vertical effects reserve 4 and 2 px.
+      const valid = mode === 'relative';
+      const width = valid ? (816 - 192) * .75 - 4 : 392;
+      const height = valid ? 1056 * .125 - 2 : 88;
+      expect(first.x, mode).toBeCloseTo(116, 2);
+      expect(first.y, mode).toBeCloseTo((1056 - (valid ? 132 : 88)) / 2, 2);
+      expect(first.width, mode).toBeCloseTo(width * 240 / 490, 2);
+      expect(first.height, mode).toBeCloseTo(height, 2);
+      expect(second.x - first.x, mode).toBeCloseTo(width * 250 / 490, 2);
+      expect(first.wrapMargins, mode).toEqual(valid ? [0, 4, 2, 0] : [0, 0, 0, 0]);
+    }
+  }
+});

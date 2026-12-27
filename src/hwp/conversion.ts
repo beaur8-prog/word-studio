@@ -1856,7 +1856,10 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
         // the painted box query. Recover the measure only when the complete
         // fixed, single-column grid and every stored line agree independently.
         let wrapOuter = outer;
-        if (wrap && reference && dims.colCount === 1 && c.colSpan === 1 && c.rowSpan === 1 &&
+        const recoverFit = windowsMetrics && !tag.includes('data-hwp-fit-line') && char.fontFamily === '돋움체' &&
+          !header && properties.indent < 0 && fitCount >= 1 && fitCount <= 10 && !text.includes(characterScaleProperty) &&
+          !/<(?:img|svg|table|br|sup|sub|a)\b|\t|<!--/i.test(text);
+        if ((wrap && reference || recoverFit) && dims.colCount === 1 && c.colSpan === 1 && c.rowSpan === 1 &&
             tableProperties.treatAsChar && !tableProperties.cellSpacing && !c.textDirection &&
             c.width > 0 && (!outer || Math.abs(outer - px(c.width)) > .1)) {
           const gridWidth = px(c.width);
@@ -1864,9 +1867,16 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
           try {
             const address = JSON.stringify([{ controlIndex: control, cellIndex: index, cellParaIndex: cellParagraph - 1 }]);
             const recorded = JSON.parse(doc.getParagraphLineMetrics(section, para, address));
-            if (recorded.stored && recorded.controlCount === 0 && recorded.lines?.length === reference.ends.length &&
-                recorded.lines.every((line: { width: number }) => Math.abs(line.width - available) < .1))
-              wrapOuter = gridWidth;
+            if (recorded.stored && recorded.controlCount === 0 && recorded.lines?.length &&
+                recorded.lines.every((line: { width: number }) => Math.abs(line.width - available) < .1)) {
+              if (recorded.lines.length === reference?.ends.length) wrapOuter = gridWidth;
+              // Windows can add a line even to a one-line hanging entry
+              // with no wrap metadata. Fit before reducing row leading.
+              const body = available + properties.indent;
+              if (recoverFit && recorded.lines.length === fitCount && body > 8 && body <= gridWidth &&
+                  (!reference || reference.ends.length === fitCount))
+                tag = tag.replace(/>$/, ` data-hwp-fit-line="${body} ${fitCount}">`);
+            }
           } catch { /* Without line evidence, keep the previous layout. */ }
         }
         if (wrap && reference && wrapOuter && ((cellPages.get(index)?.size ?? 0) > 0 || wrapOuter !== outer)) {

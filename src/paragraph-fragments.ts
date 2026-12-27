@@ -46,15 +46,22 @@ export function prepareParagraphEnds(root: HTMLElement) {
 const lineGraphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 export function paragraphLineOffsets(element: HTMLElement) {
   const breaks = new Set<number>(), walker = paragraphTextWalker(element), range = document.createRange();
-  let offset = 0, previousTop: number | undefined;
+  let offset = 0, previousTop: number | undefined, previous: DOMRect | undefined;
   while (walker.nextNode()) {
-    if (walker.currentNode instanceof HTMLBRElement) { breaks.add(++offset); previousTop = undefined; continue; }
+    if (walker.currentNode instanceof HTMLBRElement) { breaks.add(++offset); previousTop = undefined; previous = undefined; continue; }
     const node = walker.currentNode as Text;
     if (node.parentElement?.closest('[data-docx-tab]')) { offset += node.length; continue; }
     range.selectNodeContents(node);
     let offsets: number[] | undefined;
     for (const rect of range.getClientRects()) {
       if (rect.width < .1 || rect.height < 1) continue;
+      // A small suffix next to a larger run can start more than half its
+      // own height lower. Touching runs with the same bottom still share
+      // the line. Require both edges to agree to one CSS layout unit.
+      const sameLine = previous && Math.abs(previous.bottom - rect.bottom) <= 1 / 64 &&
+        (Math.abs(previous.right - rect.left) <= 1 / 64 || Math.abs(previous.left - rect.right) <= 1 / 64);
+      previous = rect;
+      if (sameLine) { previousTop = rect.top; continue; }
       if (previousTop === undefined || Math.abs(rect.top - previousTop) > rect.height * .5) {
         offsets ??= Array.from(lineGraphemes.segment(node.data), segment => segment.index);
         let low = 0, high = offsets.length - 1, first = 0;

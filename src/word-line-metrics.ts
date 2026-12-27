@@ -316,11 +316,14 @@ function gridBorderAdjustment(p: HTMLElement, checked: Map<HTMLTableElement, boo
   if (uniform === undefined) {
     // A neighbouring heavier stroke can win collapsed-border conflict
     // resolution. Only use a single inferred width on a uniform grid.
+    // Check explicit row heights on the target row above. The pagination
+    // probe can append a fixed-height fragment to this table, and must
+    // not change the sum of the preceding rows' borders when doing so.
     uniform = getComputedStyle(table).borderCollapse === 'collapse' &&
       !table.querySelector('table,img:not(.ProseMirror-separator),[data-hwp-cell-line],[data-hwp-source-wrap]') &&
-      [...table.rows].every(row => !row.style.height && !row.hasAttribute('data-word-row-rule') &&
-        [...row.cells].every(c => c.rowSpan === 1 && !c.style.height && c.style.borderTopStyle === 'solid' &&
-          c.style.borderBottomStyle === 'solid' && c.style.borderTopWidth === '0.5pt' && c.style.borderBottomWidth === '0.5pt'));
+      [...table.rows].every(row => [...row.cells].every(c =>
+        c.rowSpan === 1 && !c.style.height && c.style.borderTopStyle === 'solid' &&
+        c.style.borderBottomStyle === 'solid' && c.style.borderTopWidth === '0.5pt' && c.style.borderBottomWidth === '0.5pt'));
     checked.set(table, uniform);
   }
   if (!uniform) return null;

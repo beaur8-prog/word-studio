@@ -259,7 +259,7 @@ test('source HWP terminal cells keep their compact last line when the recorded w
     host.style.cssText = 'position:absolute;top:0;left:0;padding:0;width:500px';
     document.body.append(host);
     try {
-      return ['unchanged', 'edited', 'resized', 'continued'].map(mode => {
+      return ['unchanged', 'merged', 'changed-grid', 'edited', 'resized', 'continued'].map(mode => {
         const painted = mode === 'edited' ? text.replace('m', 'x') : text;
         host.innerHTML = `<div class="print-page"><div class="print-content">
           <table style="width:84px;table-layout:fixed;border-collapse:collapse"><tbody><tr><td style="padding:0;border:0">
@@ -267,6 +267,16 @@ test('source HWP terminal cells keep their compact last line when the recorded w
             style="margin:0;font:16px/28px 'Courier New',monospace;overflow-wrap:anywhere"><span style="color:rgb(4, 10, 20)">${painted}</span></p>
           </td></tr></tbody></table></div></div>`;
         const paragraph = host.querySelector('p')!, cell = host.querySelector('td')!;
+        if (mode === 'merged' || mode === 'changed-grid') {
+          cell.colSpan = 2;
+          cell.setAttribute('colwidth', mode === 'merged' ? '42,42' : '43,41');
+          cell.closest('table')!.insertAdjacentHTML('afterbegin',
+            '<colgroup><col style="width:42px"><col style="width:42px"></colgroup>');
+          // The ordinary row establishes both fixed columns before the
+          // merged story. A changed split with the same total must fail.
+          cell.closest('tbody')!.insertAdjacentHTML('afterbegin',
+            '<tr><td style="height:1px;padding:0;border:0"></td><td style="height:1px;padding:0;border:0"></td></tr>');
+        }
         layoutHwpCellLines(host);
         if (mode === 'continued') paragraph.dataset.hwpCellContinuation = 'true';
         const geometry = () => [paragraph, cell, cell.parentElement!, cell.closest('table')!].map(el => {
@@ -285,7 +295,10 @@ test('source HWP terminal cells keep their compact last line when the recorded w
       });
     } finally { host.remove(); }
   });
-  const [unchanged, ...controls] = measured;
+  const [unchanged, merged, ...controls] = measured;
+  expect(merged.after.ends).toEqual([7, 14]);
+  expect(merged.after.geometry).toEqual(merged.before.geometry);
+  expect(merged.after.text).toBe(merged.before.text);
   expect(unchanged.before.ends).toEqual([8, 16]);
   expect(unchanged.before.prefix).toBe('abcdefghijklmnop');
   expect(unchanged.after.ends).toEqual([7, 14]);

@@ -236,3 +236,69 @@ test('reserve only a uniform downward heading reflection and preserve its origin
   });
   expect(result).toEqual([null, 17, null, null]);
 });
+
+test('a height-constrained final fragment keeps the earlier AutoFit row border corrections', async ({ page }) => {
+  await page.goto('/');
+  const results = await page.evaluate(async () => {
+    const { layoutWordLines } = await import('/src/word-line-metrics.ts');
+    const host = document.body.appendChild(document.createElement('div'));
+    host.className = 'tiptap print-content';
+    const row = '<tr><td style="border:.5pt solid black">' +
+      '<p data-word-paragraph-style="Normal" data-word-line-rule="auto" data-word-line="1" style="margin:0">A</p></td></tr>';
+    host.innerHTML = '<table data-word-table-layout="autofit" style="border-collapse:collapse"><tbody>' +
+      row.repeat(3) + '</tbody></table>';
+    try {
+      const table = host.querySelector('table')!;
+      const rows = table.rows;
+      const delta = 2 / 3 - parseFloat(getComputedStyle(rows[0].cells[0]).borderTopWidth);
+      const read = () => {
+        layoutWordLines(host);
+        return [...host.querySelectorAll('p')].map(p => parseFloat(p.style.getPropertyValue('--word-row-border-adjustment')) || 0);
+      };
+      const initial = read();
+      rows[2].style.height = '28px';
+      rows[2].dataset.wordRowSplit = 'allow';
+      const split = read();
+      rows[1].cells[0].style.borderTopWidth = '2pt';
+      const mixed = read();
+      return { delta, initial, split, mixed };
+    } finally { host.remove(); }
+  });
+  const { delta } = results;
+  expect(results.initial).toEqual([delta, delta, delta]);
+  expect(results.split).toEqual([delta, delta, 0]);
+  expect(results.mixed).toEqual([0, 0, 0]);
+});
+
+test('an adjoining smaller suffix is one line while the next row and hard break stay distinct', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { paragraphLineOffsets } = await import('/src/paragraph-fragments.ts');
+    const p = document.body.appendChild(document.createElement('p'));
+    p.style.cssText = 'position:absolute;top:10px;left:10px;white-space:pre;width:500px';
+    try {
+      p.innerHTML = '<span style="font:32px monospace">BIG</span>' +
+        '<span style="position:relative;font:10px monospace">tiny</span>';
+      const small = p.lastElementChild as HTMLElement;
+      const bounds = (node: Element) => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return range.getBoundingClientRect();
+      };
+      const big = bounds(p.firstElementChild!);
+      small.style.top = big.bottom - bounds(small).bottom + 'px';
+      const suffix = bounds(small);
+      const same = paragraphLineOffsets(p);
+      small.style.top = '0px';
+      small.style.display = 'block';
+      const next = paragraphLineOffsets(p);
+      small.style.display = 'inline';
+      small.before(document.createElement('br'));
+      return { same, next, manual: paragraphLineOffsets(p), drop: (suffix.top - big.top) / suffix.height };
+    } finally { p.remove(); }
+  });
+  expect(result.drop).toBeGreaterThan(.5);
+  expect(result.same).toEqual([]);
+  expect(result.next).toEqual([3]);
+  expect(result.manual).toEqual([4]);
+});

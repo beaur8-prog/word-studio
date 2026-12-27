@@ -153,6 +153,28 @@ function matchesRoundedCellMeasure(cell: HTMLTableCellElement, cellWidth: NonNul
   const column = table.querySelectorAll<HTMLTableColElement>(':scope > colgroup > col')[columnIndex];
   const roundedWidth = Math.round(cellWidth.outer);
   if (!column || column.span !== 1 || column.style.width !== `${roundedWidth}px`) return false;
+  return matchesRoundedGeometry(cell, cellWidth, cellBox, paragraphBox, roundedWidth);
+}
+
+// A merged last paragraph may span the whole table. Accept only a single
+// cell over the original sequence of fixed columns. The terminal ink and
+// all surrounding rectangles are still checked by tryWrap.
+function fullRowTerminal(cell: HTMLTableCellElement, width: NonNullable<HwpSourceWrap['cellWidth']>,
+  bounds: DOMRect, paragraph: DOMRect) {
+  const table = cell.closest('table');
+  if (cell.tagName !== 'TD' || cell.rowSpan !== 1 || cell.colSpan < 2 || cell.parentElement?.children.length !== 1 ||
+      !table || !fixedSingleLineTable(table) || getComputedStyle(table).borderCollapse !== 'collapse') return false;
+  const columns = table.querySelectorAll<HTMLTableColElement>(':scope > colgroup > col');
+  const sizes = cell.getAttribute('colwidth')?.split(',').map(Number);
+  if (!sizes || sizes.length !== cell.colSpan || columns.length !== cell.colSpan ||
+      sizes.some((size, i) => !Number.isInteger(size) || size <= 0 || columns[i].span !== 1 ||
+        columns[i].style.width !== size + 'px')) return false;
+  const total = sizes.reduce((sum, size) => sum + size, 0);
+  return total === Math.round(width.outer) && matchesRoundedGeometry(cell, width, bounds, paragraph, total);
+}
+
+function matchesRoundedGeometry(cell: HTMLTableCellElement, cellWidth: NonNullable<HwpSourceWrap['cellWidth']>,
+  cellBox: DOMRect, paragraphBox: DOMRect, roundedWidth: number) {
   // HWP stores the width before borders. The imported fixed grid rounds the
   // column, and collapsed borders occupy half their width inside the cell.
   const css = getComputedStyle(cell);
@@ -628,15 +650,37 @@ function measuredWindowsCell(p: HTMLElement, cell: HTMLTableCellElement, width: 
   const projected = width.text + cellBox.width - width.outer - border;
   if (Math.abs(projected - box.width) > precision &&
       !(width.outer >= 85 && Math.abs(projected + 1.5 - box.width) <= precision)) return;
-  const size = parseFloat(css.fontSize);
+  // An initial indent made of spaces can carry its own, smaller size.
+  // Measure the text size for both the imported and reopened paragraph.
+  const text = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+  while (text.nextNode() && !text.currentNode.textContent?.trim()) { /* Find the first visible run. */ }
+  const first = text.currentNode.parentElement;
+  if (!first || first === cell) return;
+  const visible = getComputedStyle(first);
+  if (visible.fontFamily !== css.fontFamily) return;
+  const size = parseFloat(visible.fontSize);
   const ctx = document.createElement('canvas').getContext('2d');
   if (!ctx || !Number.isFinite(size) || size <= 0) return;
-  ctx.font = css.fontSize + ' ' + css.fontFamily;
+  const font = visible.fontSize + ' ' + css.fontFamily;
+  ctx.font = font;
   const em = ctx.measureText('가').width, space = ctx.measureText(' ').width;
   if (!Number.isInteger(space) || em !== 2 * space || ctx.measureText('A').width !== space ||
       em < size - 1 / 64 || em > size * 1.1) return;
+  // The Windows synthetic bold strike can add a whole pixel to each
+  // glyph, including the half-width characters. HWP keeps its original
+  // advance. Verify both widths before accounting for that extra pixel.
+  ctx.font = '700 ' + font;
+  const synthetic = ctx.measureText('가').width === em + 1 && ctx.measureText(' ').width === space + 1 &&
+    ctx.measureText('A').width === space + 1;
+  const boldAddsPixel = (value: string) => {
+    if (!synthetic) return false;
+    ctx.font = font;
+    const regular = ctx.measureText(value).width;
+    ctx.font = '700 ' + font;
+    return ctx.measureText(value).width - regular === value.length;
+  };
   return { width: box.width, indent: Math.min(0, parseFloat(css.textIndent) || 0), size, family: css.fontFamily,
-    rounding: Math.max(0, em - size) };
+    rounding: Math.max(0, em - size), boldAddsPixel };
 }
 
 // Only take back excess advance on an overflowing stored line, bounded by
@@ -649,32 +693,37 @@ function fitWindowsCellLines(lines: HTMLElement[], measure: NonNullable<ReturnTy
     const excess = line.getBoundingClientRect().width - room;
     if (excess <= 0) continue;
     const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
-    const runs: { node: Text; base: number }[] = [];
-    let count = 0;
+    const runs: { node: Text; base: number; bold: boolean }[] = [];
+    let count = 0, boldCount = 0;
     while (walker.nextNode()) {
       const node = walker.currentNode as Text;
       if (!node.length) continue;
       const style = getComputedStyle(node.parentElement!);
+      if (!index && !count && /^ +$/.test(node.data) && parseFloat(style.fontSize) < measure.size) continue;
       if (style.fontFamily !== measure.family || parseFloat(style.fontSize) !== measure.size ||
           style.fontStyle !== 'normal' || style.transform !== 'none' ||
           /[\u0300-\u036f\ud800-\udfff]/.test(node.data)) return false;
       count += node.length;
-      runs.push({ node, base: parseFloat(style.letterSpacing) || 0 });
+      const bold = style.fontWeight === '700' && measure.boldAddsPixel(node.data);
+      if (bold) boldCount += node.length;
+      runs.push({ node, base: parseFloat(style.letterSpacing) || 0, bold });
     }
     if (!count) return false;
-    const delta = Math.min((excess + 1 / 32) / count, measure.rounding + 1 / 15);
+    const boldDelta = boldCount ? Math.min((excess + 1 / 32) / boldCount, 1) : 0;
+    const needed = Math.max(0, excess + 1 / 32 - boldDelta * boldCount);
+    const delta = Math.min(needed / count, measure.rounding + 1 / 15);
     // The HWP engine can also justify the spaces within a recorded line.
     // Leave at least a quarter em between words after tracking. A larger
     // change keeps the natural wrap instead of squeezing the glyphs.
-    const rest = Math.max(0, excess + 1 / 32 - delta * count);
-    const spaces = (line.textContent?.match(/ /g) ?? []).length;
+    const rest = Math.max(0, needed - delta * count);
+    const spaces = runs.reduce((n, run) => n + (run.node.data.match(/ /g)?.length ?? 0), 0);
     if (rest > 1 / 64 && !spaces) return false;
     const gap = rest > 1 / 64 ? rest / spaces : 0;
     if (gap && (gap > measure.size / 8 || runs.some(({ node, base }) =>
         node.data.includes(' ') && measure.size / 2 + base - delta - gap < measure.size / 4))) return false;
-    for (const { node, base } of runs) {
+    for (const { node, base, bold } of runs) {
       const span = document.createElement('span');
-      span.style.letterSpacing = `${base - delta}px`;
+      span.style.letterSpacing = `${base - delta - (bold ? boldDelta : 0)}px`;
       if (gap) span.style.wordSpacing = `${-gap}px`;
       node.replaceWith(span);
       span.append(node);
@@ -705,8 +754,11 @@ function tryWrap(paragraph: HTMLElement, reference: HwpSourceWrap, sourceBreaks:
   const bitmap = !fragment && !explicit && !columnCell && !column && reference.cellWidth &&
     parent instanceof HTMLTableCellElement && !preserveMatchingBreaks
     ? measuredWindowsCell(paragraph, parent, reference.cellWidth, parentBox, paragraphBox) : undefined;
-  if (bitmap) {
-    elements.push(parent.parentElement!, parent.closest('table')!);
+  const mergedTerminal = terminal && !explicit && !column && !columnCell && reference.cellWidth &&
+    parent instanceof HTMLTableCellElement && fullRowTerminal(parent, reference.cellWidth, parentBox, paragraphBox);
+  if (bitmap || mergedTerminal) {
+    elements.push(parent.parentElement!);
+    if (!terminal) elements.push(parent.closest('table')!);
   } else if (parent instanceof HTMLTableCellElement && parent.tagName === 'TD' && parent.rowSpan === 1 && parent.colSpan === 1 && reference.cellWidth) {
     const css = getComputedStyle(parent);
     const borders = (parseFloat(css.borderLeftWidth) || 0) + (parseFloat(css.borderRightWidth) || 0);
@@ -856,6 +908,18 @@ function tryWrap(paragraph: HTMLElement, reference: HwpSourceWrap, sourceBreaks:
     const terminalPlacement = hwpCellTerminalLayout(paragraph, font, advance, end);
     if (!terminalPlacement) { restore(); return false; }
     applyHwpCellTerminal(paragraph, terminalPlacement, advance, end);
+    // Negative tracking also applies after the last glyph. On a justified
+    // line this can push the actual ink into the right margin. Give that
+    // tracking back only at the end, before checking all ink bounds.
+    if (mergedTerminal && getComputedStyle(paragraph).textAlign === 'justify') {
+      for (const line of paragraph.querySelectorAll<HTMLElement>(':scope > [data-hwp-cell-prefix] > span')) {
+        let leaf: HTMLElement = line;
+        while (leaf.lastChild instanceof HTMLElement) leaf = leaf.lastChild;
+        const style = getComputedStyle(leaf);
+        const inset = -parseFloat(style.letterSpacing);
+        if (inset > 0 && inset <= parseFloat(style.fontSize) / 10) line.style.paddingInlineEnd = inset + 'px';
+      }
+    }
   }
   range.selectNodeContents(paragraph);
   const boxes = [...range.getClientRects()].filter(rect => rect.width > 0 && rect.height > 0);
@@ -872,7 +936,7 @@ function tryWrap(paragraph: HTMLElement, reference: HwpSourceWrap, sourceBreaks:
   // one Chromium layout unit beyond a collapsed border. Check actual ink
   // against the original cell. Never extend the vertical fit allowance.
   const roundedAdvance = crossesEnvelope && !explicit && !column && !columnCell && reference.cellWidth &&
-    parent instanceof HTMLTableCellElement && parent.closest('table[data-hwp-table-continuation]') &&
+    parent instanceof HTMLTableCellElement && (mergedTerminal || parent.closest('table[data-hwp-table-continuation]')) &&
     boxes.some(box => box.right > envelope.right) && boxes.every(box =>
       box.left >= envelope.left && box.top >= envelope.top && box.bottom <= envelope.bottom &&
       box.right <= envelope.right + 1 / 64) && horizontalInkFits(paragraph, range, terminalMetrics

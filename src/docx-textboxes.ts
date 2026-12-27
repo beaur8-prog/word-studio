@@ -134,8 +134,9 @@ function modernFrame(shape:Element,page:PageSettings,palette:Awaited<ReturnType<
  // Word stores a cached wp:extent as well as an optional percentage
  // size. Apply the latter to the whole unrotated group before positioning
  // its children, decorations, insets and square wrapping exclusion.
+ const cachedSize = { scale: 1, extra: 0 };
  const relativeSize = (vertical: boolean) => {
-  if (!grouped || !simpleHorizontalTransform || anchor?.localName !== 'anchor') return 1;
+  if (!grouped || !simpleHorizontalTransform || anchor?.localName !== 'anchor') return cachedSize;
   const axis = first(anchor, vertical ? 'sizeRelV' : 'sizeRelH');
   const pct = first(axis, vertical ? 'pctHeight' : 'pctWidth');
   const reference = axis?.getAttribute('relativeFrom');
@@ -143,19 +144,31 @@ function modernFrame(shape:Element,page:PageSettings,palette:Awaited<ReturnType<
   const extent = number(first(anchor, 'extent'), vertical ? 'cy' : 'cx') / EMU;
   if (axis?.namespaceURI !== WP14 || pct?.namespaceURI !== WP14 ||
       !Number.isInteger(value) || value <= 0 || value > 100000 || !(extent > 0) ||
-      (reference !== 'page' && reference !== 'margin')) return 1;
+      (reference !== 'page' && reference !== 'margin')) return cachedSize;
   const inset = vertical ? margins.top + margins.bottom : margins.left + margins.right;
   const basis = dimensions[vertical ? 1 : 0] - (reference === 'margin' ? inset * 96 / 25.4 : 0);
-  return basis > 0 ? (basis * value / 100000) / extent : 1;
+  const outer = basis * value / 100000;
+  // In a percentage-sized Word group the trailing effect extent is part
+  // of the outer size. Keep the outer size for alignment and wrapping,
+  // and scale only the artwork inside it. Do not infer an offset for a
+  // leading effect or a malformed extent from this trailing-only case.
+  const effects = first(anchor, 'effectExtent');
+  const leading = number(effects, vertical ? 't' : 'l');
+  const trailing = number(effects, vertical ? 'b' : 'r');
+  if (!(outer > 0) || leading !== 0 || !Number.isSafeInteger(trailing) || trailing < 0 ||
+      trailing / EMU >= outer || effects && effects.namespaceURI !== WP) return cachedSize;
+  const extra = trailing / EMU;
+  return { scale: (outer - extra) / extent, extra };
  };
- const horizontalScale = relativeSize(false), verticalScale = relativeSize(true);
- x *= horizontalScale; width *= horizontalScale; insetScale *= horizontalScale;
- y *= verticalScale; height *= verticalScale;
+ const relativeWidth = relativeSize(false), relativeHeight = relativeSize(true);
+ x *= relativeWidth.scale; width *= relativeWidth.scale; insetScale *= relativeWidth.scale;
+ y *= relativeHeight.scale; height *= relativeHeight.scale;
  const position=(name:string,vertical:boolean)=>{
   const p=anchorPosition(anchor,name),relative=p?.getAttribute('relativeFrom')||'page',axis=vertical?1:0;
   const start=(vertical?margins.top:margins.left)*96/25.4,end=(vertical?margins.bottom:margins.right)*96/25.4;
   const isMargin=['margin','column'].includes(relative),base=isMargin?start:0,available=dimensions[axis]-(isMargin?start+end:0);
-  const own=anchor ? number(first(anchor,'extent'),vertical?'cy':'cx')/EMU*(vertical?verticalScale:horizontalScale) : (vertical?height:width)/EMU;
+  const sized = vertical ? relativeHeight : relativeWidth;
+  const own=anchor ? number(first(anchor,'extent'),vertical?'cy':'cx')/EMU*sized.scale+sized.extra : (vertical?height:width)/EMU;
   const align=first(p,'align')?.textContent,pct=first(p,vertical?'pctPosVOffset':'pctPosHOffset');
   return {offset:pct ? base+available*Number(pct.textContent)/100000 : first(p,'posOffset') ? base+Number(first(p,'posOffset')!.textContent)/EMU : align==='center'?base+(available-own)/2 : ['right','bottom','outside'].includes(align||'')?base+available-own:base,relative};
  };
@@ -172,7 +185,8 @@ function modernFrame(shape:Element,page:PageSettings,palette:Awaited<ReturnType<
  const hAlign=first(anchorPosition(anchor,'positionH'),'align')?.textContent||'';
  const hReference=grouped?'page':['margin','column'].includes(hp.relative)?hp.relative as 'margin'|'column':'page';
  const frame:TextBoxFrame={width:width/EMU,height:height/EMU,x:hp.offset+x/EMU,y:vp.offset+y/EMU,position:anchor?.localName==='inline'?'inline':'floating',vertical:['paragraph','line'].includes(vp.relative)?'paragraph':'page',
-  wrapMargins:[number(anchor,'distT')/EMU,number(anchor,'distR')/EMU,number(anchor,'distB')/EMU,number(anchor,'distL')/EMU],
+  wrapMargins:[number(anchor,'distT')/EMU,number(anchor,'distR')/EMU + relativeWidth.extra,
+    number(anchor,'distB')/EMU + relativeHeight.extra,number(anchor,'distL')/EMU],
   padding:[number(properties,'tIns',45720)/EMU,number(properties,'rIns',91440)/EMU,number(properties,'bIns',45720)/EMU,number(properties,'lIns',91440)/EMU],
   align:properties?.getAttribute('anchor')==='ctr'?'center':properties?.getAttribute('anchor')==='b'?'bottom':'top',
   shape:kind === 'homePlate' || kind === 'roundRect' ? kind : 'rect',

@@ -778,6 +778,11 @@ button:hover:not(:disabled) {
 .tiptap p[data-hwp-editor-intact-tail] > span:last-child { word-break: keep-all; }
 /* Imported Word body paragraphs keep trailing spaces on a filled line. */
 .tiptap p[data-word-hanging-spaces] { white-space: pre-wrap; }
+/* A page fragment is the middle of a justified paragraph. The final
+   fragment keeps normal last-line alignment. */
+.tiptap p[data-word-spacing-fit][data-print-soft-end] {
+  text-align-last: justify;
+}
 .tiptap p[data-word-spacing-fit] {
   white-space: pre-wrap;
   font-kerning: none;
