@@ -1,5 +1,28 @@
 # HWP reader fixtures
 
+## 네 플랫폼 조판 비교
+
+[Mac에서 시작하는 절차와 Windows 측정값](../../../doc/CROSS_PLATFORM_LAYOUT.md) · [64개 파일 목록과 출처](layout-corpus.json) · [Windows HWP 결과](windows-layout.json) · [Windows DOCX 결과](windows-docx-layout.json)
+
+이 디렉터리의 기존 7개와 [public/](public/)의 공개 원본 57개를 합쳐 HWP 42개, HWPX 22개다. 앱에 포함하지 않는다. 별도로 만든 개인 계약서나 갱신 문서는 넣지 않았다. 저장소 루트에서 다음 명령을 사용한다.
+
+```sh
+node scripts/hwp-layout-corpus.cjs --verify
+node scripts/hwp-layout-corpus.cjs --quick
+node scripts/hwp-layout-corpus.cjs --all --compare-windows
+```
+
+첫 명령은 브라우저나 네트워크 없이 파일 크기, SHA-256, 중복과 누락을 확인한다. 다음 두 명령은 의존성과 로컬 Chrome이 필요하다. 측정 결과는 Git에서 제외된 `.cache/hwp-layout/`에 남긴다.
+
+- 변환할 61개는 원본 뷰어 합계 1,169쪽이다. 같은 제목의 HWP와 HWPX도 바이트와 쪽수가 다를 수 있으므로 목록의 각 파일을 독립적으로 검사한다.
+- `public/12-encrypted.hwp`의 실제 시작 문자열은 `HWP Document File V3.0`이다. 이 표본은 HWP 5.x 헤더 검사에서 거부된다. 파일명만 보고 암호 처리 성공으로 집계하지 않는다.
+- `public/kisa-iot.hwp`와 `public/moj-lease-zh.hwp`는 원본 읽기를 허용하고 변경 추적 때문에 편집 변환은 차단한다. 다른 오류로 실패하면 시험을 통과하지 못한다.
+- `03-health-duties.hwp`는 `public/03-health-table.hwp`와 SHA-256이 같아 한 번만 보관한다. `layout-corpus.json`의 `aliases`로 이전 목록을 대조할 수 있다.
+- 출처는 [Windows 입력 목록](../../../scripts/windows-qa/public-sources.json), [정부 문서 목록](../../../HWP_GOVERNMENT_SOURCE_MANIFEST.json), [읽기 표본](../../hwp-samples.json), [변환 표본](../../hwp-conversion-samples.json), 법무부 [주택임대차 표준계약서](https://www.moj.go.kr/bbs/moj/118/564974/artclView.do)와 [외국어 번역본](https://www.moj.go.kr/bbs/moj/118/604192/artclView.do)이다. 파일별 게시처와 원본 주소는 목록에 기록했다. RHWP 표본은 [해당 리비전](https://github.com/edwardkim/rhwp/tree/1a76570e833917d15817415a53c09ad61ab3203f/samples)과 [라이선스](../../../vendor/rhwp-core/LICENSE)를 참고한다.
+- 원본 문서의 권리와 이용 조건은 각 제공처를 따른다. 일반 DOCX 10개와 기준 PDF는 이 폴더에 배포하지 않는다. `windows-docx-layout.json`에는 기존 Word 웹판 기준 쪽수와 Word Studio의 측정값이 있다.
+
+## Existing and generated fixtures
+
 Large conversion fixtures are generated at test time by `tests/large-hwp-fixture.cjs`.
 Three incompressible PNGs create real ~21 MB HWP/HWPX files whose editable HTML
 exceeds the former 24 MiB cap. A separate ~21 MB PNG covers individual-picture
@@ -13,7 +36,7 @@ continuous scrolling, direct seeking and text-only search with bounded SVG paint
 
 `reader.hwp` is a synthetic text/table document created with @rhwp/core 0.8.7. `reader.hwpx` uses the format/style shell of the upstream MIT-licensed `samples/표-텍스트.hwpx`, with all document text replaced by synthetic test strings and scripts/previews removed.
 
-Source and exact upstream revision: see the matching entry in `tests/hwp-samples.json`. Other public samples are downloaded into the ignored `analysis/hwp-validation/` directory, not distributed with the app.
+Source and exact upstream revision: see the matching entry in `tests/hwp-samples.json`. Legacy checks may populate the ignored `analysis/hwp-validation/` directory. The public comparison inputs under `public/` are test data only.
 
 RHWP copyright (c) 2025-2026 Edward Kim. MIT license: https://github.com/edwardkim/rhwp/blob/main/LICENSE
 

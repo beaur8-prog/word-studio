@@ -1,0 +1,264 @@
+{
+  "version": 1,
+  "startedUtc": "2026-12-27T05:57:54.657Z",
+  "sourceTree": "5a942b2aaa9619501d2d69969dc0276edd44b934",
+  "platform": "win32",
+  "arch": "x64",
+  "os": "10.0.26300",
+  "cpu": "11th Gen Intel(R) Core(TM) i5-1135G7 @ 2.40GHz",
+  "ramGiB": 16,
+  "node": "v24.22.3",
+  "browser": "159.0.8154.113",
+  "documents": [
+    {
+      "file": "01-body.docx",
+      "sha256": "5bd1e50381c1c1d18b7855789bf579662cbc7e171fa117781d9c4a67967e75a8",
+      "result": "docx",
+      "timingsMs": {
+        "open": 113,
+        "print": 53,
+        "printProbe": 3,
+        "save": 56,
+        "reopen": 132,
+        "reprint": 32,
+        "reprintProbe": 3
+      },
+      "before": [
+        {"text":"6b426ba3795fad0257304064a3c62abff18a8c3024372f97cf90859f017e061f","rows":0,"images":0,"lines":"a88e04a412d92e259c23d1cc8c041dc32b9d87b43fc48f881c1f938f7035d4a3"}
+      ],
+      "after": [
+        {"text":"6b426ba3795fad0257304064a3c62abff18a8c3024372f97cf90859f017e061f","rows":0,"images":0,"lines":"a88e04a412d92e259c23d1cc8c041dc32b9d87b43fc48f881c1f938f7035d4a3"}
+      ],
+      "wordWebPages": 1
+    },
+    {
+      "file": "02-tables.docx",
+      "sha256": "f724ffb96b922a9d72ef56f175cb09d8de806ffaee7cfa58ed3e9180f3578ed3",
+      "result": "docx",
+      "timingsMs": {
+        "open": 653,
+        "print": 532,
+        "printProbe": 11,
+        "save": 268,
+        "reopen": 484,
+        "reprint": 360,
+        "reprintProbe": 14
+      },
+      "before": [
+        {"text":"25dd40a36d501c42660f3b6dbd0c034a1a8ddd0dc3333b699ab9bb908221d7ec","rows":0,"images":0,"lines":"bae25dd31b47fbb89a3bf73c39274a63f2cf12bbeaf84e838bcedec82254447d"},
+        {"text":"bb196380bb7e158bb894abb99209f43f727bdc6d45b338629aa73740f522d941","rows":0,"images":0,"lines":"9de2b17e4599514bb995ca34cd9d2b15c316e9485d6b783a8f6cae84e873ca7d"},
+        {"text":"3e41c2bd05667a9be9563a99f7bb161588edbec4a578e241720b1c6ae0988ff4","rows":0,"images":0,"lines":"0ffebdaf81c2889d60ccc1c5751af58051f5cb7d49aead7d19046a535afd46d0"},
+        {"text":"b6838fc5bd98aef61d006e1d59e4be2af4538df104315f8f3e992dbdf8cfec4d","rows":0,"images":0,"lines":"cdae3d567d23d92e95bba391ae546f1e89069ac2458c74296ccad340c6b6f706"},
+        {"text":"d533d377572690fc3801aa62ba8dea877989dcffe6b565d3b56252d375c60f7b","rows":3,"images":0,"lines":"e5b6ec2942738b9d2f17a3601be0814990eb2832a953c8e14d18ba3e3a6fe1e6"},
+        {"text":"691cc189c69268ad2f92b0fd969bfc63029f1e469de315623e61aef5ce37a9f5","rows":0,"images":0,"lines":"31b0a54d4336f109fa3e42023300f69c8f232e4f07cb326104d30f479a4a6a43"},
+        {"text":"5bf1f6c397af38bc7e67956fe8f4ba36d2eea688f40d9d3561f813df4229ae92","rows":21,"images":0,"lines":"1cbe2989d56e2c277f1cc00fe3f7022ecbf3a7f26362d345e10845c4d289715d"}
+      ],
+      "after": [
+        {"text":"25dd40a36d501c42660f3b6dbd0c034a1a8ddd0dc3333b699ab9bb908221d7ec","rows":0,"images":0,"lines":"bae25dd31b47fbb89a3bf73c39274a63f2cf12bbeaf84e838bcedec82254447d"},
+        {"text":"bb196380bb7e158bb894abb99209f43f727bdc6d45b338629aa73740f522d941","rows":0,"images":0,"lines":"9de2b17e4599514bb995ca34cd9d2b15c316e9485d6b783a8f6cae84e873ca7d"},
+        {"text":"3e41c2bd05667a9be9563a99f7bb161588edbec4a578e241720b1c6ae0988ff4","rows":0,"images":0,"lines":"0ffebdaf81c2889d60ccc1c5751af58051f5cb7d49aead7d19046a535afd46d0"},
+        {"text":"b6838fc5bd98aef61d006e1d59e4be2af4538df104315f8f3e992dbdf8cfec4d","rows":0,"images":0,"lines":"cdae3d567d23d92e95bba391ae546f1e89069ac2458c74296ccad340c6b6f706"},
+        {"text":"d533d377572690fc3801aa62ba8dea877989dcffe6b565d3b56252d375c60f7b","rows":3,"images":0,"lines":"e5b6ec2942738b9d2f17a3601be0814990eb2832a953c8e14d18ba3e3a6fe1e6"},
+        {"text":"691cc189c69268ad2f92b0fd969bfc63029f1e469de315623e61aef5ce37a9f5","rows":0,"images":0,"lines":"31b0a54d4336f109fa3e42023300f69c8f232e4f07cb326104d30f479a4a6a43"},
+        {"text":"5bf1f6c397af38bc7e67956fe8f4ba36d2eea688f40d9d3561f813df4229ae92","rows":21,"images":0,"lines":"1cbe2989d56e2c277f1cc00fe3f7022ecbf3a7f26362d345e10845c4d289715d"}
+      ],
+      "wordWebPages": 7
+    },
+    {
+      "file": "03-floating.docx",
+      "sha256": "c0bed46c4da5e88f8809e1ef8c4fa0c3d0e3f07094e1429fa39697586195d8c2",
+      "result": "docx",
+      "timingsMs": {
+        "open": 313,
+        "print": 418,
+        "printProbe": 8,
+        "save": 181,
+        "reopen": 169,
+        "reprint": 638,
+        "reprintProbe": 5
+      },
+      "before": [
+        {"text":"74f1691610c6c05416c13e65fe806b170440df568e6568b8a41fcd7c1586ceb5","rows":0,"images":0,"lines":"0f01c321c2a750d9da7af771d936b665f78ca8b2c4006d10378a461f00da8958"},
+        {"text":"65c039eff7ef724d0358a95905c89505e9446370bb476998c37b479cd1c1e240","rows":0,"images":0,"lines":"c1a99485043a984a039475fed7ca1ada7db1311d7ad80de979b33b1eaf29c61d"}
+      ],
+      "after": [
+        {"text":"74f1691610c6c05416c13e65fe806b170440df568e6568b8a41fcd7c1586ceb5","rows":0,"images":0,"lines":"0f01c321c2a750d9da7af771d936b665f78ca8b2c4006d10378a461f00da8958"},
+        {"text":"65c039eff7ef724d0358a95905c89505e9446370bb476998c37b479cd1c1e240","rows":0,"images":0,"lines":"c1a99485043a984a039475fed7ca1ada7db1311d7ad80de979b33b1eaf29c61d"}
+      ],
+      "wordWebPages": 2
+    },
+    {
+      "file": "04-nested.docx",
+      "sha256": "15fa3e772dbb7b5a12179dff85b40a4568b55ab317d4dbac789e15af71caa3d2",
+      "result": "docx",
+      "timingsMs": {
+        "open": 155,
+        "print": 109,
+        "printProbe": 4,
+        "save": 97,
+        "reopen": 201,
+        "reprint": 52,
+        "reprintProbe": 2
+      },
+      "before": [
+        {"text":"6bdaa9adb37ca1294fbab88a3d39c3e679c784a773e75bff35cbce670bd804c5","rows":17,"images":0,"lines":"bb0c7b5355ebf917b94040f3013b4ce2942c96c75a73e5333c821000e18b1a12"}
+      ],
+      "after": [
+        {"text":"6bdaa9adb37ca1294fbab88a3d39c3e679c784a773e75bff35cbce670bd804c5","rows":17,"images":0,"lines":"bb0c7b5355ebf917b94040f3013b4ce2942c96c75a73e5333c821000e18b1a12"}
+      ],
+      "wordWebPages": 1
+    },
+    {
+      "file": "05-styles.docx",
+      "sha256": "beb0875c1247b4171f1eca5ea7e850aece6e326cb373867a5e0550da5c6f8ba7",
+      "result": "docx",
+      "timingsMs": {
+        "open": 338,
+        "print": 198,
+        "printProbe": 6,
+        "save": 194,
+        "reopen": 175,
+        "reprint": 63,
+        "reprintProbe": 4
+      },
+      "before": [
+        {"text":"d892f30d28b052bb47520be904cfa07498d25179d04201e08b91829e0238b544","rows":0,"images":0,"lines":"9a4c8f0f609544957882bae296dcd5fd4ec9359df932d2fa4813cbe89d7f4041"},
+        {"text":"e6d7c91a70788e8e39f09ce9d9b4f09d98df9973ce2cc7a1713bf6d8608a289a","rows":0,"images":0,"lines":"fb26507a420d51d50a923d0a0d5000065ad0a672df248537ebfc86e0b554bfa6"}
+      ],
+      "after": [
+        {"text":"d892f30d28b052bb47520be904cfa07498d25179d04201e08b91829e0238b544","rows":0,"images":0,"lines":"9a4c8f0f609544957882bae296dcd5fd4ec9359df932d2fa4813cbe89d7f4041"},
+        {"text":"e6d7c91a70788e8e39f09ce9d9b4f09d98df9973ce2cc7a1713bf6d8608a289a","rows":0,"images":0,"lines":"fb26507a420d51d50a923d0a0d5000065ad0a672df248537ebfc86e0b554bfa6"}
+      ],
+      "wordWebPages": 2
+    },
+    {
+      "file": "06-long-body.docx",
+      "sha256": "f28bea7272ec9438d4d688e555a2912b655bb50d0e5a63ffe54f82c4d460651a",
+      "result": "docx",
+      "timingsMs": {
+        "open": 555,
+        "print": 460,
+        "printProbe": 20,
+        "save": 257,
+        "reopen": 373,
+        "reprint": 354,
+        "reprintProbe": 24
+      },
+      "before": [
+        {"text":"1b86bb7a8862d7fd15c7dff690d3604c68327b2c62b7ea35c9a4aa001d6d57b8","rows":0,"images":0,"lines":"15a2b2d001c0b713ff433a39562010bb790dd705e6977c5265f13a84a4e1a10d"},
+        {"text":"af3147658bbd3061714e6bf0a475cd84d7fa483d36303223159add3caf362a80","rows":0,"images":0,"lines":"67c59dcc3f81125e96743aab2af43c6c72e1b76140487c4d25094c792b8abd99"},
+        {"text":"651bd37b4c85e7bcc000670f4c48f785471209222cb69a3be605b7d2f6bb5486","rows":0,"images":0,"lines":"ccc2360da303ceecde3fb93849745a0ec59f8492468eb70a8f90b34196ebafd2"},
+        {"text":"5fb9087eb4a17526c3d818b5d5ecb6eafe79c99664b676dc51f6aaa4f9b32f25","rows":0,"images":0,"lines":"9df48a24572a4b26dc454b1079ef47467f2e70f55d3c99fc900f2ea1c454052f"},
+        {"text":"86a81ce76e52fba3fdd306989bc2a6580d59c71982bca1b9aab812ed1b2157b2","rows":0,"images":0,"lines":"2721f78c7d5e0bbca107bdb000a9629bc5a85ea72384e64cbe091c98b2cb86ed"},
+        {"text":"8e2de2fd8b4dc1c15d1cec08c965f65bd1893e46fdafa0adad8efcd606ee3f12","rows":0,"images":0,"lines":"47325467a394741c6d29a0928713e65d4775be4bbaee7fa08eac8c3a7b482733"},
+        {"text":"4e6b7186f2f12e9230c90ac9a00e9ce4193a17b3cfa29a0661ec5b6a84a24286","rows":0,"images":0,"lines":"96eb7065f408221b3a7170ee267bc4063724a44fc2aa1c0aadcb6e9732331b95"},
+        {"text":"c2f618def8447d9b3f53fb152a3fbbd87448e4f613ec0748a67761307de10770","rows":0,"images":0,"lines":"100cdc5d33088c5f26fd26ce9b1229d3ddf26a4736c16ac54ac9082e9827ca0c"},
+        {"text":"1c07258060d604b50bd5fa04cf96f58126b9c6c59c9b890c6ff5dc4489b03767","rows":0,"images":0,"lines":"cfa361581ea58222cbbaa37c50ffe30e35034119d461bc28561e9823a2713a07"}
+      ],
+      "after": [
+        {"text":"1b86bb7a8862d7fd15c7dff690d3604c68327b2c62b7ea35c9a4aa001d6d57b8","rows":0,"images":0,"lines":"15a2b2d001c0b713ff433a39562010bb790dd705e6977c5265f13a84a4e1a10d"},
+        {"text":"af3147658bbd3061714e6bf0a475cd84d7fa483d36303223159add3caf362a80","rows":0,"images":0,"lines":"67c59dcc3f81125e96743aab2af43c6c72e1b76140487c4d25094c792b8abd99"},
+        {"text":"651bd37b4c85e7bcc000670f4c48f785471209222cb69a3be605b7d2f6bb5486","rows":0,"images":0,"lines":"ccc2360da303ceecde3fb93849745a0ec59f8492468eb70a8f90b34196ebafd2"},
+        {"text":"5fb9087eb4a17526c3d818b5d5ecb6eafe79c99664b676dc51f6aaa4f9b32f25","rows":0,"images":0,"lines":"9df48a24572a4b26dc454b1079ef47467f2e70f55d3c99fc900f2ea1c454052f"},
+        {"text":"86a81ce76e52fba3fdd306989bc2a6580d59c71982bca1b9aab812ed1b2157b2","rows":0,"images":0,"lines":"2721f78c7d5e0bbca107bdb000a9629bc5a85ea72384e64cbe091c98b2cb86ed"},
+        {"text":"8e2de2fd8b4dc1c15d1cec08c965f65bd1893e46fdafa0adad8efcd606ee3f12","rows":0,"images":0,"lines":"47325467a394741c6d29a0928713e65d4775be4bbaee7fa08eac8c3a7b482733"},
+        {"text":"4e6b7186f2f12e9230c90ac9a00e9ce4193a17b3cfa29a0661ec5b6a84a24286","rows":0,"images":0,"lines":"96eb7065f408221b3a7170ee267bc4063724a44fc2aa1c0aadcb6e9732331b95"},
+        {"text":"c2f618def8447d9b3f53fb152a3fbbd87448e4f613ec0748a67761307de10770","rows":0,"images":0,"lines":"100cdc5d33088c5f26fd26ce9b1229d3ddf26a4736c16ac54ac9082e9827ca0c"},
+        {"text":"1c07258060d604b50bd5fa04cf96f58126b9c6c59c9b890c6ff5dc4489b03767","rows":0,"images":0,"lines":"cfa361581ea58222cbbaa37c50ffe30e35034119d461bc28561e9823a2713a07"}
+      ],
+      "wordWebPages": 9
+    },
+    {
+      "file": "07-characters.docx",
+      "sha256": "b76a0d8042a2b1bfd828e3dc7951caaa159ce40f43df10a72d75d07b42e6b699",
+      "result": "docx",
+      "timingsMs": {
+        "open": 364,
+        "print": 263,
+        "printProbe": 7,
+        "save": 154,
+        "reopen": 241,
+        "reprint": 145,
+        "reprintProbe": 8
+      },
+      "before": [
+        {"text":"f2538e0955a943e5366ad0ad54c158d8e0f06fc16c727f0536b4757cb70a3d42","rows":0,"images":0,"lines":"7ca202e6d3213188f05e9b6c577920a9322c7f6794f747b384e11b3de108a594"},
+        {"text":"b3e8fac15bec121ba82913e779e196f01d92b82f111681adeeeb55a62c27ab4d","rows":0,"images":0,"lines":"3e0e8c39c72ae5ecfc5681eef074ad8f651458cd3544887378c378618dffdaa8"},
+        {"text":"5bda1188b21f36401ada85fb52b8e198b95f1d2c209045b82b6d8745de79266f","rows":0,"images":0,"lines":"4d6a17b793e4c73e5a70ed1e96197d14308facb26090b52648b4bfa46314a60e"},
+        {"text":"cf620cf9f9700aa7be84bc919c8a904ddbb4ec70cbba3c303461d75dffa1ee84","rows":0,"images":0,"lines":"8e4d2bf6fd728d1db865a4b1c3233807418d1d4abc11070fe90e094b8baddbed"}
+      ],
+      "after": [
+        {"text":"f2538e0955a943e5366ad0ad54c158d8e0f06fc16c727f0536b4757cb70a3d42","rows":0,"images":0,"lines":"7ca202e6d3213188f05e9b6c577920a9322c7f6794f747b384e11b3de108a594"},
+        {"text":"b3e8fac15bec121ba82913e779e196f01d92b82f111681adeeeb55a62c27ab4d","rows":0,"images":0,"lines":"3e0e8c39c72ae5ecfc5681eef074ad8f651458cd3544887378c378618dffdaa8"},
+        {"text":"5bda1188b21f36401ada85fb52b8e198b95f1d2c209045b82b6d8745de79266f","rows":0,"images":0,"lines":"4d6a17b793e4c73e5a70ed1e96197d14308facb26090b52648b4bfa46314a60e"},
+        {"text":"cf620cf9f9700aa7be84bc919c8a904ddbb4ec70cbba3c303461d75dffa1ee84","rows":0,"images":0,"lines":"8e4d2bf6fd728d1db865a4b1c3233807418d1d4abc11070fe90e094b8baddbed"}
+      ],
+      "wordWebPages": 4
+    },
+    {
+      "file": "08-small-table.docx",
+      "sha256": "7bd01eb80a18462c1d14ee17273085285db566c448948fac3acc816b7cf46c2c",
+      "result": "docx",
+      "timingsMs": {
+        "open": 188,
+        "print": 153,
+        "printProbe": 8,
+        "save": 91,
+        "reopen": 218,
+        "reprint": 113,
+        "reprintProbe": 4
+      },
+      "before": [
+        {"text":"bbec83ea1a2978e76db2ca1b9f036c3d4ddd23adda2badd747dd88cd1a484617","rows":14,"images":0,"lines":"c37a119b991bc4ad148fe04e251b7bf2324f21475aaa36bc6e16de92183916ae"}
+      ],
+      "after": [
+        {"text":"bbec83ea1a2978e76db2ca1b9f036c3d4ddd23adda2badd747dd88cd1a484617","rows":14,"images":0,"lines":"c37a119b991bc4ad148fe04e251b7bf2324f21475aaa36bc6e16de92183916ae"}
+      ],
+      "wordWebPages": 1
+    },
+    {
+      "file": "09-theme.docx",
+      "sha256": "596b0d7ff68f3dc6b11722be53f1cf410162860a3fc2c45d27c436a464c1ef32",
+      "result": "docx",
+      "timingsMs": {
+        "open": 478,
+        "print": 95,
+        "printProbe": 4,
+        "save": 124,
+        "reopen": 187,
+        "reprint": 48,
+        "reprintProbe": 5
+      },
+      "before": [
+        {"text":"bf94a47105098501cb263aad8e1467ca056b32c4934fe3dd4f05c36c830a6770","rows":0,"images":0,"lines":"f297dbf7166b3ad2de3eee9d7649c9e06966e27bb924779522a0c00387f661d1"},
+        {"text":"9103e18a1058efc63f7a47927ebf1ed4a53b58e55ee664dfa65817cb0b24d37c","rows":0,"images":0,"lines":"8d1d38816cf1159b78dd461d742c09f4f1163931f7fa6ba0691cd86e8d41ab98"}
+      ],
+      "after": [
+        {"text":"bf94a47105098501cb263aad8e1467ca056b32c4934fe3dd4f05c36c830a6770","rows":0,"images":0,"lines":"f297dbf7166b3ad2de3eee9d7649c9e06966e27bb924779522a0c00387f661d1"},
+        {"text":"9103e18a1058efc63f7a47927ebf1ed4a53b58e55ee664dfa65817cb0b24d37c","rows":0,"images":0,"lines":"8d1d38816cf1159b78dd461d742c09f4f1163931f7fa6ba0691cd86e8d41ab98"}
+      ],
+      "wordWebPages": 2
+    },
+    {
+      "file": "10-references.docx",
+      "sha256": "6ae6688971eac742a198f6a66433770105d3713b0e4c220ce30955394a3ea594",
+      "result": "docx",
+      "timingsMs": {
+        "open": 336,
+        "print": 206,
+        "printProbe": 5,
+        "save": 221,
+        "reopen": 165,
+        "reprint": 189,
+        "reprintProbe": 5
+      },
+      "before": [
+        {"text":"3c1b22dbd57b01c070077e77a9633aad3d926258b7fa4a2dfc56fdc5cd23dc38","rows":0,"images":2,"lines":"3190ff3a6123637c86d01e927a77c5af4c50063373ed943e4f1017304bed468b"}
+      ],
+      "after": [
+        {"text":"3c1b22dbd57b01c070077e77a9633aad3d926258b7fa4a2dfc56fdc5cd23dc38","rows":0,"images":2,"lines":"3190ff3a6123637c86d01e927a77c5af4c50063373ed943e4f1017304bed468b"}
+      ],
+      "wordWebPages": 1
+    }
+  ]
+}
