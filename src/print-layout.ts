@@ -16,6 +16,7 @@ import { authoredMergedCuts, measuredMergedCut, visibleMergedCut } from './hwp-m
 import { activeHwpTableOverhang, firstTableOverhang, matchesHwpTableFragment, nativeOverhangOriginAttribute, parseHwpTableContinuation, visibleHwpTableOverhang } from './hwp-table-continuation';
 import { hwpKeptTablePage, hwpTableTopGap } from './table-anchor-data';
 import { layoutHwpRepeatedHeaderEdge, layoutHwpCenteredTableBorders, tableBorderFits } from './hwp-centered-table-borders';
+import { layoutKoreanWordAdvances } from './word-korean-advances';
 import { layoutWordCellSpacing } from './word-cell-spacing';
 import { layoutWordAutoFitTables } from './word-table-autofit';
 import { preparePrintFonts, type PrintFontRequest } from './print-fonts';
@@ -1176,6 +1177,7 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
     }
     signal?.throwIfAborted();
     layoutHwpBottomTableLines(host);
+    if (!wrappingAnchors) layoutKoreanWordAdvances(host);
     positionPaperImagesInPrintColumns(host);
     if (wordLayout.nativeDesktop) {
       for (const group of host.querySelectorAll<HTMLElement>('.print-content > [data-column-count]:only-child')) {

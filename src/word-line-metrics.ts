@@ -1,4 +1,5 @@
 import { calibriBulletRise, nativeWordAutoHeight, wordBodyAdvance, nativeWordSymbolRise, resetWordNativeMetrics } from './word-native-metrics';
+import { wordKoreanAdvances, wordSerifAdvance } from './word-korean-advances';
 import { dispatchLayoutDecorations } from './editor-layout-decorations';
 import { parseTabStops } from './document-tabs';
 import { wordJustificationCandidate } from './word-justification';
@@ -470,6 +471,16 @@ export const WordLineMetrics = Extension.create({
           if (!node.attrs.wordLineRule) return;
           const dom = view.nodeDOM(pos);
           if (!(dom instanceof HTMLElement)) return;
+          if (node.attrs.wordLineRule === 'exact' && !wrappingAnchors && node.type.name === 'paragraph' &&
+              isOrdinaryWordBodyParagraph(dom, view.dom) && node.content.size === dom.textContent?.length) {
+            const advances = wordKoreanAdvances(dom);
+            if (advances) for (const { from, to, style } of advances) {
+              decorations.push(Decoration.inline(pos + 1 + from, pos + 1 + to, {
+                nodeName: 'span', [wordSerifAdvance]: 'true', style,
+              }));
+              values.push(`${pos}:serif:${from}:${to}:${style}`);
+            }
+          }
           if (wordLayout?.wordHangingSpaces && wordJustificationCandidate(dom) && isOrdinaryWordBodyParagraph(dom, view.dom, true)) {
             const mode = wordLayout.wordHyphenateEnglish ? 'en-US' : 'latin';
             decorations.push(Decoration.node(pos, pos + node.nodeSize, { 'data-word-justify': mode }));
