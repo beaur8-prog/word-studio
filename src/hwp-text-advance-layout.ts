@@ -43,7 +43,7 @@ type InlineAdjustment = { text: Text; from: number; to: number; style: string; h
 function advanceStyle(hangul: boolean, value: number) {
   return `${hangul ? 'letter' : 'word'}-spacing:${value}px`;
 }
-type ParagraphAdjustment = { paragraph: HTMLElement; runs: InlineAdjustment[] };
+type ParagraphAdjustment = { paragraph: HTMLElement; runs: InlineAdjustment[]; singleBitmap?: boolean };
 
 export function hwpSourceAdvanceParagraph(paragraph: HTMLElement, allowPrintFragment = false, allowPrintTerminal = false) {
   return paragraph.matches(paragraphs) && !paragraph.querySelector('span[style*="--word-character-scale"]') &&
@@ -83,18 +83,26 @@ function createAdvanceMeasurements() {
   function collect(selected: ReturnType<typeof candidateText>, availability: ReadonlyMap<string, boolean>) {
     if (!selected.length) return [];
     const programs = new Map<HTMLElement, InlineAdjustment[]>();
+    const single = new Set<HTMLElement>();
     try {
       for (const { paragraph, text, css, family } of selected) {
         // The installed Windows bitmap cut snaps a whole Hangul glyph
         // to an even pixel count. Its Latin characters occupy half that
-        // width. Restrict corrections to unchanged HWP text with measured
-        // source breaks, never to ordinary DOCX text or a substituted face.
+        // width. Use recorded breaks when available. Without them, only
+        // reduce excess advance in a fixed, already single-line HWP cell.
+        // Neither editor nor print may introduce a new line here.
         const bitmap = family === '돋움체';
+        const singleBitmap = bitmap && !paragraph.hasAttribute(hwpSourceWrapAttribute);
+        const bold = singleBitmap && css.fontWeight === '700';
         if (bitmap) {
           if (!useWindowsHwpMetrics() || availability.get(family) !== false ||
-              !paragraph.closest('td') || css.fontWeight !== '400' || css.fontStyle !== 'normal') continue;
+              !paragraph.closest('td') || (!bold && css.fontWeight !== '400') || css.fontStyle !== 'normal') continue;
           const record = parseHwpSourceWrap(paragraph.getAttribute(hwpSourceWrapAttribute));
-          if (!record || record.ends.length < 2 || record.fingerprint !== hwpWrapFingerprint(paragraph.textContent ?? '')) continue;
+          if (record) {
+            if (record.ends.length < 2 || record.fingerprint !== hwpWrapFingerprint(paragraph.textContent ?? '')) continue;
+          } else if (!singleBitmap || !paragraph.hasAttribute('data-exact-line-height') ||
+              !paragraph.matches('td > p') || paragraph.closest('table')?.dataset.wordTableLayout !== 'fixed' ||
+              !/[가-힣]/.test(paragraph.textContent || '')) continue;
         } else if (!availability.get(family)) continue;
         const size = parseFloat(css.fontSize);
         if (!(size > 0) || !['normal', '0px'].includes(css.wordSpacing)) continue;
@@ -111,15 +119,23 @@ function createAdvanceMeasurements() {
           measured = { hangul, space: sample.getBoundingClientRect().width / 8 };
           measurements.set(key, measured);
         }
-        if (bitmap && (Math.abs(measured.hangul - measured.space * 2) > 1 / 64 ||
-            !Number.isInteger(measured.space) || Math.abs(size - measured.hangul) > size / 10 ||
-            Math.abs(size - measured.hangul) < 1 / 64)) continue;
+        if (bitmap) {
+          // A synthetic bold bitmap adds one pixel to both widths.
+          // The full and half widths must agree after removing it.
+          const em = measured.hangul - Number(bold), half = measured.space - Number(bold);
+          if (Math.abs(em - half * 2) > 1 / 64 || !Number.isInteger(half) ||
+              Math.abs(size - em) > size / 10 || Math.abs(size - em) < 1 / 64) continue;
+          if (singleBitmap) {
+            if (em < size) continue;
+            single.add(paragraph);
+          }
+        }
         const runs = programs.get(paragraph) ?? [];
         const parts = bitmap ? /[가-힣]+|[\x21-\x7e]+| +/gu : /[가-힣]+| +/gu;
         for (const match of text.data.matchAll(parts)) {
           const hangul = match[0][0] !== ' ', width = hangul ? measured.hangul : measured.space;
           const half = bitmap && /^[\x21-\x7e]/.test(match[0]);
-          const delta = (size * (hangul ? 1 : .5) - width) * (half ? .5 : 1);
+          const delta = half ? size / 2 - measured.space : size * (hangul ? 1 : .5) - width;
           if (!(width > 0) || Math.abs(delta) < 1 / 64) continue;
           const base = hangul ? parseFloat(css.letterSpacing) || 0 : 0;
           const style = advanceStyle(hangul, base + delta);
@@ -128,7 +144,7 @@ function createAdvanceMeasurements() {
         if (runs.length) programs.set(paragraph, runs);
       }
     } finally { sample.remove(); }
-    return [...programs].map(([paragraph, runs]) => ({ paragraph, runs }));
+    return [...programs].map(([paragraph, runs]) => ({ paragraph, runs, singleBitmap: single.has(paragraph) }));
   }
   return collect;
 }
@@ -484,6 +500,7 @@ async function chooseAdvances(programs: ParagraphAdjustment[], contained: (p: HT
     const metadata = parseHwpSourceWrap(paragraph.getAttribute(hwpSourceWrapAttribute));
     const reference = metadata && hwpWrapFingerprint(text) === metadata.fingerprint ? metadata.ends : undefined;
     if (reference && matchesStoredWrap(paragraph, text, reference)) continue;
+    if (program.singleBitmap && paragraphLineOffsets(paragraph).length) continue;
     const { width, height } = paragraph.getBoundingClientRect();
     pending.push({ ...program, text, reference, width, height });
   }
@@ -504,6 +521,7 @@ async function chooseAdvances(programs: ParagraphAdjustment[], contained: (p: HT
       const { paragraph, text, reference, width, height } = program;
       const box = paragraph.getBoundingClientRect();
       if (box.width === width && box.height === height && contained(paragraph) &&
+          (!program.singleBitmap || !paragraphLineOffsets(paragraph).length) &&
           (!reference || matchesStoredWrap(paragraph, text, reference))) accepted.set(paragraph, { runs, restore });
       else rejected.push(restore);
     }
