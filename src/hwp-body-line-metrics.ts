@@ -618,13 +618,26 @@ function restoreHwpBodyLineEnds(paragraph: HTMLParagraphElement, range: Range) {
   const next = paragraph.nextElementSibling, origin = next?.getBoundingClientRect();
   const old = [...paragraph.childNodes];
   paragraph.replaceChildren(lineOpportunities(paragraph, cuts, range));
-  const changed = paragraph.getBoundingClientRect(), following = next?.getBoundingClientRect(), paint = retainedTextBands(paragraph, range, bounds);
-  if (!paint || paint.size !== before.size || [...paint].some(band => !before.has(band)) ||
-      box.x !== changed.x || box.y !== changed.y || box.width !== changed.width || box.height !== changed.height ||
-      origin && following && (origin.x !== following.x || origin.y !== following.y ||
-        origin.width !== following.width || origin.height !== following.height) ||
-      paragraph.textContent !== text || !matchesStoredWrap(paragraph, text, proof.ends) ||
-      !horizontalInkFits(paragraph, range, bounds)) paragraph.replaceChildren(...old);
+  const fits = () => {
+    const changed = paragraph.getBoundingClientRect(), following = next?.getBoundingClientRect();
+    const paint = retainedTextBands(paragraph, range, bounds);
+    return paint && paint.size === before.size && [...paint].every(band => before.has(band)) &&
+      box.x === changed.x && box.y === changed.y && box.width === changed.width && box.height === changed.height &&
+      (!origin || following && origin.x === following.x && origin.y === following.y &&
+        origin.width === following.width && origin.height === following.height) &&
+      paragraph.textContent === text && matchesStoredWrap(paragraph, text, proof.ends) &&
+      horizontalInkFits(paragraph, range, bounds);
+  };
+  if (fits()) return;
+  // The imported Korean/Latin fallback pair can give an otherwise empty
+  // wrapper a taller line box on Windows. Retry with only the original
+  // runs contributing height. Every glyph band and neighbour must still fit.
+  if (useWindowsHwpMetrics() && /^"?휴먼명조"?,/.test(paragraph.style.fontFamily)) {
+    for (const line of paragraph.children)
+      if (line instanceof HTMLSpanElement) line.style.display = 'contents';
+    if (fits()) return;
+  }
+  paragraph.replaceChildren(...old);
 }
 
 /** Recover source lines on an already placed sheet only when the rest of

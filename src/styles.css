@@ -1049,6 +1049,13 @@ table[data-hwp-centered-borders-active="true"] > :is(thead, tbody) > tr > :is(td
 .tiptap :is(td,th) > p[style*="--word-row-border-adjustment"]:last-child {
   margin-bottom: var(--word-row-border-adjustment) !important;
 }
+/* Chromium uses a 1px rule when printing a half-point collapsed grid,
+   independent of the monitor scale used for the preview. */
+@media print {
+  .print-layout .tiptap :is(td,th) > p[style*="--word-row-border-adjustment"]:last-child {
+    margin-bottom: calc(0.5pt - 1px) !important;
+  }
+}
 .tiptap p[style*="--word-fallback-space-adjustment"] {
   word-spacing: var(--word-fallback-space-adjustment);
 }

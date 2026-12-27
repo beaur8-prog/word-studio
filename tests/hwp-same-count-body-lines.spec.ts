@@ -58,6 +58,58 @@ test('authored HWP line ends keep the literal and following position without add
   }
 });
 
+test('a taller Windows serif wrapper can drop its own strut only if the original runs keep their bands', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { layoutHwpAuthoredBodyLines } = await import('/src/hwp-body-line-metrics.ts');
+    const { hwpWrapFingerprint, normalizeHwpWrapText } = await import('/src/hwp-text-advances.ts');
+    const { paragraphLineOffsets } = await import('/src/paragraph-fragments.ts');
+    const bridge = Object.getOwnPropertyDescriptor(window, 'wordDesktop');
+    const paper = document.body.appendChild(document.createElement('div'));
+    paper.className = 'print-page';
+    paper.dataset.page = '1';
+    paper.style.cssText = 'position:fixed;top:0;left:0;width:400px;height:300px';
+    // Model the extra line height from the fallback font pair independently
+    // of which fonts this computer has. The original run has its own font.
+    paper.innerHTML = '<style>.probe-serif > p > span:not(.original) {line-height:40px}</style>' +
+      '<div class="tiptap print-content probe-serif" style="position:absolute;top:10px;left:10px;width:222px;' +
+      'height:280px;padding:0 1px;min-height:0;box-sizing:border-box"></div>';
+    const body = paper.querySelector('.print-content')!;
+    const literal = 'AAAA BBBB CCCC DDDD EEEE FFFF';
+    try {
+      return ['win32', 'darwin', 'linux', 'android', 'edited', 'resized', 'different font'].map(mode => {
+        Object.defineProperty(window, 'wordDesktop', { configurable: true, value: {
+          platform: ['darwin', 'linux', 'android'].includes(mode) ? mode : 'win32',
+        } });
+        body.innerHTML = '<p style="font-size:16px;line-height:24px;min-height:0;margin:24px 0 0 30px;text-indent:-30px;' +
+          'text-align:justify"><span class="original" style="font:16px/24px monospace"></span></p><p>FOLLOWING</p>';
+        const p = body.querySelector('p')!;
+        p.style.fontFamily = mode === 'different font' ? 'monospace' : '휴먼명조, "Palatino Linotype"';
+        p.firstElementChild!.textContent = mode === 'edited' ? literal.replace('CCCC', 'HHHH') : literal;
+        const content = p.textContent!, following = p.nextElementSibling!;
+        const geometry = () => [p, following].map(n => n.getBoundingClientRect().toJSON());
+        const before = geometry();
+        p.dataset.hwpSourceWrap = JSON.stringify({ fingerprint: hwpWrapFingerprint(literal), ends: [12, 24],
+          authoredBodyLines: { width: mode === 'resized' ? 224 : 220, hanging: 30, size: 16, pitch: 24,
+            origin: { page: 1, x: before[0].left - 30, y: before[0].top } } });
+        const starts = () => paragraphLineOffsets(p).map(i => normalizeHwpWrapText(content.slice(0, i)).length);
+        const natural = starts();
+        layoutHwpAuthoredBodyLines(paper);
+        return { natural, starts: starts(), intact: p.textContent === content && !p.querySelector('br'),
+          stable: JSON.stringify(before) === JSON.stringify(geometry()) };
+      });
+    } finally {
+      paper.remove();
+      if (bridge) Object.defineProperty(window, 'wordDesktop', bridge);
+      else Reflect.deleteProperty(window, 'wordDesktop');
+    }
+  });
+  expect(result.every(r => r.stable && r.intact)).toBe(true);
+  expect(result[0].natural).not.toEqual([12]);
+  expect(result[0].starts).toEqual([12]);
+  for (const rejected of result.slice(1)) expect(rejected.starts).toEqual(rejected.natural);
+});
+
 test('verified HWP hanging text recovers a source line before later paragraphs are placed', async ({ page }) => {
   await page.goto('/');
   const states = await page.evaluate(async () => {

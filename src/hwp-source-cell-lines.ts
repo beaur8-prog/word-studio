@@ -732,6 +732,32 @@ function fitWindowsCellLines(lines: HTMLElement[], measure: NonNullable<ReturnTy
   return true;
 }
 
+function roundedRightEdge(rects: DOMRect[], bounds: Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom'>, units: number) {
+  return rects.some(box => box.right > bounds.right) && rects.every(box =>
+    box.left >= bounds.left && box.top >= bounds.top && box.bottom <= bounds.bottom &&
+    box.right <= bounds.right + units / 64);
+}
+
+// Negative spacing is charged after the last glyph too. Give it back at
+// the end of a justified line only when the ink would otherwise protrude.
+// The surrounding line and page checks can still reject the whole trial.
+function restoreColumnEndSpacing(paragraph: HTMLElement) {
+  for (const line of paragraph.querySelectorAll<HTMLElement>(':scope > span:not(:last-child)')) {
+    // cloneContents can leave an empty run on the far side of the cut.
+    const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+    let tail: Text | undefined;
+    while (walker.nextNode()) if (walker.currentNode.textContent) tail = walker.currentNode as Text;
+    const leaf = tail?.parentElement;
+    if (!tail || !leaf || leaf === line || /\s$/.test(tail.data) || leaf.style.paddingInlineEnd) continue;
+    const style = getComputedStyle(leaf);
+    const inset = -parseFloat(style.letterSpacing);
+    // Round outwards to the layout unit and cover the two snapped edges.
+    const reserve = (Math.ceil(inset * 64) + 2) / 64;
+    if (style.paddingInlineEnd === '0px' && inset > 0 && reserve <= parseFloat(style.fontSize) / 10)
+      leaf.style.paddingInlineEnd = reserve + 'px';
+  }
+}
+
 function tryWrap(paragraph: HTMLElement, reference: HwpSourceWrap, sourceBreaks: number[], range: Range,
   { fragment = false, explicit = false, preserveMatchingBreaks = false, transparentBody = false } = {}) {
   const terminal = !fragment && !!reference.cellWidth && paragraph.dataset.hwpCellTerminal === 'true';
@@ -921,8 +947,22 @@ function tryWrap(paragraph: HTMLElement, reference: HwpSourceWrap, sourceBreaks:
       }
     }
   }
-  range.selectNodeContents(paragraph);
-  const boxes = [...range.getClientRects()].filter(rect => rect.width > 0 && rect.height > 0);
+  const lineBoxes = () => {
+    range.selectNodeContents(paragraph);
+    return [...range.getClientRects()].filter(rect => rect.width > 0 && rect.height > 0);
+  };
+  let boxes = lineBoxes();
+  // A justified column has two rounded edges. Allow at most one layout
+  // unit per edge, and check actual ink against this column, not its parent.
+  let roundedColumn = false;
+  if (column && columnBounds && roundedRightEdge(boxes, columnBounds, 2)) {
+    if (!horizontalInkFits(paragraph, range, columnBounds)) {
+      restoreColumnEndSpacing(paragraph);
+      if (!horizontalInkFits(paragraph, range, columnBounds)) { restore(); return false; }
+      boxes = lineBoxes();
+    }
+    roundedColumn = roundedRightEdge(boxes, columnBounds, 2);
+  }
   const envelope = terminalBounds ?? columnBounds ?? { left: parentBox.left - .5, right: parentBox.right + .5,
     top, bottom: paragraphBox.bottom + .5 };
   const crossesEnvelope = boxes.some(rect => rect.left < envelope.left || rect.right > envelope.right ||
@@ -935,12 +975,12 @@ function tryWrap(paragraph: HTMLElement, reference: HwpSourceWrap, sourceBreaks:
   // Rounding an indent to Word twips may put the final advance just
   // one Chromium layout unit beyond a collapsed border. Check actual ink
   // against the original cell. Never extend the vertical fit allowance.
-  const roundedAdvance = crossesEnvelope && !explicit && !column && !columnCell && reference.cellWidth &&
-    parent instanceof HTMLTableCellElement && (mergedTerminal || parent.closest('table[data-hwp-table-continuation]')) &&
-    boxes.some(box => box.right > envelope.right) && boxes.every(box =>
-      box.left >= envelope.left && box.top >= envelope.top && box.bottom <= envelope.bottom &&
-      box.right <= envelope.right + 1 / 64) && horizontalInkFits(paragraph, range, terminalMetrics
-      ? { left: terminalMetrics.inkLeft, right: Math.min(parentBox.right, paragraphBox.right) } : parentBox);
+  const roundedAdvance = crossesEnvelope && !explicit && !columnCell && (
+    column ? roundedColumn
+      : reference.cellWidth && parent instanceof HTMLTableCellElement &&
+        (mergedTerminal || parent.closest('table[data-hwp-table-continuation]')) &&
+        roundedRightEdge(boxes, envelope, 1) && horizontalInkFits(paragraph, range, terminalMetrics
+          ? { left: terminalMetrics.inkLeft, right: Math.min(parentBox.right, paragraphBox.right) } : parentBox));
   const outside = crossesEnvelope && !roundedAdvance && (!explicit || !boxes.length ||
     boxes.some(rect => rect.left < envelope.left || rect.top < envelope.top || rect.bottom > envelope.bottom) ||
     !horizontalInkFits(paragraph, range, parentBox));

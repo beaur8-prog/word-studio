@@ -57,9 +57,20 @@ export function layoutWordAutoFitTables(root: HTMLElement, freeze = false) {
     host.append(copy); document.body.append(host);
     let widths: number[];
     try {
+      // The printer uses one CSS pixel for a collapsed half-point rule.
+      // At e.g. 125% the screen uses 0.8px. A frozen column sized exactly
+      // for the screen can wrap a word only when printed. Measure each
+      // track without the vertical rules and add its two half-edges once.
+      const cells = [...copy.rows].flatMap(row => [...row.cells]);
+      const normalize = getComputedStyle(copy).borderCollapse === 'collapse' &&
+        cells.every(c => c.colSpan === 1 && c.rowSpan === 1 &&
+          c.style.borderLeftWidth === '0.5pt' && c.style.borderRightWidth === '0.5pt' &&
+          c.style.borderLeftStyle === 'solid' && c.style.borderRightStyle === 'solid') &&
+        !copy.querySelector('[data-hwp-cell-line],[data-hwp-source-wrap],[data-hwp-body-line]');
+      if (normalize) for (const c of cells) c.style.borderLeftWidth = c.style.borderRightWidth = '0';
       const natural = [...group.children].map(col => col.getBoundingClientRect().width);
-      const extra = copy.getBoundingClientRect().width - natural.reduce((a, b) => a + b, 0);
-      const proposed = preferred.map((width, i) => Math.max(width, natural[i]));
+      const extra = copy.getBoundingClientRect().width - natural.reduce((a, b) => a + b, 0) + (normalize ? 1 : 0);
+      const proposed = preferred.map((width, i) => Math.max(width, natural[i] + (normalize ? 1 : 0)));
       widths = natural.every(n => Number.isFinite(n) && n > 0) && proposed.reduce((a, b) => a + b, 0) + extra <= available
         ? proposed : preferred;
     } finally { host.remove(); }

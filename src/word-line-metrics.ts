@@ -329,8 +329,10 @@ function gridBorderAdjustment(p: HTMLElement, checked: Map<HTMLTableElement, boo
   if (!uniform) return null;
   const style = getComputedStyle(cell);
   const actual = (parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth)) / 2;
+  // Keep a zero correction at 150% as a marker too. The print media
+  // rule has to replace it once the renderer switches to a 1px stroke.
   const delta = .5 * 4 / 3 - actual;
-  return Number.isFinite(delta) && Math.abs(delta) > .001 && Math.abs(delta) <= .34 ? delta : null;
+  return Number.isFinite(delta) && Math.abs(delta) <= .34 ? delta : null;
 }
 
 export function layoutWordLines(root: HTMLElement, referenceDensity = false) {
