@@ -40,7 +40,7 @@ export type HwpTailInk = HwpAuthoredBodyLines & { rightMargin: number };
 export type HwpAuthoredPageHead = { page: number; y: number; nextY: number; spacer: number; next: string };
 export type HwpForcedBodyEnd = { baseline: number; room: number; width: number; spaceBefore: number; pitch: number;
   font: number; hanging: number; preceding: string; precedingLines: number };
-export type HwpSourceWrap = { fingerprint: string; ends: number[]; origin?: HwpSourceOrigin; cellWidth?: HwpSourceCellWidth; fixedCell?: HwpSourceCellWidth;
+export type HwpSourceWrap = { fingerprint: string; ends: number[]; wordSpacingProof?: string; origin?: HwpSourceOrigin; cellWidth?: HwpSourceCellWidth; fixedCell?: HwpSourceCellWidth;
   nestedMeasure?: HwpSourceCellWidth & { fit?: number[] };
   bodyWidth?: number; mixedBodyPitches?: number[]; columnWidth?: number; columnPitches?: [number, number]; scaleRun?: HwpSourceScaleRun; nestedHanging?: HwpNestedHangingScale; singleCellLine?: true; singleHeaderLine?: true;
   scaledCellLine?: HwpScaledCellLine; splitCell?: true; splitRowEnd?: true; singleBodyFallback?: true; columnCellHeight?: number;
@@ -112,17 +112,21 @@ export function parseHwpSourceWrap(value: unknown): HwpSourceWrap | undefined {
         Array.isArray(source.ends) && source.ends.length > 0 && source.ends.length <= 80 &&
         source.ends.every((end: unknown, index: number) => Number.isInteger(end) &&
           Number(end) > (index ? source.ends[index - 1] : 0) && Number(end) <= 20000)) {
+      const wordSpacingProof = source.ends.length === 2 && typeof source.wordSpacingProof === 'string' &&
+        /^[0-9a-f]{16}$/.test(source.wordSpacingProof) ? source.wordSpacingProof : undefined;
       if (source.fixedCell !== undefined || source.nestedMeasure !== undefined) {
         const cell = source.fixedCell ?? source.nestedMeasure;
         const fit = source.nestedMeasure?.fit;
         if (fit !== undefined && (!Array.isArray(fit) || fit.length > 10 || fit.length !== source.ends.length ||
             !fit.every(n => Number.isInteger(n) && n >= -30 && n <= 0))) return;
-        if (!cell || Object.keys(source).length !== 3 || Object.keys(cell).length !== (fit ? 3 : 2) ||
+        const projected = source.nestedMeasure && !fit && wordSpacingProof;
+        if (!cell || Object.keys(source).length !== (projected ? 4 : 3) || Object.keys(cell).length !== (fit ? 3 : 2) ||
             source.ends.length < 2 || source.ends.length > 16 ||
             !Number.isFinite(cell.outer) || cell.outer <= 0 || cell.outer > 10000 ||
             !Number.isFinite(cell.text) || cell.text < 12 || cell.text > cell.outer + .16) return;
         if (source.nestedMeasure && !Number.isInteger(cell.outer)) return;
-        if (source.nestedMeasure) return { fingerprint: source.fingerprint, ends: source.ends, nestedMeasure: { outer: cell.outer, text: cell.text, ...(fit && { fit }) } };
+        if (source.nestedMeasure) return { fingerprint: source.fingerprint, ends: source.ends,
+          nestedMeasure: { outer: cell.outer, text: cell.text, ...(fit && { fit }) }, ...(projected && { wordSpacingProof }) };
         return { fingerprint: source.fingerprint, ends: source.ends, fixedCell: { outer: cell.outer, text: cell.text } };
       }
       if (source.cellInk !== undefined) {
@@ -334,6 +338,7 @@ export function parseHwpSourceWrap(value: unknown): HwpSourceWrap | undefined {
           authoredCellFace.pitch > authoredCellFace.size * 4 || !Number.isFinite(authoredCellFace.rowHeight) ||
           authoredCellFace.rowHeight < authoredCellFace.pitch || authoredCellFace.rowHeight > 2000)) return;
       return { fingerprint: source.fingerprint, ends: source.ends,
+        ...(wordSpacingProof && (cellWidth || bodyWidth) && { wordSpacingProof }),
         ...(cellTop && { cellTopLeading: { top: cellTop.top, bottom: cellTop.bottom, row: cellTop.row } }),
         ...(terminalNote && { noteTerminal: terminalNote }),
         ...(floatingBox && { floatingTextBox: floatingBox }),

@@ -130,3 +130,66 @@ test('proportional HWP text uses measured spaces only on a verified Windows page
   if (result.eligible) expect(result.spaceRuns).toBe(8);
   else expect(result.fallback).toBe(true);
 });
+
+test('unchanged Word tracking survives a save without the Windows fonts but cannot override an edit', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { W, all, child, val } = await import('/src/docx-format.ts');
+    const { projectHwpWordTracking, restoreHwpWordTracking } = await import('/src/hwp-word-cell-tracking.ts');
+    const { hwpSourceSpacesNamespace: A, hwpWrapFingerprint } = await import('/src/hwp-text-advances.ts');
+    const text = '가 나 다 라 마 바 사 아 자차카타파하다음줄입니다';
+    // The eight gaps in this exported Batang line each gained 33 twips.
+    // Supply the actual Word runs so the reader test runs on any OS.
+    const parts = text.split(/( )/);
+    const runs = parts.map(part =>
+      '<w:r><w:rPr><w:rFonts w:ascii="바탕" w:hAnsi="바탕" w:eastAsia="바탕"/>' +
+      (part === ' ' ? '<w:spacing w:val="33"/>' : '') +
+      '<w:sz w:val="20"/></w:rPr><w:t xml:space="preserve">' + part + '</w:t></w:r>').join('');
+    const xml = '<w:document xmlns:w="' + W + '" xmlns:wsa="' + A + '" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">' +
+      '<w:body><w:p wsa:fixed="1" mc:Ignorable="wsa" mc:PreserveAttributes="wsa:fixed wsa:wrap wsa:tracking">' +
+      '<w:pPr><w:wordWrap w:val="0"/><w:spacing w:lineRule="exact" w:line="250"/><w:jc w:val="left"/></w:pPr>' +
+      runs + '</w:p><w:sectPr><w:pgSz w:w="6440"/><w:pgMar w:left="1400" w:right="1400" w:gutter="0"/></w:sectPr></w:body></w:document>';
+    async function save(mode: string) {
+      const body = new DOMParser().parseFromString(xml, 'application/xml');
+      const p = all(body, 'p')[0];
+      const wrap = { fingerprint: hwpWrapFingerprint(text), ends: [14, 20], bodyWidth: 3640 / 15 };
+      p.setAttributeNS(A, 'wsa:wrap', JSON.stringify(wrap));
+      p.setAttributeNS(A, 'wsa:tracking', JSON.stringify(parts.map(() => null)));
+      const widths = () => all(p, 'r').map((r: Element) => val(child(child(r, 'rPr'), 'spacing'))).filter(Boolean);
+      if (mode === 'external') all(p, 'spacing')[1].setAttributeNS(W, 'w:val', '34');
+      restoreHwpWordTracking(p);
+      const restored = widths();
+      if (mode === 'external') return restored;
+      if (restored.length) throw Error('Verified Word spacing was not restored');
+      // The editor can coalesce runs with identical properties.
+      const first = all(p, 'r')[0];
+      for (const r of all(p, 'r').slice(1)) r.remove();
+      child(first, 't')!.textContent = mode === 'text' ? text.replace('가', '사') : text;
+      if (mode === 'width') all(body, 'pgSz')[0].setAttributeNS(W, 'w:w', '6441');
+      if (mode === 'font') for (const name of ['ascii', 'hAnsi', 'eastAsia'])
+        all(first, 'rFonts')[0].setAttributeNS(W, 'w:' + name, 'Batang');
+      if (mode === 'tracking') {
+        const spacing = body.createElementNS(W, 'w:spacing');
+        spacing.setAttributeNS(W, 'w:val', '-4');
+        child(first, 'rPr')!.append(spacing);
+      }
+      if (mode === 'unverified') restoreHwpWordTracking(p);
+      await projectHwpWordTracking(body);
+      if (p.getAttributeNS(A, 'wrap')?.includes('wordSpacingProof')) throw Error('An editor proof leaked into Word');
+      return widths();
+    }
+    const results = [];
+    for (const platform of ['darwin', 'linux', 'android', 'win32']) {
+      Object.defineProperty(window, 'wordDesktop', { value: { platform }, configurable: true });
+      const checked = [];
+      for (const mode of ['unchanged', 'width', 'text', 'font', 'tracking', 'external']) checked.push(await save(mode));
+      if (platform !== 'win32') checked.push(await save('unverified'));
+      results.push(checked);
+    }
+    return results;
+  });
+  for (const cases of result) {
+    expect(cases.slice(0, 6)).toEqual([Array(8).fill('33'), [], [], [], ['-4'], ['34', ...Array(7).fill('33')]]);
+    if (cases.length === 7) expect(cases[6]).toEqual([]);
+  }
+});

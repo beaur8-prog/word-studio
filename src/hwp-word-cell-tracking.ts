@@ -217,6 +217,34 @@ function project(p: Element, cell: Cell, delta: Int8Array) {
   p.setAttributeNS(mc, 'mc:PreserveAttributes', p.getAttributeNS(mc, 'PreserveAttributes') + ' wsa:tracking');
 }
 
+// A new proportional projection needs measured fonts. When re-saving a
+// previously verified DOCX, retain the exact Word spacing even on hosts
+// without those fonts. Adjacent equivalent runs may have been merged by
+// the editor. Compare their lengths and style in plain-text order.
+function spacingProof(cell: Cell, original: Spacing[], delta: Int8Array) {
+  const styles: [string, number][] = [];
+  for (const [i, r] of cell.runs.entries()) {
+    const style = JSON.stringify([r.name, r.face, r.em, original[i], r.run.getAttributeNS(hwpLatinFontNamespace, 'face')]);
+    const previous = styles.at(-1);
+    if (previous?.[0] === style) previous[1] += r.text.length;
+    else styles.push([style, r.text.length]);
+  }
+  return hwpWrapFingerprint(JSON.stringify([cell.text, cell.ends, cell.room, cell.hanging, cell.words, styles, [...delta]]));
+}
+
+// The proof lives only in Studio's editable model. On import discard any
+// supplied proof and rebuild it from the actual Word runs. On export take
+// it out of the serialized wrap, including when an edit invalidated it.
+function takeSpacingProof(p: Element) {
+  const raw = p.getAttributeNS(hwpSourceSpacesNamespace, 'wrap');
+  if (!raw || (!raw.includes('wordSpacingProof') && !raw.includes('\\u'))) return;
+  const wrap = parseHwpSourceWrap(raw);
+  if (!wrap?.wordSpacingProof) return;
+  const { wordSpacingProof, ...source } = wrap;
+  p.setAttributeNS(hwpSourceSpacesNamespace, 'wsa:wrap', JSON.stringify(source));
+  return wordSpacingProof;
+}
+
 /** The Word copy contains editable text and ordinary run properties. The
  * original tracking is only for Studio, and only if re-projecting it yields
  * exactly the current Word spacing. Never overwrite an external edit. */
@@ -226,11 +254,17 @@ export async function projectHwpWordTracking(body: Document) {
   const pending: [Element, Cell, Int8Array][] = [];
   const key = (r: Run) => r.face + '/' + r.name;
   for (const p of all(body, 'p')) {
+    const saved = takeSpacingProof(p);
     if (p.hasAttributeNS(hwpSourceSpacesNamespace, 'tracking')) continue;
     const cell = readCell(p, single);
     if (!cell) continue;
-    const delta = plan(cell, cell.runs.map(r => r.base));
+    const base = cell.runs.map(r => r.base);
+    const delta = plan(cell, base);
     if (!delta) continue;
+    if (saved) {
+      if (!cell.mono && spacingProof(cell, base, delta) === saved) project(p, cell, delta);
+      continue;
+    }
     if (cell.mono) project(p, cell, delta);
     else {
       for (const r of cell.runs) requested.set(key(r), r);
@@ -257,11 +291,17 @@ function tryRestore(p: Element, raw: string, single: boolean) {
     if (r.base !== (step ? (original[i] ?? 0) + step : original[i])) return;
     for (let j = 0; j < r.text.length; j++) if (delta[offset++] !== step) return;
   }
+  if (!cell.mono) {
+    const source = parseHwpSourceWrap(p.getAttributeNS(hwpSourceSpacesNamespace, 'wrap'))!;
+    const value = JSON.stringify({ ...source, wordSpacingProof: spacingProof(cell, original, delta) });
+    if (parseHwpSourceWrap(value)) p.setAttributeNS(hwpSourceSpacesNamespace, 'wsa:wrap', value);
+  }
   cell.runs.forEach((r, i) => setSpacing(r.run, original[i]));
   return true;
 }
 
 export function restoreHwpWordTracking(p: Element, single?: boolean) {
+  takeSpacingProof(p);
   const raw = p.getAttributeNS(hwpSourceSpacesNamespace, 'tracking');
   if (raw === null) return;
   // The exported widths, marks or text changed elsewhere. Keep those
