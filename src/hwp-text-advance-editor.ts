@@ -301,11 +301,11 @@ export const HwpSourceAdvanceEditor = Extension.create({
         if (paragraph.type.name !== 'paragraph') return;
         const source = paragraph.attrs.hwpSourceWrap;
         const reference = parseHwpSourceWrap(source);
-        if (!reference || !reference.cellWidth && !reference.bodyWidth && !reference.origin &&
+        if (!reference || !reference.cellWidth && !reference.nestedMeasure && !reference.bodyWidth && !reference.origin &&
             reference.columnWidth === undefined && !reference.cellInk && !reference.authoredBodyLines && !reference.authoredColumnRuns) return false;
         const original = previous.doc.nodeAt(oldPositions.map(position, -1));
         if (original?.type === paragraph.type && original.attrs.hwpSourceWrap === source &&
-          original.textContent === paragraph.textContent && !original.eq(paragraph)) {
+          (reference.nestedMeasure?.fit || original.textContent === paragraph.textContent) && !original.eq(paragraph)) {
           // An unchanged string can reflow after formatting. The same history
           // event retires the saved visual lines and restores them on undo.
           change.setNodeMarkup(position, undefined, { ...paragraph.attrs, hwpSourceWrap: null });

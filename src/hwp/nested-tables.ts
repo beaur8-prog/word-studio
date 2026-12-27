@@ -4,7 +4,7 @@ import { hwpTableGrid } from './table-grid';
 import { cellParagraphCss, cellParagraphKey, physicalLineHeight, paragraphAutoSpace, sourceCellBoundsTolerance } from './paragraph-layout';
 import { hwpCellBorders, hwpCompoundBorderAttributes, hwpExplicitWhiteFill } from './cell-borders';
 import { characterScaleProperty } from '../character-scale';
-import { hwpSourceWrapAttribute, parseHwpSourceWrap, hwpWrapFingerprint } from '../hwp-text-advances';
+import { hwpSourceWrapAttribute, parseHwpSourceWrap, hwpWrapFingerprint, normalizeHwpWrapText } from '../hwp-text-advances';
 import { sourceNestedHangingScale } from './source-nested-hanging';
 const escapeAttribute = (value: string) => value.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
 
@@ -102,6 +102,21 @@ function continuationInlineIndent(doc: HwpDocument, section: number, paragraph: 
     const start = Math.min(...cells.map(cell => cell.x)) - home.x;
     if (Math.abs(start - (inset + outerLeft) / 75) <= tolerance) return outerLeft / 75;
   } catch { /* No painted grid is available for some nested controls. */ }
+}
+
+// A hard break occupies a unit of the native text. Keep it in the
+// fingerprint and only fit additional, automatic breaks in the editor.
+function mixedCellMeasure(original: string, manual: number, lines: { textStart: number }[],
+  nestedMeasure: { outer: number; text: number }, fitWidth: number) {
+  if (lines.length > 10 || manual >= lines.length || original.length > 1000 || /[\t\r\ufffc\ud800-\udfff]/.test(original) ||
+      (original.match(/\n/g)?.length ?? 0) !== manual) return;
+  const starts = lines.map(l => l.textStart);
+  if (!starts.every((v, i) => Number.isInteger(v) && v < original.length && (i ? v > starts[i - 1] : v === 0))) return;
+  const ends = starts.map((_, i) => normalizeHwpWrapText(original.slice(0, starts[i + 1])).length);
+  const record = JSON.stringify({ fingerprint: hwpWrapFingerprint(original), ends, nestedMeasure });
+  if (!parseHwpSourceWrap(record)) return;
+  const fit = fitWidth ? ' data-hwp-fit-line="' + fitWidth + ' ' + starts.length + ' cell ' + starts.join(',') + '"' : '';
+  return ' ' + hwpSourceWrapAttribute + '="' + escapeAttribute(record) + '"' + fit;
 }
 
 /** The clipboard HTML carries nested text and padding but omits its grid.
@@ -277,23 +292,33 @@ export function nestedTableGeometry(doc: HwpDocument, section: number, paragraph
       // Project it onto the actual rounded grid used by the nested table.
       // Keep it separate from top-level and floating-cell measurements.
       if (path.length === 2 && simple && !c.textDirection && !cellPosition && !c.diagonalSlash && !c.diagonalBackSlash &&
-          (char.fontFamily === '돋움체' || char.fontFamily === '맑은 고딕' && properties.indent < 0) &&
+          (char.fontFamily === '돋움체' || char.fontFamily === '맑은 고딕' && properties.indent < 0 ||
+            char.fontFamily === '돋움' && /<br\b/i.test(text)) &&
           properties.koreanBreakUnit === 1 && properties.indent <= 0 &&
-          !/<(?:a|br|sup|sub)\b|\t/i.test(text) && !text.includes(characterScaleProperty)) {
+          !/<(?:a|sup|sub)\b|\t/i.test(text) && !text.includes(characterScaleProperty)) {
         const found = tag.match(/ data-hwp-source-wrap="([^"]+)"/);
         const proof = found && parseHwpSourceWrap(found[1].replace(/&quot;/g, '"'));
-        if (found && proof && Object.keys(proof).length === 2 && proof.ends.length >= 2 && proof.ends.length <= 16) {
+        const manual = text.match(/<br\b/gi)?.length ?? 0;
+        const mixed = manual && !found && c.rowSpan === 1 && c.colSpan === 1 && !properties.marginLeft &&
+          !properties.marginRight && (char.fontFamily === '돋움체' || char.fontFamily === '돋움');
+        if (mixed || (!manual && found && proof && Object.keys(proof).length === 2 && proof.ends.length >= 2 && proof.ends.length <= 16)) {
           try {
             const original = doc.getTextInCellByPath(section, paragraph, currentJson, 0, 0xffffffff);
             const native = JSON.parse(doc.getParagraphLineMetrics(section, paragraph, currentJson));
             const width = native.lines?.[0]?.width;
             const rounded = columns.slice(c.col, c.col + c.colSpan).reduce((sum, n) => sum + Math.max(1, Math.round(n)), 0);
             const body = width + properties.indent + rounded - c.width / 75;
-            if (hwpWrapFingerprint(original) === proof.fingerprint && native.stored && native.controlCount === 0 && width > 0 &&
-                native.lines.length === proof.ends.length && native.lines.every((l: { width: number }) => l.width === width) &&
+            if (native.stored && native.controlCount === 0 && width > 0 &&
+                native.lines.length >= 2 && native.lines.every((l: { width: number }) => l.width === width) &&
                 Math.abs(rounded - c.width / 75) <= .5 * c.colSpan + .1 && body >= 12 && body <= rounded && rounded <= 10000) {
-              proof.nestedMeasure = { outer: rounded, text: Math.round(body * 1000) / 1000 };
-              tag = tag.replace(found[0], ' ' + hwpSourceWrapAttribute + '="' + escapeAttribute(JSON.stringify(proof)) + '"');
+              const nestedMeasure = { outer: rounded, text: Math.round(body * 1000) / 1000 };
+              if (mixed) {
+                const attrs = mixedCellMeasure(original, manual, native.lines, nestedMeasure, windowsMetrics ? width + properties.indent : 0);
+                if (attrs) tag = tag.replace(/>$/, attrs + '>');
+              } else if (found && proof && hwpWrapFingerprint(original) === proof.fingerprint && native.lines.length === proof.ends.length) {
+                proof.nestedMeasure = nestedMeasure;
+                tag = tag.replace(found[0], ' ' + hwpSourceWrapAttribute + '="' + escapeAttribute(JSON.stringify(proof)) + '"');
+              }
             }
           } catch { /* Absent source metrics leave the existing wrap untouched. */ }
         }

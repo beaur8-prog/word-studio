@@ -35,6 +35,10 @@ function fontUnavailable(family: string, aliases: readonly string[] = sourceFace
   return missing;
 }
 
+export function missingHwpSourceFace(family: string) {
+  return fontUnavailable(family, sourceFaces[family] ?? [family]);
+}
+
 export function missingHwpSerifBodyFace() {
   return fontUnavailable('휴먼명조');
 }

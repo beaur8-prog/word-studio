@@ -20,6 +20,7 @@ import { fitWindowsTerminalSpacing } from './windows-flow';
 import { hwpPageCutSource } from '../hwp-page-cut';
 import { applyOverflowFits } from './measured-flow';
 import { hwpWrapFingerprint, parseHwpSourceWrap } from '../hwp-text-advances';
+import { fitMixedCellLines } from './fit-mixed-cell-lines';
 import { wordLayoutOptions } from '../word-trailing-spaces';
 import { pageMargins, paperDimensions, wordContentLanguage } from '../types';
 import { imageFloating, imageOutsidePaper } from '../image-floating';
@@ -359,6 +360,7 @@ export function fitMeasuredHwpLines(root: HTMLElement) {
       const length = Array.from(p.textContent ?? '').length;
       if (!(width > 0) || length < 2 || length > 1000 || p.querySelector('img:not([data-image-floating]),svg,table') ||
           (p.querySelector('br') && !(count === 2 && measure === 'spaces') &&
+            !(measure === 'cell' && windowsMetrics && count && p.closest('td') && p.querySelectorAll('br').length < count) &&
             !(measure === 'body' && count && !p.closest('td,th') && p.querySelectorAll('br').length < count))) continue;
       const runs = [...p.querySelectorAll<HTMLElement>('span')].filter(isFontRun);
       if (!runs.length) continue;
@@ -381,6 +383,10 @@ export function fitMeasuredHwpLines(root: HTMLElement) {
       probe.classList.toggle('tiptap', column);
       if (column) copy.dataset.hwpColumnSerifPrint = 'true';
       copy.querySelectorAll('img[data-image-floating]').forEach(image => image.remove());
+      if (measure === 'cell') {
+        if (windowsMetrics && count) fitMixedCellLines(p, copy, probe, width, count, firstInset);
+        continue;
+      }
       if (measure === 'tab') {
         if (column && count === 1) fitColumnTabSpace(p, copy, probe, width);
         continue;

@@ -54,7 +54,7 @@ test('a verified DotumChe cell uses editable spacing and rejects stale measureme
     };
     const ignored: string[] = [];
     for (const [key, alter] of Object.entries(changes)) {
-      const item = make(); alter(item); projectHwpWordTracking(item.doc);
+      const item = make(); alter(item); await projectHwpWordTracking(item.doc);
       if (!item.p.hasAttributeNS(A, 'tracking')) ignored.push(key);
     }
     const { doc, p, tag } = make();
@@ -62,14 +62,14 @@ test('a verified DotumChe cell uses editable spacing and rejects stale measureme
       r.getElementsByTagNameNS(W, 'spacing')[0]?.getAttributeNS(W, 'val') ?? null);
     const stages = [];
     for (let i = 0; i < 2; i++) {
-      projectHwpWordTracking(doc);
+      await projectHwpWordTracking(doc);
       stages.push({ spacing: spacing(), text: p.textContent, breaks: doc.getElementsByTagNameNS(W, 'br').length });
       restoreHwpWordTracking(p); stages.push({ spacing: spacing(), text: p.textContent });
     }
-    projectHwpWordTracking(doc);
+    await projectHwpWordTracking(doc);
     tag('rPr').getElementsByTagNameNS(W, 'spacing')[0].setAttributeNS(W, 'w:val', '6');
     restoreHwpWordTracking(p);
-    projectHwpWordTracking(doc);
+    await projectHwpWordTracking(doc);
     return { stages, text, ignored, changed: spacing(), stale: p.hasAttributeNS(A, 'wrap') };
   });
   const projected = { text: result.text, spacing: ['-3', null], breaks: 0 };
@@ -78,4 +78,55 @@ test('a verified DotumChe cell uses editable spacing and rejects stale measureme
   expect(result.ignored).toEqual(['column', 'font', 'text', 'words', 'auto', 'glyphs']);
   expect(result.changed).toEqual(['6', null]);
   expect(result.stale).toBe(false);
+});
+
+test('proportional HWP text uses measured spaces only on a verified Windows page', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { W } = await import('/src/docx-format.ts');
+    const { projectHwpWordTracking, restoreHwpWordTracking } = await import('/src/hwp-word-cell-tracking.ts');
+    const { hwpSourceSpacesNamespace: A, hwpWrapFingerprint } = await import('/src/hwp-text-advances.ts');
+    const { useWindowsHwpMetrics } = await import('/src/hwp/layout-platform.ts');
+    const first = '가 나 다 라 마 바 사 아 자차카타파하', text = first + '다음줄입니다';
+    const make = (section = '', width = 6440) => {
+      const xml = '<w:document xmlns:w="' + W + '" xmlns:wsa="' + A + '" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">' +
+        '<w:body><w:p wsa:fixed="1" mc:Ignorable="wsa" mc:PreserveAttributes="wsa:fixed wsa:wrap">' +
+        '<w:pPr><w:wordWrap w:val="0"/><w:spacing w:lineRule="exact" w:line="250"/><w:jc w:val="left"/></w:pPr>' +
+        '<w:r><w:rPr><w:rFonts w:ascii="바탕" w:hAnsi="바탕" w:eastAsia="바탕"/><w:sz w:val="20"/></w:rPr>' +
+        '<w:t xml:space="preserve">' + text + '</w:t></w:r></w:p>' + section + '<w:sectPr><w:pgSz w:w="' + width + '"/>' +
+        '<w:pgMar w:left="1400" w:right="1400" w:gutter="0"/></w:sectPr></w:body></w:document>';
+      const body = new DOMParser().parseFromString(xml, 'application/xml');
+      const p = body.getElementsByTagNameNS(W, 'p')[0];
+      const wrap = { fingerprint: hwpWrapFingerprint(text), ends: [14, 20], bodyWidth: 3640 / 15 };
+      p.setAttributeNS(A, 'wsa:wrap', JSON.stringify(wrap));
+      return { body, p };
+    };
+    const skipped = [];
+    for (const { body, p } of [make('<w:sectPr/>'), make('', 6460), make('<w:sectPr><w:cols w:num="2"/></w:sectPr>')]) {
+      await projectHwpWordTracking(body);
+      skipped.push(!p.hasAttributeNS(A, 'tracking'));
+    }
+    const { body, p } = make();
+    const spacing = () => Array.from(p.getElementsByTagNameNS(W, 'r'), r => {
+      const s = r.getElementsByTagNameNS(W, 'spacing')[0];
+      return [r.textContent, s?.getAttributeNS(W, 'val') ?? null];
+    });
+    await projectHwpWordTracking(body);
+    const projected = spacing();
+    const wasProjected = p.hasAttributeNS(A, 'tracking');
+    restoreHwpWordTracking(p);
+    const restored = spacing().every(([, s]) => !s);
+    await projectHwpWordTracking(body);
+    const repeated = JSON.stringify(spacing()) === JSON.stringify(projected);
+    const ctx = document.createElement('canvas').getContext('2d')!;
+    ctx.font = '1024px 바탕';
+    const eligible = useWindowsHwpMetrics() && ctx.measureText(' ').width === 341 && ctx.measureText('가').width === 1024;
+    return { skipped, restored, repeated, eligible, wasProjected, spaceRuns: projected.filter(([s]) => s === ' ').length,
+      plain: p.textContent === text, fallback: projected.length === 1 && projected[0][1] === null };
+  });
+  expect(result.skipped).toEqual([true, true, true]);
+  expect(result.plain && result.restored && result.repeated).toBe(true);
+  expect(result.wasProjected).toBe(result.eligible);
+  if (result.eligible) expect(result.spaceRuns).toBe(8);
+  else expect(result.fallback).toBe(true);
 });

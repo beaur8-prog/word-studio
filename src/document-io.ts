@@ -1545,7 +1545,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
         ];
         const sourceBodyLine = hwpBodyTextLine(node) ?? (context.list ? null : hwpBodyEmptyLine(node));
         const bodyLine = sourceBodyLine && Boolean(sourceBodyLine.cell) === Boolean(context.cellRun) ? sourceBodyLine : null;
-        if (node.attrs?.hwpSourceSpaces && node.attrs?.hwpSourceWrap) hasMeasuredWrap = true;
+        if (node.attrs?.hwpSourceWrap && (node.attrs?.hwpSourceSpaces || parseHwpSourceWrap(node.attrs.hwpSourceWrap)?.nestedMeasure)) hasMeasuredWrap = true;
         let paragraph = paragraphOptions(node, context.list ? 75 : context.cellRun ? 0 : 150, cellLineHeights.get(node), bodyLine);
         // Word normally allocates a full interline advance to the final line.
         // The HWP reader used just the glyph height before this explicit break.
@@ -2216,7 +2216,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
   }
   if (groups.length > 1 || hasExactPaper || hasExactMargins || hasMeasuredWrap) {
     const body = xml(await zip.file('word/document.xml')!.async('string'));
-    if (hasMeasuredWrap) projectHwpWordTracking(body);
+    if (hasMeasuredWrap) await projectHwpWordTracking(body);
     if (hasExactPaper) {
       const sectionProperties = elements(body, 'sectPr');
       if (sectionProperties.length === exactPaper.length) sectionProperties.forEach((section, index) => {

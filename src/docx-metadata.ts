@@ -98,11 +98,12 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
   { preserveReflection = true, connectedBodyBorders = false, textBoxStory = false } = {}) {
   flattenDocxCheckboxes(body);
   const format = await docxFormat(zip);
+  const singleSection = body.getElementsByTagNameNS(W, 'sectPr').length === 1;
   // Word requires a final paragraph after a body table. Our small structural
   // carrier is not an authored blank line. Keep it if an external editor has
   // added content, a bookmark, section settings or changed its geometry.
   for (const p of all(body, 'p')) {
-    restoreHwpWordTracking(p);
+    restoreHwpWordTracking(p, singleSection);
     const props = child(p, 'pPr'), run = child(props, 'rPr');
     if (val(child(props, 'pStyle')) !== TABLE_END_STYLE || p.parentElement?.localName !== 'body' ||
       p.previousElementSibling?.localName !== 'tbl' || p.nextElementSibling && p.nextElementSibling.localName !== 'sectPr' ||
@@ -587,7 +588,7 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
         }
         const nestedWordCell = wordCell?.localName === 'tc' && wordCell.parentElement?.parentElement?.parentElement?.localName === 'tc';
         if (sourceWrap && ((sourceWrap.inlineTextBox || sourceWrap.floatingTextBox) ? textBoxStory && wordCell?.localName === 'body' :
-            sourceWrap.nestedHanging ? nestedWordCell :
+            sourceWrap.nestedHanging || sourceWrap.nestedMeasure ? nestedWordCell :
             sourceWrap.columnWidth !== undefined || sourceWrap.authoredBodyLines || sourceWrap.authoredNativeLine ||
               sourceWrap.authoredColumnRuns || sourceWrap.noteTerminal ? wordCell?.localName === 'body' :
             sourceWrap.columnCellHeight !== undefined || sourceWrap.expandedRowHeight !== undefined || sourceWrap.authoredCellFace ||

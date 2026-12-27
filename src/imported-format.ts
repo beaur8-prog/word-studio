@@ -70,8 +70,13 @@ export const ImportedFormat = Extension.create({
             const wrap = parseHwpSourceWrap(el.getAttribute(hwpSourceWrapAttribute));
             return wrap ? JSON.stringify(wrap) : null;
           },
-          renderHTML: (a: Record<string, unknown>) => parseHwpSourceWrap(a.hwpSourceWrap)
-            ? { [hwpSourceWrapAttribute]: a.hwpSourceWrap } : {},
+          renderHTML: (a: Record<string, unknown>) => {
+            const proof = parseHwpSourceWrap(a.hwpSourceWrap);
+            // A trailing space on a soft wrap hangs outside the ink,
+            // just as it did when this mixed paragraph was measured.
+            return proof ? { [hwpSourceWrapAttribute]: a.hwpSourceWrap,
+              ...(proof.nestedMeasure?.fit && { style: 'white-space:pre-wrap' }) } : {};
+          },
         },
         wordTextAlignment: {
           default: null, parseHTML: (el: HTMLElement) => paragraphTextAlignment(el.dataset.wordTextAlignment),

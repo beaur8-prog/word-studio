@@ -1,26 +1,29 @@
 import { all, child, val, W } from './docx-format';
 import { hwpSourceSpacesNamespace, hwpWrapFingerprint, normalizeHwpWrapText, parseHwpSourceWrap } from './hwp-text-advances';
+import { activeHwpLatinFont, hwpLatinFontNamespace } from './hwp-latin-font';
+import { faceFor, designWidth, verifyWordFaces } from './hwp-word-advances';
 
 const mc = 'http://schemas.openxmlformats.org/markup-compatibility/2006';
 const runProperties = new Set(['rFonts', 'b', 'bCs', 'color', 'spacing', 'sz', 'szCs', 'u', 'highlight', 'shd', 'lang']);
-const dotum = /^(?:돋움체|DotumChe)$/i;
 type Spacing = number | null;
 
-// A standard w:spacing value adjusts every glyph in the run by one signed
-// amount in twips. The Word print engine uses one em for DotumChe Hangul
-// and half an em for ASCII. Do not use a particular host's bitmap widths.
 function readRun(run: Element) {
   const properties = child(run, 'rPr'), literal = child(run, 't');
   if (run.namespaceURI !== W || run.localName !== 'r' || run.children.length !== 2 ||
-      !properties || !literal?.textContent || literal.children.length || run.attributes.length ||
+      !properties || !literal?.textContent || literal.children.length ||
       Array.from(properties.children).some(c => c.namespaceURI !== W || !runProperties.has(c.localName))) return;
   const fonts = child(properties, 'rFonts'), size = Number(val(child(properties, 'sz')));
-  if (!dotum.test(val(fonts, 'eastAsia')) || !dotum.test(val(fonts, 'ascii')) || !dotum.test(val(fonts, 'hAnsi')) ||
-      !Number.isInteger(size) || size < 16 || size > 24) return;
+  const name = val(fonts, 'eastAsia'), bold = !!child(properties, 'b');
+  const face = faceFor(name, bold);
+  if (run.attributes.length && (!activeHwpLatinFont(run.getAttributeNS(hwpLatinFontNamespace, 'face'), name) ||
+      Array.from(run.attributes).some(a => a.namespaceURI !== hwpLatinFontNamespace && a.namespaceURI !== mc &&
+        a.namespaceURI !== 'http://www.w3.org/2000/xmlns/'))) return;
+  if (!face || name !== val(fonts, 'ascii') || name !== val(fonts, 'hAnsi') ||
+      !Number.isInteger(size) || size < 16 || size > (face === 'mono' ? 24 : 28)) return;
   const spacing = child(properties, 'spacing');
   const base = spacing ? Number(val(spacing)) : null;
   if (!validSpacing(base)) return;
-  return { run, text: literal.textContent, base, em: size * 10 };
+  return { run, text: literal.textContent, base, em: size * 10, face, name };
 }
 
 function validSpacing(n: unknown): n is Spacing {
@@ -29,45 +32,69 @@ function validSpacing(n: unknown): n is Spacing {
 
 type Run = NonNullable<ReturnType<typeof readRun>>;
 
-function readCell(p: Element) {
-  if (p.getAttributeNS(hwpSourceSpacesNamespace, 'fixed') !== '1') return;
+function readCell(p: Element, singleSection: boolean) {
+  const fixed = p.getAttributeNS(hwpSourceSpacesNamespace, 'fixed') === '1';
   const source = parseHwpSourceWrap(p.getAttributeNS(hwpSourceSpacesNamespace, 'wrap'));
-  const measure = source?.cellWidth ?? source?.nestedMeasure;
-  if (!measure || !source || source.ends.length < 2 || source.ends.length > 16 ||
+  if (!source || (!fixed && !source.nestedMeasure) || source.ends.length < 2 || source.ends.length > 16 ||
       source.splitCell || source.columnCellHeight || source.expandedRowHeight) return;
-  const cell = p.parentElement, table = cell?.parentElement?.parentElement;
-  if (cell?.localName !== 'tc' || table?.localName !== 'tbl' ||
-      (source.nestedMeasure && table.parentElement?.localName !== 'tc') ||
-      val(child(child(table, 'tblPr'), 'tblLayout'), 'type') !== 'fixed') return;
-  const tc = child(cell, 'tcPr'), width = child(tc, 'tcW'), margins = child(tc, 'tcMar');
+  const parent = p.parentElement;
   const props = child(p, 'pPr'), indent = child(props, 'ind');
-  if (child(tc, 'vMerge') || child(tc, 'textDirection') || child(tc, 'noWrap') ||
-      val(width, 'type') !== 'dxa' || !margins || !props ||
-      !['0', 'off', 'false'].includes(val(child(props, 'wordWrap'))) ||
-      val(child(props, 'spacing'), 'lineRule') !== 'exact' ||
-      !['both', 'left'].includes(val(child(props, 'jc'))) || child(props, 'numPr')) return;
-  const outer = Number(val(width, 'w'));
-  const room = outer - Number(val(child(margins, 'left'), 'w')) - Number(val(child(margins, 'right'), 'w')) -
-    Number(val(indent, 'left')) - Number(val(indent, 'right'));
   const hanging = Number(val(indent, 'hanging')) - Number(val(indent, 'firstLine'));
-  // The grid was rounded once to a CSS pixel. Check the insets separately
-  // from the outer rounding so resizing a cell cannot revive a stale plan.
-  if (Math.min(Math.abs(outer - measure.outer * 15), Math.abs(outer - Math.round(measure.outer) * 15)) > 1 ||
-      !(Math.abs(outer - room - (measure.outer - measure.text) * 15) <= 4) ||
-      !Number.isSafeInteger(hanging) || !(room > 0 && room + hanging > 0)) return;
+  const inset = Number(val(indent, 'left')) + Number(val(indent, 'right'));
+  const words = val(child(props, 'wordWrap')) === '1';
+  if (!props || !words && !['0', 'off', 'false'].includes(val(child(props, 'wordWrap'))) ||
+      val(child(props, 'spacing'), 'lineRule') !== 'exact' ||
+      (!['both', 'left'].includes(val(child(props, 'jc'))) && (fixed || val(child(props, 'jc')) !== 'center')) || child(props, 'numPr')) return;
+  let room: number;
+  if (source.bodyWidth) {
+    if (parent?.localName !== 'body' || source.ends.length !== 2 || child(props, 'sectPr') ||
+        source.columnWidth || source.inlineTextBox || source.floatingTextBox || source.mixedBodyPitches) return;
+    const section = child(parent, 'sectPr');
+    if (!singleSection || !section || Number(val(child(section, 'cols'), 'num')) > 1) return;
+    const margins = child(section, 'pgMar');
+    const body = Number(val(child(section, 'pgSz'), 'w')) - Number(val(margins, 'left')) - Number(val(margins, 'right'));
+    if (!margins || val(margins, 'gutter') !== '0' || Math.abs(body - source.bodyWidth * 15) > 2) return;
+    room = body - inset;
+  } else {
+    const measure = source.cellWidth ?? source.nestedMeasure;
+    const table = parent?.parentElement?.parentElement;
+    if (!measure || parent?.localName !== 'tc' || table?.localName !== 'tbl' ||
+        (source.nestedMeasure && table.parentElement?.localName !== 'tc') ||
+        val(child(child(table, 'tblPr'), 'tblLayout'), 'type') !== 'fixed') return;
+    const tc = child(parent, 'tcPr'), width = child(tc, 'tcW'), margins = child(tc, 'tcMar');
+    if (child(tc, 'vMerge') || child(tc, 'textDirection') || child(tc, 'noWrap') ||
+        val(width, 'type') !== 'dxa' || !margins) return;
+    const outer = Number(val(width, 'w'));
+    room = outer - Number(val(child(margins, 'left'), 'w')) - Number(val(child(margins, 'right'), 'w')) - inset;
+    // The HWP importer may release 1.5px of horizontal padding in
+    // a full-size top-level cell. Do not confuse that with a resize.
+    const delta = outer - room - (measure.outer - measure.text) * 15;
+    if (Math.min(Math.abs(outer - measure.outer * 15), Math.abs(outer - Math.round(measure.outer) * 15)) > 1 ||
+        !(Math.abs(delta) <= 4 || measure.outer >= 85 && !source.nestedMeasure && Math.abs(delta + 22.5) <= 1.5)) return;
+  }
+  if (!Number.isSafeInteger(hanging) || !Number.isSafeInteger(room) || !(room > 0 && room + hanging > 0)) return;
   const runs: Run[] = [];
   for (const c of p.children) {
     if (c === props) continue;
-    const run = readRun(c);
+    const br = !fixed && child(c, 'br');
+    const run = br && c.localName === 'r' && c.namespaceURI === W && c.children.length === 2 && child(c, 'rPr') &&
+      !br.attributes.length && !br.children.length && !child(child(c, 'rPr'), 'spacing')
+      ? { run: c, text: '\n', base: null, em: 0, face: 'mono' as const, name: '' } : readRun(c);
     if (!run || runs.length >= 256) return;
     runs.push(run);
   }
   const text = runs.map(r => r.text).join('');
-  if (!/[가-힣]/u.test(text) || /[^\x20-\x7e가-힣一-龥①-⑳ㆍ「」『』※▪]/u.test(text) ||
+  if ((!fixed && !text.includes('\n')) || !/[가-힣]/u.test(text) ||
+      /[^\n\x20-\x7e가-힣ㄱ-ㅎ一-龥①-⑳ㆍ「」『』※▪◈‘’“”◁▷]/u.test(text) ||
       text.length > 8192 || hwpWrapFingerprint(text) !== source.fingerprint) return;
-  return { runs, text, ends: source.ends, room, hanging };
+  const manual = !fixed;
+  const fit = source.nestedMeasure?.fit;
+  const mono = runs.every(r => r.face === 'mono' || (manual && r.face === 'dotum' && /^ +$/.test(r.text)));
+  if ((fit && !manual) || mono && (words || source.bodyWidth) ||
+      !mono && (manual || source.ends.length !== 2 || runs.some(r => r.face === 'mono') ||
+        words && !runs.every(r => r.face === 'batang'))) return;
+  return { runs, text, ends: source.ends, room, hanging, nested: !!source.nestedMeasure, manual, fit, mono, words };
 }
-
 type Cell = NonNullable<ReturnType<typeof readCell>>;
 
 // The stored ends count non-space NFKC units. Map them back to the exact
@@ -77,6 +104,13 @@ function offsets({ text, ends }: Cell) {
   const breaks = [0];
   let normalized = 0;
   for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\n') {
+      // Preserve any leading spaces on the next line. The break
+      // itself is a separate Word run with no character spacing.
+      if (ends[breaks.length - 1] !== normalized) return;
+      breaks.push(i + 1);
+      continue;
+    }
     if (text[i] === ' ') continue;
     if (ends[breaks.length - 1] === normalized) breaks.push(i);
     normalized += normalizeHwpWrapText(text[i]).length;
@@ -84,31 +118,69 @@ function offsets({ text, ends }: Cell) {
   if (breaks.length === ends.length && normalized === ends.at(-1)) return [...breaks, text.length];
 }
 
+function proportionalLine(delta: Int8Array, spaces: number[], first: number, ink: number, available: number, following: number, words: boolean) {
+  // HWP can use a half-em space where Word uses its narrower design
+  // space. Spend the available width on real spaces first. Retain the
+  // whole word at an authored word boundary. Never add any characters.
+  const budget = available - 24; // leave 1.2 pt for rounding
+  const total = spaces.slice(first, ink).reduce((sum, n) => sum + n, 0);
+  if (!(budget > 0 && total > 0)) return;
+  const factor = Math.min(1, budget / total);
+  const gaps = spaces.slice(first, ink).map(n => Math.floor(factor * n));
+  const reclaimed = gaps.reduce((sum, n) => sum + n, 0);
+  const extra = words ? 0 : Math.floor((budget - reclaimed) / gaps.length);
+  if (extra > 12 || reclaimed + extra * gaps.length + following < available + 16) return;
+  for (let j = first; j < ink; j++) delta[j] = gaps[j - first] + extra;
+}
+
 function plan(cell: Cell, base: Spacing[]) {
   const breaks = offsets(cell);
   if (!breaks) return;
-  const advances: number[] = [], delta = new Int8Array(cell.text.length);
-  for (const [i, r] of cell.runs.entries())
-    for (const c of r.text) advances.push((c.charCodeAt(0) < 128 ? r.em / 2 : r.em) + (base[i] ?? 0));
-  let changes = false;
-  for (let i = 0; i < breaks.length - 2; i++) {
+  const advances: number[] = [], spaces: number[] = [], delta = new Int8Array(cell.text.length);
+  // Undo the measured Windows bitmap adjustment for the Word projection.
+  // A manual line break is a separate run and must never receive spacing.
+  for (const [i, shift] of (cell.fit ?? []).entries()) {
+    const next = breaks[i + 1];
+    delta.fill(-shift, breaks[i], cell.text[next - 1] === '\n' ? next - 1 : next);
+  }
+  for (const [i, r] of cell.runs.entries()) {
+    for (const c of r.text) {
+      const metric = designWidth(r.face, c);
+      if (metric === undefined) return;
+      advances.push(metric / 1024 * r.em + (base[i] ?? 0) + delta[advances.length]);
+      spaces.push(c === ' ' ? Math.max(0, Math.round((512 - metric) / 1024 * r.em)) : 0);
+    }
+  }
+  for (let i = 0; i < breaks.length - (cell.manual ? 1 : 2); i++) {
     const first = breaks[i], next = breaks[i + 1];
     let ink = next;
-    while (ink > first && cell.text[ink - 1] === ' ') ink--;
+    while (ink > first && /[ \n]/.test(cell.text[ink - 1])) ink--;
     const count = ink - first;
-    if (count < 12) continue;
+    if (count < (cell.nested ? 9 : 12)) continue;
     const room = cell.room + (i ? 0 : cell.hanging);
     const width = advances.slice(first, ink).reduce((sum, n) => sum + n, 0);
-    const following = advances.slice(ink, next + 1).reduce((sum, n) => sum + n, 0);
+    let stop = next + 1;
+    if (cell.words) {
+      if (cell.text[ink] !== ' ') continue;
+      while (stop < cell.text.length && cell.text[stop] !== ' ') stop++;
+    }
+    const following = advances.slice(ink, stop).reduce((sum, n) => sum + n, 0);
+    const explicit = cell.manual && (next === cell.text.length || cell.text[next - 1] === '\n');
     // Allow a quarter point for the print engine's line-end quantization.
-    // Keep naturally fitting lines, short labels and the final line intact.
-    if (width <= room - 5 && width + following > room + 5) continue;
+    if (width <= room - 5 && (explicit || width + following > room + 5)) continue;
+    if (!cell.mono) {
+      proportionalLine(delta, spaces, first, ink, room - width, following, cell.words);
+      continue;
+    }
     const adjustment = Math.floor((room - width - 5) / count);
-    if (!adjustment || Math.abs(adjustment) > 12 || width + adjustment * count + following <= room + 5) continue;
-    delta.fill(adjustment, first, next);
-    changes = true;
+    // A Windows-compressed short label can need most of that space
+    // back. Only relax the cap for uniformly tight nested labels.
+    const limit = cell.nested && adjustment > 0 && base.every(n => n !== null && n <= -15) ? 21 : 12;
+    if (!adjustment || Math.abs(adjustment) > limit ||
+        !explicit && width + adjustment * count + following <= room + 5) continue;
+    delta.fill(delta[first] + adjustment, first, explicit ? ink : next);
   }
-  return changes ? delta : undefined;
+  return delta.some(Boolean) ? delta : undefined;
 }
 
 function setSpacing(run: Element, amount: Spacing) {
@@ -131,7 +203,7 @@ function project(p: Element, cell: Cell, delta: Int8Array) {
       const value = (base ?? 0) + step;
       if (!validSpacing(value) || originals.length >= 256) return;
       const fragment = run.cloneNode(true) as Element;
-      child(fragment, 't')!.textContent = text.slice(first, end);
+      if (text !== '\n') child(fragment, 't')!.textContent = text.slice(first, end);
       if (step) setSpacing(fragment, value);
       originals.push(base);
       parts.push(fragment);
@@ -148,18 +220,31 @@ function project(p: Element, cell: Cell, delta: Int8Array) {
 /** The Word copy contains editable text and ordinary run properties. The
  * original tracking is only for Studio, and only if re-projecting it yields
  * exactly the current Word spacing. Never overwrite an external edit. */
-export function projectHwpWordTracking(body: Document) {
+export async function projectHwpWordTracking(body: Document) {
+  const single = body.getElementsByTagNameNS(W, 'sectPr').length === 1;
+  const requested = new Map<string, Run>();
+  const pending: [Element, Cell, Int8Array][] = [];
+  const key = (r: Run) => r.face + '/' + r.name;
   for (const p of all(body, 'p')) {
-    const cell = readCell(p);
+    if (p.hasAttributeNS(hwpSourceSpacesNamespace, 'tracking')) continue;
+    const cell = readCell(p, single);
     if (!cell) continue;
     const delta = plan(cell, cell.runs.map(r => r.base));
-    if (delta) project(p, cell, delta);
+    if (!delta) continue;
+    if (cell.mono) project(p, cell, delta);
+    else {
+      for (const r of cell.runs) requested.set(key(r), r);
+      pending.push([p, cell, delta]);
+    }
   }
+  if (!pending.length) return;
+  const verified = await verifyWordFaces(requested);
+  for (const [p, cell, delta] of pending) if (cell.runs.every(r => verified.has(key(r)))) project(p, cell, delta);
 }
 
-function tryRestore(p: Element, raw: string) {
+function tryRestore(p: Element, raw: string, single: boolean) {
   if (raw.length > 1400) return;
-  const cell = readCell(p);
+  const cell = readCell(p, single);
   if (!cell) return;
   let original: unknown;
   try { original = JSON.parse(raw); } catch { return; }
@@ -176,11 +261,12 @@ function tryRestore(p: Element, raw: string) {
   return true;
 }
 
-export function restoreHwpWordTracking(p: Element) {
+export function restoreHwpWordTracking(p: Element, single?: boolean) {
   const raw = p.getAttributeNS(hwpSourceSpacesNamespace, 'tracking');
   if (raw === null) return;
   // The exported widths, marks or text changed elsewhere. Keep those
   // edits on subsequent saves as well as on the initial import.
-  if (!tryRestore(p, raw)) p.removeAttributeNS(hwpSourceSpacesNamespace, 'wrap');
+  const singleSection = single ?? p.ownerDocument.getElementsByTagNameNS(W, 'sectPr').length === 1;
+  if (!tryRestore(p, raw, singleSection)) p.removeAttributeNS(hwpSourceSpacesNamespace, 'wrap');
   p.removeAttributeNS(hwpSourceSpacesNamespace, 'tracking');
 }
