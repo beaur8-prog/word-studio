@@ -16,7 +16,8 @@ import { sourceNestedParagraphMargins, sourceNestedTableLayout } from './source-
 import { boxedDigitHtml } from '../hwp-boxed-digit';
 import { circledCompositionHtml } from './circled-composition';
 import { characterScaleProperty } from '../character-scale';
-import { fixedHwpCellWrap, hwpScaledCellFace, hwpShortCellExpression, hwpShortCellLabel, hwpSourceWrapAttribute, hwpWrapFingerprint, normalizeHwpWrapText, parseHwpSourceWrap, type HwpSourceWrap } from '../hwp-text-advances';
+import { columnDefinitionWrap, finalGridGap } from './source-cell-geometry';
+import { hwpSourceSpacesAttribute, fixedHwpCellWrap, hwpScaledCellFace, hwpShortCellExpression, hwpShortCellLabel, hwpSourceWrapAttribute, hwpWrapFingerprint, normalizeHwpWrapText, parseHwpSourceWrap, type HwpSourceWrap } from '../hwp-text-advances';
 import type { HwpDocument } from '@rhwp/core';
 import { activeHwpHorizontalMargin, parseHwpHorizontalMargins, type PageSettings } from '../types';
 import documentLimits from '../../electron/document-limits.json';
@@ -1814,9 +1815,24 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
           ? sourceMixedCellLeading(doc, section, para, [{ controlIndex: control, cellIndex: index, cellParaIndex: cellParagraph - 1 }],
             properties, pitch ?? physicalLineHeight(properties, char), text)
           : '';
+        let columnMeasure: number | undefined;
+        if (!tag.includes(hwpSourceWrapAttribute) && !tag.includes(hwpSourceSpacesAttribute) && text.includes('ColumnDef') &&
+            !header && properties.indent < 0 && char.fontFamily === '돋움체' && properties.koreanBreakUnit === 1 &&
+            properties.alignment === 'left' && dims.colCount === 1 && c.colSpan === 1 && c.rowSpan === 1 && !c.textDirection &&
+            tableProperties.treatAsChar && !tableProperties.cellSpacing && !text.includes(characterScaleProperty)) {
+          const grid = px(c.width);
+          const available = grid - px(c.paddingLeft + c.paddingRight) - properties.marginLeft - properties.marginRight;
+          const address = JSON.stringify([{ controlIndex: control, cellIndex: index, cellParaIndex: cellParagraph - 1 }]);
+          const proof = grid <= 10000 && available + properties.indent > 12 &&
+            columnDefinitionWrap(doc, section, para, address, splitCellLines.get(key), text, entities(text.replace(/<[^>]*>/g, '')), available);
+          if (proof) {
+            columnMeasure = grid;
+            tag = tag.replace(/>$/, ` ${hwpSourceSpacesAttribute}="true" ${hwpSourceWrapAttribute}="${escape(proof)}">`);
+          }
+        }
         const wrap = new RegExp(` ${hwpSourceWrapAttribute}="([^"]*)"`).exec(tag);
         const reference = wrap ? parseHwpSourceWrap(entities(wrap[1])) : undefined;
-        const outer = authoredCellWidths.get(index);
+        const outer = columnMeasure ?? authoredCellWidths.get(index);
         const paintedCount = pitches.get(`lines:${key}`);
         // Hangul can end a line inside authored padding spaces. In pre-wrap
         // these hang outside the cell and the next word loses its indent.
@@ -2330,7 +2346,11 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
           if (margins.before && margins.before === Number(properties.spacingBefore) / 2) paragraphCssValue += `margin-top:${margins.before}px;`;
           if (margins.after && margins.after === Number(properties.spacingAfter) / 2) paragraphCssValue += `margin-bottom:${margins.after}px;`;
         }
-        return paragraphAutoSpace(cssStyle(tag, paragraphCssValue + (tableSpaces ? 'line-height:0.1pt;' : mixed)), properties);
+        const gap = final && !header && !tableSpaces && !mixed && !properties.spacingBefore && !properties.spacingAfter &&
+          !c.textDirection && cellParagraph >= 2 && !entities(text.replace(/<[^>]*>/g, '')).trim()
+          ? finalGridGap(doc, section, para, control, index, cellParagraph - 1, px(c.width)) : undefined;
+        const leading = gap ? 'margin-top:' + gap + 'px;' : '';
+        return paragraphAutoSpace(cssStyle(tag, paragraphCssValue + leading + (tableSpaces ? 'line-height:0.1pt;' : mixed)), properties);
       } catch { return tag; }
     }
     if (tag === '</td>') {
