@@ -2,7 +2,7 @@ import { cssPixels } from './hwp-cell-line';
 import { cssPoints } from './css-length';
 import { paragraphLineOffsets } from './paragraph-fragments';
 import { rowSplitPolicy } from './row-split-policy';
-import { hwpSourceWrapAttribute, hwpWrapFingerprint } from './hwp-text-advances';
+import { hwpSourceWrapAttribute, hwpWrapFingerprint, splitWordSpacingProof } from './hwp-text-advances';
 
 type HwpRowReserve = { kind: 1 | 2 | 3 | 4 | 5; authoredHeight: number; observedHeight: number; signature: string; headHeight?: number };
 
@@ -76,10 +76,11 @@ function containerSignature(row: HTMLTableRowElement, inlineStroke = false) {
   if (!blocks.every(block => block.matches('p,table'))) return;
   // Literal text and the order of authored objects and empty paragraphs
   // must still match. Preserve the standard row height for DOCX readers.
-  const structure = [...cell.querySelectorAll('p,table,tr,td,th,br,[data-docx-tab]')].map(block => [
-    block.tagName, block.getAttribute('colwidth'), block.getAttribute('colspan'), block.getAttribute('rowspan'),
-    block.getAttribute(hwpSourceWrapAttribute),
-  ]);
+  const structure = [...cell.querySelectorAll('p,table,tr,td,th,br,[data-docx-tab]')].map(block => {
+    const wrap = block.getAttribute(hwpSourceWrapAttribute);
+    return [block.tagName, block.getAttribute('colwidth'), block.getAttribute('colspan'), block.getAttribute('rowspan'),
+      splitWordSpacingProof(wrap)?.source ?? wrap];
+  });
   const inkStyle = inlineStroke ? [cell.style.verticalAlign, cell.style.borderTopStyle, cell.style.borderBottomStyle,
     ...[cell.style.borderTopWidth, cell.style.borderBottomWidth].map(value => Math.round((cssPoints(value) ?? 0) * 8)),
     ...[cell.style.paddingTop, cell.style.paddingBottom, cell.style.paddingLeft, cell.style.paddingRight]

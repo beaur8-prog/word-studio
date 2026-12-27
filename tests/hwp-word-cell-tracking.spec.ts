@@ -193,3 +193,41 @@ test('unchanged Word tracking survives a save without the Windows fonts but cann
     if (cases.length === 7) expect(cases[6]).toEqual([]);
   }
 });
+
+test('a verified Word spacing proof is independent of the original nested table height', async ({ page }) => {
+  await page.goto('/');
+  const results = await page.evaluate(async () => {
+    const { sealHwpRowReserves, printedHwpContainerHeight, inlineContainerHeight } = await import('/src/hwp-row-reserve.ts');
+    const { hwpWrapFingerprint } = await import('/src/hwp-text-advances.ts');
+    const samples = [];
+    for (const kind of [2, 3]) {
+      const root = document.createElement('div');
+      root.innerHTML = '<table style="border-collapse:collapse"><tbody><tr style="height:300px">' +
+        '<td colwidth="300" style="vertical-align:top"><p>가나다라마바사아자차</p>' +
+        '<table><tbody><tr><td><p>표</p></td></tr></tbody></table></td></tr></tbody></table>';
+      document.body.append(root);
+      const table = root.querySelector('table')!, row = table.rows[0], p = row.querySelector('p')!;
+      row.dataset.rowSplit = kind === 2 ? 'allow' : 'avoid';
+      row.dataset.hwpRowReserve = kind + ' 300 250';
+      const width = { outer: 300, text: 280 };
+      const original = { fingerprint: hwpWrapFingerprint(p.textContent!), ends: [5, 10], cellWidth: width };
+      p.dataset.hwpSourceWrap = JSON.stringify(original);
+      sealHwpRowReserves(root);
+      const height = () => (kind === 2 ? printedHwpContainerHeight(row) : inlineContainerHeight(table)) ?? null;
+      const previous = height();
+      const reopened = { ...original, wordSpacingProof: 'a12b34c56d78e90f' };
+      function measure(changes: Record<string, unknown>) {
+        p.dataset.hwpSourceWrap = JSON.stringify({ ...reopened, ...changes });
+        return height();
+      }
+      // Preserve all original geometry and reject malformed or edited evidence.
+      const heights = [previous, measure({}), measure({ ends: [6, 10] }),
+        measure({ cellWidth: { ...width, text: 271 } }), measure({ wordSpacingProof: 'broken' })];
+      p.textContent += '가';
+      samples.push([...heights, measure({})]);
+      root.remove();
+    }
+    return samples;
+  });
+  for (const heights of results) expect(heights).toEqual([250, 250, null, null, null, null]);
+});

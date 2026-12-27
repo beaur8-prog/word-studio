@@ -406,3 +406,13 @@ export function parseHwpSourceWrap(value: unknown): HwpSourceWrap | undefined {
     }
   } catch { /* Optional editing metadata does not prevent opening the file. */ }
 }
+
+// The transient proof lets Studio reproduce the previous DOCX tracking.
+// It changes neither the stored HWP line ends nor the nested table geometry.
+export function splitWordSpacingProof(raw: string | null) {
+  if (!raw || (!raw.includes('wordSpacingProof') && !raw.includes('\\u'))) return;
+  const wrap = parseHwpSourceWrap(raw);
+  if (!wrap?.wordSpacingProof) return;
+  const { wordSpacingProof, ...source } = wrap;
+  return { proof: wordSpacingProof, source: JSON.stringify(source) };
+}

@@ -1,5 +1,5 @@
 import { all, child, val, W } from './docx-format';
-import { hwpSourceSpacesNamespace, hwpWrapFingerprint, normalizeHwpWrapText, parseHwpSourceWrap } from './hwp-text-advances';
+import { hwpSourceSpacesNamespace, hwpWrapFingerprint, normalizeHwpWrapText, parseHwpSourceWrap, splitWordSpacingProof } from './hwp-text-advances';
 import { activeHwpLatinFont, hwpLatinFontNamespace } from './hwp-latin-font';
 import { faceFor, designWidth, verifyWordFaces } from './hwp-word-advances';
 
@@ -236,13 +236,10 @@ function spacingProof(cell: Cell, original: Spacing[], delta: Int8Array) {
 // supplied proof and rebuild it from the actual Word runs. On export take
 // it out of the serialized wrap, including when an edit invalidated it.
 function takeSpacingProof(p: Element) {
-  const raw = p.getAttributeNS(hwpSourceSpacesNamespace, 'wrap');
-  if (!raw || (!raw.includes('wordSpacingProof') && !raw.includes('\\u'))) return;
-  const wrap = parseHwpSourceWrap(raw);
-  if (!wrap?.wordSpacingProof) return;
-  const { wordSpacingProof, ...source } = wrap;
-  p.setAttributeNS(hwpSourceSpacesNamespace, 'wsa:wrap', JSON.stringify(source));
-  return wordSpacingProof;
+  const saved = splitWordSpacingProof(p.getAttributeNS(hwpSourceSpacesNamespace, 'wrap'));
+  if (!saved) return;
+  p.setAttributeNS(hwpSourceSpacesNamespace, 'wsa:wrap', saved.source);
+  return saved.proof;
 }
 
 /** The Word copy contains editable text and ordinary run properties. The
