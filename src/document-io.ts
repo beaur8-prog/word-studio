@@ -37,6 +37,7 @@ import { activeHwpCellLine, cssPixels, encodeHwpCellLine, hwpCellFont, parseHwpC
 import { HwpCellParagraph } from './docx-hwp-cell-line';
 import { measureHwpExportLayout } from './hwp-cell-line-export';
 import { projectHwpWordTracking } from './hwp-word-cell-tracking';
+import { projectHwpGridInsets } from './hwp-word-grid-insets';
 import { columnEndRuns } from './hwp-column-runs';
 import { hwpWrapFingerprint, parseHwpSourceWrap } from './hwp-text-advances';
 import { parseHwpCellRasterFill } from './hwp-cell-raster-fill';
@@ -1418,7 +1419,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
     bookmarkNames.add(alias); bookmarkAliases.set(name, alias); return alias;
   };
   const opened = new Set<string>();
-  let wroteUnanchored = false, hasMeasuredWrap = false;
+  let wroteUnanchored = false, hasMeasuredWrap = false, hasHwpFrame = false;
   const inline = async (nodes: JSONContent[], width: number, defaults: IRunOptions = {}): Promise<ParagraphChild[]> => {
     const runs: ParagraphChild[] = [];
     if (!wroteUnanchored) {
@@ -1744,6 +1745,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
         for (let i = 0; i < columnWidths.length; i++)
           if (!columnWidths[i]) columnWidths[i] = fallback;
         const total = columnWidths.reduce((a, b) => a + b, 0);
+        if (node.attrs?.hwpInlineTableTop != null) hasHwpFrame = true;
         const measured = context.bodyTableOffsets && node.attrs?.wordTableWidthAuto !== true && total <= width + rightMarginTwips && measuredGridFits(node.attrs?.hwpMeasuredGrid, total, width) ? node.attrs!.hwpMeasuredGrid : undefined;
         if (total > width && !measured)
           for (let i = 0; i < columnWidths.length; i++)
@@ -2161,7 +2163,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
   ]));
   const hasExactMargins = exactMargins.some(Boolean);
   if (!bookmarkNames.size && !document.comments.length && !geometries.size && !textBoxes.length &&
-      groups.length === 1 && !page.wordBackground && !explicitNoWrapTrailSpaces && !hasExactPaper && !hasExactMargins && !hasMeasuredWrap && !hwpFootnoteLayouts.size) return blob;
+      groups.length === 1 && !page.wordBackground && !explicitNoWrapTrailSpaces && !hasExactPaper && !hasExactMargins && !hasMeasuredWrap && !hasHwpFrame && !hwpFootnoteLayouts.size) return blob;
   // docx 9.12 emits resolution metadata only for replies. Standalone comments
   // need the same standard OOXML part; use its generated paragraph IDs.
   const zip = await JSZip.loadAsync(await blob.arrayBuffer());
@@ -2214,8 +2216,9 @@ export async function exportDocx(document: StudioDocument, { interactive = false
       if (changed) zip.file(name, new XMLSerializer().serializeToString(part));
     }
   }
-  if (groups.length > 1 || hasExactPaper || hasExactMargins || hasMeasuredWrap) {
+  if (groups.length > 1 || hasExactPaper || hasExactMargins || hasMeasuredWrap || hasHwpFrame) {
     const body = xml(await zip.file('word/document.xml')!.async('string'));
+    if (hasHwpFrame) projectHwpGridInsets(body);
     if (hasMeasuredWrap) await projectHwpWordTracking(body);
     if (hasExactPaper) {
       const sectionProperties = elements(body, 'sectPr');

@@ -36,6 +36,7 @@ import { tableAnchor, tableWrapFits, paragraphTableNamespace } from './table-anc
 import { hwpInlineTableBottom, hwpInlineTableBottomAttribute, hwpInlineTableTop, hwpInlineTableTopAttribute, hwpKeptTablePage, hwpTableTopGap } from './table-anchor-data';
 import { cssPixels, encodeHwpCellLine, hwpCellLineNamespace, parseHwpCellLine } from './hwp-cell-line';
 import { restoreHwpWordTracking } from './hwp-word-cell-tracking';
+import { restoreHwpGridInsets } from './hwp-word-grid-insets';
 import { hwpSourceSpacesAttribute, hwpSourceSpacesNamespace, hwpSourceWrapAttribute, parseHwpSourceWrap } from './hwp-text-advances';
 import { encodeHwpBodyLine, hwpBodyLineNamespace, parseHwpBodyLine } from './hwp-body-line';
 const parse = (text: string) => new DOMParser().parseFromString(text, 'application/xml');
@@ -96,6 +97,7 @@ export const TABLE_END_STYLE = 'WordStudioTableEnd';
 /** Temporary bookmarks let Mammoth preserve exact positions, including repeated text. */
 export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: PageSettings[],
   { preserveReflection = true, connectedBodyBorders = false, textBoxStory = false } = {}) {
+  restoreHwpGridInsets(body);
   flattenDocxCheckboxes(body);
   const format = await docxFormat(zip);
   const singleSection = body.getElementsByTagNameNS(W, 'sectPr').length === 1;
