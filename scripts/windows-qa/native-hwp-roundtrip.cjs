@@ -10,15 +10,12 @@ const { tmpdir } = require('node:os');
 const path = require('node:path');
 const lifetime = require('../native-smoke-lifetime.cjs');
 
-const scale = process.env.WORD_STUDIO_TEST_SCALE;
-if (scale !== undefined)
-  assert(/^(1(?:\.\d{1,3})?|[23](?:\.\d{1,3})?|4)$/.test(scale), 'Expected a test scale between 1 and 4');
+const { layoutArgs, isolateLayoutWindows, checkDisplayScale } = require('./native-layout-window.cjs');
 
 async function inspect(page) {
   await page.locator('.busy-indicator').waitFor({ state: 'hidden', timeout: 300000 });
   await page.evaluate(() => document.fonts.ready);
-  if (scale !== undefined)
-    assert(Math.abs(await page.evaluate(() => window.devicePixelRatio) - Number(scale)) < .001, 'Unexpected display scale');
+  await checkDisplayScale(page);
   await expect(page.locator('.document-stack')).toHaveAttribute('data-pages', /^[1-9]\d*$/, { timeout: 90000 });
   await page.locator('nav.tabs').getByRole('button', { name: '보기', exact: true }).click();
   await page.locator('.ribbon').getByRole('button', { name: '인쇄 미리보기', exact: true }).click();
@@ -55,24 +52,10 @@ async function check(file, expectedPages, expectedRows) {
   try {
     app = await electron.launch({
       executablePath: path.resolve(process.env.WORD_STUDIO_EXECUTABLE || 'release/windows/Word Studio/Word Studio.exe'),
-      args: ['--user-data-dir=' + profile, '--disable-background-timer-throttling',
-        ...(scale === undefined ? [] : ['--force-device-scale-factor=' + scale]), file],
+      args: [...layoutArgs(profile), file],
       env, timeout: 60000,
     });
-    // Keep the test profile and the user's desktop independent. Saving,
-    // reopening and the new-window IPC all run through the packaged app.
-    await app.evaluate(({ app, BrowserWindow }) => {
-      const hide = window => {
-        window.setSkipTaskbar(true);
-        window.setFocusable(false);
-        window.webContents.setBackgroundThrottling(false);
-        window.show = () => {};
-        window.focus = () => {};
-        if (window.isVisible()) window.hide();
-      };
-      BrowserWindow.getAllWindows().forEach(hide);
-      app.on('browser-window-created', (_, window) => hide(window));
-    });
+    await isolateLayoutWindows(app, profile);
     close = await lifetime(app, name, 1800000);
     const errors = [];
     const listen = window => window.on('pageerror', error => errors.push(error.name));

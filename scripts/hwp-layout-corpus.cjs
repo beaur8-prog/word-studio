@@ -26,6 +26,8 @@ function verify() {
     assert(!files.has(item.file) && !digests.has(item.sha256), 'Duplicate ' + item.file);
     assert(['convert', 'tracked-changes', 'unsupported-header'].includes(item.expected));
     if (item.expected !== 'unsupported-header') assert(Number.isInteger(item.pages) && item.pages > 0);
+    if (item.minSourceMatches !== undefined)
+      assert(item.expected === 'convert' && Number.isSafeInteger(item.minSourceMatches) && item.minSourceMatches > 0);
     files.add(item.file);
     digests.add(item.sha256);
   }
@@ -113,16 +115,18 @@ function traceFirstChange(a, b, page) {
 
 // Compare two local runs without rerunning the browser. Keep the three paths
 // separate, so improving a DOCX cannot cancel a change in a converted HWP.
-function compareReports(files) {
-  assert.equal(files.length, 2, 'Use --compare-reports before.json after.json');
+function compareReports(files, guard = false) {
+  assert.equal(files.length, 2, 'Supply before.json and after.json');
   const [left, right] = files.map(file => {
     const report = JSON.parse(fs.readFileSync(file, 'utf8'));
     assert.equal(report.version, 1, 'Incompatible report version');
     const docs = new Map(report.documents.map(d => [d.file, d]));
     assert(docs.size > 0 && docs.size === report.documents.length, 'Empty report or duplicate inputs');
     console.log('%s %s, source %s, %d inputs', report.platform, report.startedUtc, report.sourceTree, docs.size);
+    if (guard) for (const [name, d] of docs) if (d.result === 'docx') docs.delete(name);
     return docs;
   });
+  if (guard) assert([...left.values()].some(d => d.result === 'convert'), 'No converted HWP inputs');
   assert.deepEqual([...right.keys()].sort(), [...left.keys()].sort(), 'Different input sets');
   const counts = { 'A DOCX': 0, 'B HWP import': 0, 'C HWP saved DOCX': 0, blocked: 0 };
   let changes = 0;
@@ -145,6 +149,7 @@ function compareReports(files) {
         assert(Array.isArray(row[stage]) && row[stage].length, 'Missing pages ' + file);
         for (const page of row[stage]) verifyPage(page);
       }
+      if (guard) continue;
       const label = a.result === 'docx' ? 'A DOCX' : stage === 'before' ? 'B HWP import' : 'C HWP saved DOCX';
       const diff = different(a[stage], b[stage]);
       if (!diff.content.length && !diff.lines.length) continue;
@@ -153,11 +158,12 @@ function compareReports(files) {
       if (diff.lines.length) traceFirstChange(a[stage], b[stage], diff.lines[0]);
       changes++;
     }
+    if (guard) require('./hwp-layout-guard.cjs').guardHwpLines(a, b);
     if (a.result === 'docx') counts['A DOCX']++;
     else { counts['B HWP import']++; counts['C HWP saved DOCX']++; }
   }
   console.log('Compared documents:', counts);
-  console.log('Changes or failed stages: %d', changes);
+  console.log(guard ? 'HWP regressions or failed stages: %d' : 'Changes or failed stages: %d', changes);
   if (changes) process.exitCode = 1;
 }
 
@@ -356,6 +362,7 @@ async function main() {
   verify();
   const args = process.argv.slice(2);
   if (args[0] === '--compare-reports') return compareReports(args.slice(1));
+  if (args[0] === '--guard-hwp') return compareReports(args.slice(1), true);
   if (!args.length || args.length === 1 && args[0] === '--verify') {
     console.log('Stored Windows results (no browser run):');
     verifyBaseline(corpus, require('../tests/fixtures/hwp/windows-layout.json'));
@@ -363,7 +370,10 @@ async function main() {
     return;
   }
   const withWord = args.includes('--docx10');
-  const selection = args.filter(x => !['--compare-windows', '--strict-lines', '--docx10', '--emit-docx', '--trace-lines', '--proof-pdf'].includes(x));
+  const strictSource = args.includes('--strict-source-lines');
+  const traceLines = strictSource || args.includes('--trace-lines');
+  const selection = args.filter(x => !['--compare-windows', '--strict-lines', '--docx10', '--emit-docx',
+    '--trace-lines', '--strict-source-lines', '--proof-pdf'].includes(x));
   let items;
   if (selection.length === 1 && selection[0] === '--quick')
     items = corpus.filter(x => quick.has(x.file) || x.expected !== 'convert');
@@ -377,6 +387,8 @@ async function main() {
     });
     assert.equal(new Set(items).size, items.length, 'Repeated input');
   }
+  if (strictSource) assert(items.some(item => item.expected === 'convert'),
+    'Select a convertible HWP or HWPX fixture for --strict-source-lines');
   if (withWord) items.push(...docxInputs());
   const windows = args.includes('--compare-windows') ? require('../tests/fixtures/hwp/windows-layout.json') : null;
   const wordWindows = windows && withWord ? require('../tests/fixtures/hwp/windows-docx-layout.json') : null;
@@ -410,14 +422,22 @@ async function main() {
       const record = { file: item.file, sha256: item.sha256 };
       console.log(item.file);
       try {
-        Object.assign(record, await run(browser, base, item, exportDir, args.includes('--trace-lines'), proofDir));
-        if (record.result === 'convert' && args.includes('--trace-lines'))
+        Object.assign(record, await run(browser, base, item, exportDir, traceLines, proofDir));
+        if (record.result === 'convert' && traceLines)
           record.sourceTrace = await traceOriginal(item, record);
         if (item.expected === 'docx') record.wordWebPages = item.pages;
         const reference = item.expected === 'docx' ? wordWindows : windows;
         const baseline = reference?.documents.find(x => x.file === item.file);
         if (windows) assert(baseline && !baseline.error, 'Missing Windows baseline');
         check(item, record, baseline, args.includes('--strict-lines'));
+        // Identical DOCX round trips can still disagree with the HWP. Lost
+        // pairs must not turn that disagreement into a successful comparison.
+        if (strictSource && item.expected === 'convert') {
+          const { matched, differences } = record.sourceTrace;
+          const minimum = item.minSourceMatches ?? 1;
+          assert(matched >= minimum, 'Too few HWP paragraphs to compare: ' + matched + ' of ' + minimum);
+          assert(!differences.length, 'HWP source line starts differ in ' + differences.length + ' paired paragraphs');
+        }
       } catch (error) {
         failures++;
         record.error = error.message.split('\n')[0].slice(0, 180);

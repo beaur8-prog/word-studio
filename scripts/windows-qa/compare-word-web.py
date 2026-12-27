@@ -44,6 +44,28 @@ def index(pages):
     return unique
 
 
+def within_tolerance(u, v):
+    return u[0] == v[0] and abs(u[1] - v[1]) <= 3 and abs(u[2] - v[2]) <= 3
+
+
+def common_anchors(reference, before, after):
+    """Keep a fixed denominator even when words move across a page boundary."""
+    a, b, c = index(reference), index(before), index(after)
+    shared = [(p, b[key], c[key]) for key, p in a.items() if p and b.get(key) and c.get(key)]
+    hits = [(within_tolerance(p, old), within_tolerance(p, new)) for p, old, new in shared]
+    starts = [(old[3], new[3]) for p, old, new in shared if p[3]]
+    return {
+        "anchors": len(shared),
+        "beforeWithin3pt": sum(old for old, _ in hits),
+        "afterWithin3pt": sum(new for _, new in hits),
+        "gained": sum(new and not old for old, new in hits),
+        "lost": sum(old and not new for old, new in hits),
+        "wordLineStarts": len(starts),
+        "beforeSharedLineStarts": sum(old for old, _ in starts),
+        "afterSharedLineStarts": sum(new for _, new in starts),
+    }
+
+
 def compare(reference, studio):
     a, b = index(reference), index(studio)
     pairs = [(p, b[key]) for key, p in a.items() if p and b.get(key)]
@@ -63,7 +85,7 @@ def compare(reference, studio):
                                     for u, v in zip(reference, studio)),
         "anchors": len(pairs),
         "samePage": len(local),
-        "within3pt": sum(x <= 3 and y <= 3 for x, y in zip(dx, dy)),
+        "within3pt": sum(within_tolerance(u, v) for u, v in local),
         "p90Xpt": p90(dx),
         "p90Ypt": p90(dy),
         "wordLineStarts": sum(u[3] for u, _ in pairs),
@@ -78,6 +100,7 @@ def main():
     parser.add_argument("word", type=Path, help="Directory of <id>.pdf Word exports")
     parser.add_argument("studio", type=Path, help="Directory of <id>.pdf Studio exports")
     parser.add_argument("ids", nargs="*", help="Optional basenames without extension")
+    parser.add_argument("--before", type=Path, help="Optional previous Studio exports for a three-way comparison")
     args = parser.parse_args()
     manifest = Path(__file__).with_name("public-sources.json")
     ids = args.ids or [item["id"] for item in json.loads(manifest.read_text("utf-8"))["word"]]
@@ -86,7 +109,10 @@ def main():
         if not key or key != Path(key).name:
             parser.error("Expected PDF basenames only")
         name = key + ".pdf"
-        result[key] = compare(read_pdf(args.word / name), read_pdf(args.studio / name))
+        reference, current = read_pdf(args.word / name), read_pdf(args.studio / name)
+        result[key] = compare(reference, current)
+        if args.before is not None:
+            result[key]["common"] = common_anchors(reference, read_pdf(args.before / name), current)
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 

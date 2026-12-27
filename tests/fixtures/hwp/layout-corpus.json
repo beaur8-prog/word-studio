@@ -1,6 +1,7 @@
 [
   {
     "file": "public/01-employment-contract.hwp",
+    "minSourceMatches": 219,
     "title": "고용노동부 2025 표준근로계약서",
     "source": "https://www.moel.go.kr/common/downloadFile.do?bbs_id=29&bbs_seq=20250300356&file_ext=hwp&file_seq=20250800411",
     "bytes": 69120,
@@ -178,6 +179,7 @@
   },
   {
     "file": "deposit-guarantee-consent.hwp",
+    "minSourceMatches": 43,
     "title": "임대보증금 보증 미가입 동의서 (빈 서식)",
     "source": "README.md",
     "bytes": 52224,
@@ -685,6 +687,7 @@
   },
   {
     "file": "standard-lease.hwp",
+    "minSourceMatches": 98,
     "title": "표준임대차계약서 (빈 서식)",
     "source": "README.md",
     "bytes": 81920,
