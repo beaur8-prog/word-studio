@@ -37,7 +37,7 @@ import { stageHwpFurniture } from './export-furniture';
 import { stageHwpPictures } from './export-pictures';
 import { hwpBookmark, hwpExplicitTabStops, hwpTabAttribute, stageHwpTextNavigation } from './text-navigation';
 import { measuredGridAttribute } from '../hwp-measured-grid';
-import { hwpTableGrid, measuredHwpColumns, mergedCellFinalMinimum, widthsPreserveSoftWrap } from './table-grid';
+import { hwpTableGrid, measuredHwpColumns, measuredVerticalOverhang, mergedCellFinalMinimum, widthsPreserveSoftWrap } from './table-grid';
 import { sourceCentersContinuedBorders, sourceCentersMultilineRowBorders, sourceCentersTableBorders } from './source-centered-table-borders';
 import { sourceMergedOverhang } from './source-merged-overhang';
 import {
@@ -2419,6 +2419,8 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
       : style(tag, 'background-color:transparent;color:#000;font-weight:normal;');
     return style(tag.replace(/^<td/, header ? '<th' : '<td').replace(/>$/, `${diagonalAttributes(c)}${hwpCompoundBorderAttributes(c)} colwidth="${width.join(',')}">`), `width:${px(c.width)}px;height:${px(c.height)}px;padding:${verticalInset(c.paddingTop, header ? undefined : c.borderTop)}px ${horizontalInset(c.paddingRight, c.width)}px ${verticalInset(c.paddingBottom, header ? undefined : c.borderBottom)}px ${horizontalInset(c.paddingLeft, c.width)}px;vertical-align:${['top', 'middle', 'bottom'][c.verticalAlign] ?? 'top'};${noWrap ? 'white-space:nowrap;' : ''}${hwpExplicitWhiteFill(c, whiteFills)}${borders}`);
   });
+  if (!measured && !fixedMeasure && physicalColumns && tableProperties.treatAsChar && !tableProperties.hasCaption)
+    fixedMeasure = measuredVerticalOverhang(doc, section, para, control, columns, cells, pageBoxes);
   if (fixedMeasure) result = result.replace(/^<table\b/, '<table ' + measuredGridAttribute + '="' + fixedMeasure + '"');
   if (measureFlow && singlePageGrid && !compactInset && !paddedGrid && !columnLabel)
     result = result.replace(/^<table\b/, '<table data-hwp-grid-inset="true"');

@@ -1,3 +1,5 @@
+import type { HwpDocument } from '@rhwp/core';
+
 /** Resolve cumulative source edges before dividing merged cells. Treating each
  * colspan as equal columns destroys the narrow label grids used by HWP forms. */
 export function hwpTableGrid(cells: Record<string, number>[], axis: 'col' | 'row', length: number): number[] {
@@ -111,6 +113,49 @@ export function measuredHwpColumns(cells: SourceCellWidth[], count: number, widt
   if (cellPages.size !== cells.length) return;
   const twips = edges.map(n => Math.round(n / 5));
   return raw.map((_,i) => (twips[i+1] - twips[i]) / 15);
+}
+
+type GridReader = Pick<HwpDocument, 'getPageInfo' | 'getCellParagraphCount' | 'getParagraphLineMetrics' |
+  'getTextInCellByPath' | 'getCellParaPropertiesAt'>;
+type VerticalCell = SourceCellWidth & { rowSpan: number; textDirection: number; paddingLeft: number; paddingRight: number };
+
+/** A vertically merged table can intentionally use part of the paper margin.
+ * After measuredHwpColumns has verified every painted edge, keep the rounded
+ * editor columns only if the line measures independently prove the full grid.
+ * Empty cells and split pages cannot supply that evidence. */
+export function measuredVerticalOverhang(doc: GridReader, section: number, para: number, control: number,
+  columns: number[], cells: VerticalCell[], boxes: PaintedCellBox[]) {
+  if (columns.length < 2 || !boxes.length || boxes.length !== cells.length || !cells.some(c => c.rowSpan > 1) ||
+      cells.some(c => c.textDirection || c.colSpan !== 1) || boxes.some(b => b.pageIndex !== boxes[0].pageIndex)) return;
+  try {
+    const page = JSON.parse(doc.getPageInfo(boxes[0].pageIndex));
+    const body = page.columns?.length === 1 ? Number(page.columns[0].width) : 0;
+    const total = columns.reduce((sum, width) => sum + Math.max(1, Math.round(width)), 0);
+    const left = boxes.reduce((x, b) => Math.min(x, b.x), Infinity);
+    if (!(body > 0 && total > body + 1 && total <= page.width - page.bodyLeft &&
+        left >= 0 && left + total <= page.width && boxes.every(b => b.x + b.w <= page.width + .1))) return;
+    for (const cell of cells) {
+      const count = doc.getCellParagraphCount(section, para, control, cell.index);
+      const width = (cell.width - cell.paddingLeft - cell.paddingRight) / 75;
+      if (!(count > 0 && width > 0 && Math.abs(Math.round(columns[cell.col]) - cell.width / 75) <= .51)) return;
+      for (let i = 0; i < count; i++) {
+        const path = JSON.stringify([{ controlIndex: control, cellIndex: cell.index, cellParaIndex: i }]);
+        const props = JSON.parse(doc.getCellParaPropertiesAt(section, para, control, cell.index, i));
+        if (props.marginLeft || props.marginRight || props.indent || props.headType !== 'None' || props.tabStops?.length) return;
+        const metrics = JSON.parse(doc.getParagraphLineMetrics(section, para, path));
+        if (!metrics.stored || metrics.controlCount || !metrics.lines?.length || metrics.lines[0].textStart !== 0) return;
+        const text = doc.getTextInCellByPath(section, para, path, 0, 0xffffffff);
+        if (!text.trim() || /[\x00-\x1f]/.test(text)) return;
+        let start = -1;
+        for (const line of metrics.lines) {
+          if (!(Number.isInteger(line.textStart) && line.textStart > start && line.textStart < text.length &&
+              Math.abs(line.width - width) <= .11)) return;
+          start = line.textStart;
+        }
+      }
+    }
+    return total * 15 + ' ' + Math.round(body * 15);
+  } catch { return; }
 }
 
 type SourceLineRun = { text?: string; w: number; h: number; y: number; charStart?: number; charX?: number[] };

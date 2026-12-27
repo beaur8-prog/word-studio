@@ -1,6 +1,41 @@
 import { expect, test } from '@playwright/test';
-import { measuredHwpColumns, mergedCellFinalMinimum, widthsPreserveSoftWrap } from '../src/hwp/table-grid';
+import { measuredHwpColumns, measuredVerticalOverhang, mergedCellFinalMinimum, widthsPreserveSoftWrap } from '../src/hwp/table-grid';
 import { measuredGridFits } from '../src/hwp-measured-grid';
+
+test('keep the one-page vertical merge past the body only with matching cell and line measures', () => {
+  const columns = [100.4, 80.4];
+  const cells = [0, 1, 1].map((col, index) => ({
+    index, col, colSpan: 1, rowSpan: col ? 1 : 2, width: col ? 6030 : 7530,
+    textDirection: 0, paddingLeft: 75, paddingRight: 75,
+  }));
+  const boxes = cells.map(c => ({ cellIdx: c.index, pageIndex: 0, x: c.col ? 120.4 : 20, w: c.width / 75 }));
+  const measure = (mode = '') => {
+    const reader = {
+      getPageInfo: () => JSON.stringify({ width: mode === 'paper' ? 198 : 220, bodyLeft: 20, columns: [{ width: 160 }] }),
+      getCellParagraphCount: () => 1,
+      getCellParaPropertiesAt: () => JSON.stringify({ headType: 'None', indent: mode === 'indent' ? 2 : 0 }),
+      getTextInCellByPath: () => mode === 'empty' ? ' ' : '가나다라',
+      getParagraphLineMetrics: (_s: number, _p: number, path: string) => {
+        const width = JSON.parse(path)[0].cellIndex === 0 ? 98.4 : 78.4;
+        return JSON.stringify({ stored: mode !== 'missing', controlCount: mode === 'control' ? 1 : 0,
+          lines: [{ textStart: 0, width }, { textStart: mode === 'offset' ? 0 : 3, width: mode === 'width' ? width + 1 : width }] });
+      },
+    };
+    return measuredVerticalOverhang(reader, 0, 0, 0, columns, cells, boxes);
+  };
+  expect(measuredHwpColumns(cells, 2, 13560, boxes)).toBeDefined();
+  expect(measure()).toBe('2700 2400');
+  expect(measuredGridFits(measure(), 2700, 2400)).toBe(true);
+  expect(measuredGridFits(measure(), 2700, 2385)).toBe(false);
+  expect(measuredGridFits(measure(), 2715, 2400)).toBe(false);
+  for (const input of ['paper', 'indent', 'empty', 'control', 'missing', 'offset', 'width'])
+    expect(measure(input)).toBeUndefined();
+  boxes[2].pageIndex++;
+  expect(measure()).toBeUndefined();
+  boxes[2].pageIndex--;
+  cells[0].rowSpan = 1;
+  expect(measure()).toBeUndefined();
+});
 
 test('round cumulative Hangul grid edges just once and preserve ordinary row flow', () => {
   const cols = [752, 768], width = 1520;
