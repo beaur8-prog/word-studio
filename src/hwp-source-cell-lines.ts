@@ -134,6 +134,19 @@ export function horizontalInkFits(paragraph: HTMLElement, range: Range, bounds: 
   return true;
 }
 
+// A numbered HWP column may require Word autofit to retain noWrap.
+// Accept only a frozen print grid with explicit sizes, and only for
+// fixedCell references whose own column and ink are checked below.
+function fixedNoWrapPrintGrid(table: HTMLTableElement) {
+  if (table.dataset.wordTableLayout !== 'autofit' || table.dataset.wordTableWidthAuto === 'true' ||
+      table.parentElement?.closest('td,th,[data-column-count],[data-document-textbox]') ||
+      getComputedStyle(table).tableLayout !== 'fixed' ||
+      !table.querySelector(':scope > :is(tbody,thead,tfoot) > tr > [data-word-no-wrap-dxa]')) return false;
+  const grid = [...table.querySelectorAll<HTMLTableColElement>(':scope > colgroup > col')];
+  return grid.length > 0 && grid.every(column =>
+    /^\d+(?:\.\d+)?px$/.test(column.style.width) && parseFloat(column.style.width) > 0);
+}
+
 function fixedSingleLineTable(table: HTMLTableElement, allowRelatedMember = false) {
   // Native HWP grids can have real fixed columns before DOCX gives the
   // model an explicit Word layout attribute.
@@ -1653,7 +1666,7 @@ function restoreFittedCellLineEnds(paragraph: HTMLParagraphElement, reference: H
   const source = reference.fixedCell ?? reference.cellWidth;
   if (!source || !(cell instanceof HTMLTableCellElement) || cell.tagName !== 'TD' ||
       cell.rowSpan !== 1 || cell.colSpan !== 1 || !table || !body ||
-      (!reference.fixedCell && table.dataset.hwpCenteredBorders !== 'continuation') || !fixedSingleLineTable(table) ||
+      (!reference.fixedCell && table.dataset.hwpCenteredBorders !== 'continuation') ||
       paragraph.matches('[data-print-paragraph-fragment],[data-print-soft-end],[data-paragraph-border-box],[data-word-paragraph-bottom-border]') ||
       paragraph.querySelector(excludedInline + ',:not(span,strong,b,em,i,u),[data-note-reference],[data-document-field],[data-word-overlap],[data-flow-widget]')) return;
 
@@ -1706,7 +1719,14 @@ function restoreFittedCellLineEnds(paragraph: HTMLParagraphElement, reference: H
     paragraph.replaceChildren(...original);
     if (terminal) paragraph.style.cssText = originalStyle;
   };
-  paragraph.replaceChildren(lineOpportunities(input, cuts, range));
+  const flow = lineOpportunities(input, cuts, range);
+  // Body-line paragraphs use their own run heights. A new inline box
+  // inheriting the DOCX paragraph mark can raise a shorter run.
+  if (reference.fixedCell && paragraph.hasAttribute('data-hwp-body-line')) {
+    for (const child of flow.children)
+      if (child instanceof HTMLSpanElement) child.style.display = 'contents';
+  }
+  paragraph.replaceChildren(flow);
   if (terminal) {
     const placement = hwpCellTerminalLayout(paragraph, font, advance, end);
     if (!placement) { restore(); return; }
@@ -1824,7 +1844,8 @@ export function layoutHwpFittedCellLineEnds(root: HTMLElement) {
   const range = document.createRange();
   const targets = '.print-content table:is([data-hwp-centered-borders="continuation"],:has(p[data-hwp-source-wrap*="fixedCell"]))';
   for (const table of root.querySelectorAll<HTMLTableElement>(targets)) {
-    if (!fixedSingleLineTable(table)) continue;
+    const fixed = fixedSingleLineTable(table);
+    if (!fixed && !fixedNoWrapPrintGrid(table)) continue;
     const paragraphs = table.querySelectorAll<HTMLParagraphElement>(`td > p[${hwpSourceWrapAttribute}]`);
     if (!paragraphs.length) continue;
     const boxes = [table, ...table.querySelectorAll('tr,td,th,p,h1,h2,h3,h4,h5,h6')];
@@ -1833,7 +1854,8 @@ export function layoutHwpFittedCellLineEnds(root: HTMLElement) {
     for (const paragraph of paragraphs) {
       const reference = parseHwpSourceWrap(paragraph.getAttribute(hwpSourceWrapAttribute));
       const text = paragraph.textContent ?? '';
-      if (!reference || !(reference.cellWidth || reference.fixedCell) || reference.columnCellHeight || reference.ends.length < 2 ||
+      if (paragraph.closest('table') !== table || !reference || !(reference.fixedCell || fixed && reference.cellWidth) ||
+          reference.columnCellHeight || reference.ends.length < 2 ||
           reference.fingerprint !== hwpWrapFingerprint(text) || reference.ends.at(-1) !== normalizeHwpWrapText(text).length) continue;
       const restore = restoreFittedCellLineEnds(paragraph, reference, range);
       if (restore) rollback.push(restore);

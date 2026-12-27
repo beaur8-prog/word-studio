@@ -1648,11 +1648,14 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
   // must still match both the grid and section at save/reopen time.
   let fixedMeasure: string | undefined, fixedText: boolean | undefined;
   function fixedGridFits() {
-    if (measured || !pageBoxes.length || pageBoxes.some(box => box.pageIndex !== pageBoxes[0].pageIndex)) return true;
+    if (measured || !pageBoxes.length) return true;
     const page = JSON.parse(doc.getPageInfo(pageBoxes[0].pageIndex));
     const available = page.columns?.length === 1 && Number(page.columns[0].width);
     const total = columns.reduce((sum, width) => sum + Math.max(1, Math.round(width)), 0);
     if (!available || total < available - 1) return true;
+    // An unmeasured grid spanning pages may be scaled down by the
+    // DOCX writer. Never use one page's padding to justify the others.
+    if (pageBoxes.some(box => box.pageIndex !== pageBoxes[0].pageIndex)) return total <= available;
     const overhang = px(tableProperties.tableWidth) - available;
     const padded = cells.every(c => c.col + c.colSpan !== columns.length || px(c.paddingRight) >= overhang);
     if (physicalColumns && tableProperties.treatAsChar && !tableProperties.hasCaption &&
