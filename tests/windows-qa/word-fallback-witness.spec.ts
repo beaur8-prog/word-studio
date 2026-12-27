@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 const inventory = JSON.parse(readFileSync(process.env.WINDOWS_PUBLIC_QA_INVENTORY!, 'utf8'));
@@ -7,7 +8,12 @@ if (!sample) throw Error('The exact public Word original is required');
 
 test('Windows Word requested Latin face with installed variants and source language', async ({ browser, baseURL }) => {
   test.setTimeout(180_000);
-  const data = [...readFileSync(sample.path)];
+  const original = readFileSync(sample.path);
+  const hash = createHash('sha256').update(original).digest('hex');
+  const reference = JSON.parse(readFileSync(new URL('../fixtures/hwp/windows-docx-layout.json', import.meta.url), 'utf8'))
+    .documents.find((doc: { file: string; sha256: string }) => doc.file === sample.id + '.docx' && doc.sha256 === hash);
+  if (!reference?.wordWebPages) throw Error('Missing Word web reference for these exact input bytes');
+  const data = [...original];
   const variants = [
     { label: 'baseline' },
     { label: 'source language', lang: 'en-US' },
@@ -56,7 +62,12 @@ test('Windows Word requested Latin face with installed variants and source langu
         } finally { print.dispose(); }
       }, { bytes:data, variant });
       console.log('WINDOWS_WORD_FALLBACK_WITNESS ' + JSON.stringify({ label:variant.label, ...result }));
-      if (variant.label === 'baseline') expect(result.pages).toBe(8);
+      if (variant.label === 'baseline') {
+        // Compare the default fonts to Word's page count, not the previous
+        // extra page from font substitution. Check the Studio grid as well.
+        expect(result.pages).toBe(reference.wordWebPages);
+        expect(result.counts).toEqual(reference.before.map((p: { rows: number }) => p.rows));
+      }
     } finally { await context.close(); }
   }
 });

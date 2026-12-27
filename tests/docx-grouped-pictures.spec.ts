@@ -76,7 +76,16 @@ test('an otherwise empty grouped drawing anchor keeps its real paragraph line in
  await page.goto('/');await page.locator('input[type=file]').first().setInputFiles({name:'group-anchor-line.docx',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',buffer:await groupedDrawing('mixed')});
  const editor=page.getByRole('textbox',{name:'문서 편집 영역',exact:true});await expect(editor.locator('img[data-inline-image]')).toHaveCount(1);
  const measure=(el:Element)=>{const s=el.closest('.document-stack,.print-page')!.getBoundingClientRect(),r=el.getBoundingClientRect();return{y:r.top-s.top,height:r.height};};
- const before=await editor.locator('p').filter({hasText:'BODY AFTER'}).evaluate(measure);await page.getByRole('button',{name:'보기',exact:true}).click();await page.getByRole('button',{name:'인쇄 미리보기',exact:true}).click();const after=await page.locator('.print-content p').filter({hasText:'BODY AFTER'}).evaluate(measure);expect(after.y).toBeCloseTo(before.y,0);
+ // Image insertion can precede the first Word line measurement. Wait for
+ // the imported multiplier to be resolved before comparing the two views.
+ const body = editor.locator('p').filter({hasText: 'BODY AFTER'});
+ await expect.poll(() => body.evaluate(p => p.style.lineHeight)).toMatch(/px$/);
+ const before = await body.evaluate(measure);
+ await page.getByRole('button', {name: '보기', exact: true}).click();
+ await page.getByRole('button', {name: '인쇄 미리보기', exact: true}).click();
+ const after = await page.locator('.print-content p').filter({hasText: 'BODY AFTER'}).evaluate(measure);
+ expect(after.y).toBeCloseTo(before.y, 0);
+ expect(after.height).toBeCloseTo(before.height, 0);
 });
 
 
