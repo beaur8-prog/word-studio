@@ -82,6 +82,8 @@ export interface StudioDocument {
   wordDefaultLanguage?: WordDefaultLanguage;
   /** Document-wide Word auto hyphenation flag. Undefined keeps the DOCX element absent. */
   wordAutoHyphenation?: boolean;
+  /** Keep the line before a manual break at its natural width in a justified paragraph. */
+  wordDoNotExpandShiftReturn?: boolean;
   /** Preserve the authored Word trailing-space wrap option, including explicit off. */
   wordWrapTrailSpaces?: boolean;
   /** The Word default layout applies when the source omitted the compatibility option. */

@@ -7,7 +7,7 @@ type Snapshot = { body: Node; metadata: string };
 
 function metadata(doc: StudioDocument) {
   return JSON.stringify([doc.id, doc.title, doc.page, doc.comments, doc.wordDefaultLanguage,
-    doc.wordAutoHyphenation, doc.wordWrapTrailSpaces, doc.wordDefaultHangingSpaces]);
+    doc.wordAutoHyphenation, doc.wordDoNotExpandShiftReturn, doc.wordWrapTrailSpaces, doc.wordDefaultHangingSpaces]);
 }
 
 // Recovery can finish every few seconds. Only an explicit file save changes

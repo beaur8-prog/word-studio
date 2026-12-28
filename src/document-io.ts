@@ -210,7 +210,7 @@ export function validateDocument(input: unknown): StudioDocument {
   if (!object(input)) fail("Word Studio 문서가 올바른 JSON 객체가 아닙니다.");
   keysOnly(
     input,
-    ["id", "format", "version", "title", "content", "page", "wordDefaultLanguage", "wordAutoHyphenation", "wordWrapTrailSpaces", "wordDefaultHangingSpaces", "comments", "updatedAt"],
+    ["id", "format", "version", "title", "content", "page", "wordDefaultLanguage", "wordAutoHyphenation", "wordDoNotExpandShiftReturn", "wordWrapTrailSpaces", "wordDefaultHangingSpaces", "comments", "updatedAt"],
     "문서",
   );
   if (input.format !== "word-studio" || input.version !== 1)
@@ -225,6 +225,8 @@ export function validateDocument(input: unknown): StudioDocument {
   }
   if (input.wordAutoHyphenation !== undefined && typeof input.wordAutoHyphenation !== 'boolean')
     fail('Word 자동 하이픈 설정이 올바르지 않습니다.');
+  if (input.wordDoNotExpandShiftReturn !== undefined && typeof input.wordDoNotExpandShiftReturn !== 'boolean')
+    fail('Word 수동 줄바꿈 정렬 설정이 올바르지 않습니다.');
   if (input.wordWrapTrailSpaces !== undefined && typeof input.wordWrapTrailSpaces !== 'boolean')
     fail('Word 줄 끝 공백 설정이 올바르지 않습니다.');
   if (input.wordDefaultHangingSpaces !== undefined && input.wordDefaultHangingSpaces !== true)
@@ -899,7 +901,10 @@ export async function importFile(file: File): Promise<ImportResult> {
     };
     const autoHyphenation = readOption(wordChild(settingsRoot, 'autoHyphenation'));
     if (autoHyphenation !== undefined) doc.wordAutoHyphenation = autoHyphenation;
-    const wrapTrailSpaces = readOption(wordChild(wordChild(settingsRoot, 'compat'), 'wrapTrailSpaces'));
+    const compat = wordChild(settingsRoot, 'compat');
+    const naturalBreak = readOption(wordChild(compat, 'doNotExpandShiftReturn'));
+    if (naturalBreak !== undefined) doc.wordDoNotExpandShiftReturn = naturalBreak;
+    const wrapTrailSpaces = readOption(wordChild(compat, 'wrapTrailSpaces'));
     if (wrapTrailSpaces !== undefined) doc.wordWrapTrailSpaces = wrapTrailSpaces;
   }
   if (doc.wordWrapTrailSpaces === undefined) {
@@ -2124,6 +2129,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
     evenAndOddHeaderAndFooters: differentOddEven,
     hyphenation: { autoHyphenation: document.wordAutoHyphenation },
     compatibility: { noColumnBalance: groups.some(group => group.page.columns?.balance === false), doNotBreakWrappedTables: false,
+      doNotExpandShiftReturn: document.wordDoNotExpandShiftReturn,
       suppressBottomSpacing: document.page.suppressBottomSpacing !== false, wrapTrailSpaces: document.wordWrapTrailSpaces },
     numbering: { config: numbering },
     footnotes, endnotes,
@@ -2149,6 +2155,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
   });
   const blob = await Packer.toBlob(docx);
   const explicitNoWrapTrailSpaces = document.wordWrapTrailSpaces === false;
+  const expandShiftReturn = document.wordDoNotExpandShiftReturn === false;
   const exactPaper = groups.map(({ page }) => {
     if (page.size !== 'Custom') return;
     const [width, height] = activeDocxPrintPaper(page) ?? paperSize(page);
@@ -2163,25 +2170,30 @@ export async function exportDocx(document: StudioDocument, { interactive = false
   ]));
   const hasExactMargins = exactMargins.some(Boolean);
   if (!bookmarkNames.size && !document.comments.length && !geometries.size && !textBoxes.length &&
-      groups.length === 1 && !page.wordBackground && !explicitNoWrapTrailSpaces && !hasExactPaper && !hasExactMargins && !hasMeasuredWrap && !hasHwpFrame && !hwpFootnoteLayouts.size) return blob;
+      groups.length === 1 && !page.wordBackground && !explicitNoWrapTrailSpaces && !expandShiftReturn && !hasExactPaper && !hasExactMargins && !hasMeasuredWrap && !hasHwpFrame && !hwpFootnoteLayouts.size) return blob;
   // docx 9.12 emits resolution metadata only for replies. Standalone comments
   // need the same standard OOXML part; use its generated paragraph IDs.
   const zip = await JSZip.loadAsync(await blob.arrayBuffer());
   await writeHwpFootnoteLayouts(zip, hwpFootnoteLayouts);
-  if (page.wordBackground || explicitNoWrapTrailSpaces) {
+  if (page.wordBackground || explicitNoWrapTrailSpaces || expandShiftReturn) {
     const settings = xml(await zip.file('word/settings.xml')!.async('string'));
     if (page.wordBackground) {
       const main = xml(await zip.file('word/document.xml')!.async('string'));
       writeWordBackground(main, settings, page.wordBackground);
       zip.file('word/document.xml', new XMLSerializer().serializeToString(main));
     }
-    if (explicitNoWrapTrailSpaces) {
-      // The writer omits false compatibility flags. Restore the authored off
-      // value after the generated legacy flags and before the mode setting.
+    if (explicitNoWrapTrailSpaces || expandShiftReturn) {
+      // The writer omits false compatibility flags. Keep explicit off
+      // distinct from absence and respect CT_Compat sequence order.
       const compat = settings.getElementsByTagNameNS(W, 'compat')[0];
-      const flag = settings.createElementNS(W, 'w:wrapTrailSpaces');
-      flag.setAttributeNS(W, 'w:val', 'false');
-      compat.insertBefore(flag, compat.getElementsByTagNameNS(W, 'compatSetting')[0] ?? null);
+      const off = (name: string, before: string[]) => {
+        const flag = settings.createElementNS(W, 'w:' + name);
+        flag.setAttributeNS(W, 'w:val', 'false');
+        compat.insertBefore(flag, Array.from(compat.children)
+          .find(el => el.namespaceURI === W && before.includes(el.localName)) ?? null);
+      };
+      if (expandShiftReturn) off('doNotExpandShiftReturn', ['suppressBottomSpacing', 'wrapTrailSpaces', 'compatSetting']);
+      if (explicitNoWrapTrailSpaces) off('wrapTrailSpaces', ['compatSetting']);
     }
     zip.file('word/settings.xml', new XMLSerializer().serializeToString(settings));
   }

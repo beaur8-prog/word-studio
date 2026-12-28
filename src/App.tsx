@@ -376,6 +376,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     [page, setPage] = useState<PageSettings>(initial.page),
     [wordDefaultLanguage, setWordDefaultLanguage] = useState(initial.wordDefaultLanguage),
     [wordAutoHyphenation, setWordAutoHyphenation] = useState(initial.wordAutoHyphenation),
+    [wordDoNotExpandShiftReturn, setWordDoNotExpandShiftReturn] = useState(initial.wordDoNotExpandShiftReturn),
     [wordWrapTrailSpaces, setWordWrapTrailSpaces] = useState(initial.wordWrapTrailSpaces),
     [wordDefaultHangingSpaces, setWordDefaultHangingSpaces] = useState(initial.wordDefaultHangingSpaces),
     [comments, setComments] = useState<Comment[]>(initial.comments),
@@ -524,6 +525,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     page,
     wordDefaultLanguage,
     wordAutoHyphenation,
+    wordDoNotExpandShiftReturn,
     wordWrapTrailSpaces,
     wordDefaultHangingSpaces,
     comments,
@@ -533,11 +535,11 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
   const lastSessionDocument = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!editor || !session.current) return;
-    const doc = currentRef.current, signature = JSON.stringify([doc.id, doc.title, doc.page, doc.wordDefaultLanguage, doc.wordAutoHyphenation, doc.wordWrapTrailSpaces, doc.wordDefaultHangingSpaces, doc.comments, doc.content]);
+    const doc = currentRef.current, signature = JSON.stringify([doc.id, doc.title, doc.page, doc.wordDefaultLanguage, doc.wordAutoHyphenation, doc.wordDoNotExpandShiftReturn, doc.wordWrapTrailSpaces, doc.wordDefaultHangingSpaces, doc.comments, doc.content]);
     if (lastSessionDocument.current === signature) return;
     const changed = lastSessionDocument.current !== undefined;
     lastSessionDocument.current = signature; session.current.onDocument(structuredClone(doc), changed);
-  }, [editor, documentId, title, page, wordDefaultLanguage, wordAutoHyphenation, wordWrapTrailSpaces, wordDefaultHangingSpaces, comments, revision]);
+  }, [editor, documentId, title, page, wordDefaultLanguage, wordAutoHyphenation, wordDoNotExpandShiftReturn, wordWrapTrailSpaces, wordDefaultHangingSpaces, comments, revision]);
   const overlays = useRef({ modal, command, fileMenu }); overlays.current = { modal, command, fileMenu };
   useEffect(() => {
     if (!editor || !session.current) return;
@@ -562,6 +564,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
   }, [editor, androidSession?.active]);
   const unusedStartupDocument = (doc: StudioDocument) => !startupTouched.current && doc.id === initial.id &&
     doc.title === initial.title && doc.wordDefaultLanguage === initial.wordDefaultLanguage && doc.wordAutoHyphenation === initial.wordAutoHyphenation &&
+    doc.wordDoNotExpandShiftReturn === initial.wordDoNotExpandShiftReturn &&
     doc.wordWrapTrailSpaces === initial.wordWrapTrailSpaces && doc.wordDefaultHangingSpaces === initial.wordDefaultHangingSpaces &&
     JSON.stringify(doc.page) === JSON.stringify(initial.page) &&
     JSON.stringify(doc.comments) === JSON.stringify(initial.comments) &&
@@ -591,7 +594,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       });
     }, 600);
     return () => clearTimeout(id);
-  }, [editor, documentId, title, page, wordDefaultLanguage, wordAutoHyphenation, wordWrapTrailSpaces, wordDefaultHangingSpaces, comments, revision]);
+  }, [editor, documentId, title, page, wordDefaultLanguage, wordAutoHyphenation, wordDoNotExpandShiftReturn, wordWrapTrailSpaces, wordDefaultHangingSpaces, comments, revision]);
   useEffect(() => {
     const persist = (event: BeforeUnloadEvent) => {
       if (disk.active ? disk.isDirty() || fileActionPending.current : pendingRecovery.current) {
@@ -738,6 +741,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     setPage(doc.page);
     setWordDefaultLanguage(doc.wordDefaultLanguage);
     setWordAutoHyphenation(doc.wordAutoHyphenation);
+    setWordDoNotExpandShiftReturn(doc.wordDoNotExpandShiftReturn);
     setWordWrapTrailSpaces(doc.wordWrapTrailSpaces);
     setWordDefaultHangingSpaces(doc.wordDefaultHangingSpaces);
     setComments(doc.comments);

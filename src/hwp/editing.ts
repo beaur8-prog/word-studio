@@ -576,6 +576,22 @@ function measurementColumns(table: HTMLTableElement) {
   return columns;
 }
 
+// A short label and the following text can share a single justified
+// HWP paragraph. Keep its manual break. Word otherwise stretches the
+// label across the whole line, even when it contains just two letters.
+function hasJustifiedManualBreak(node: StudioDocument['content']): boolean {
+  if (node.type === 'paragraph' || node.type === 'heading') {
+    if (node.attrs?.textAlign !== 'justify') return false;
+    let hasText = false;
+    for (const run of node.content ?? []) {
+      if (run.text?.trim()) hasText = true;
+      if (hasText && run.type === 'hardBreak') return true;
+    }
+    return false;
+  }
+  return node.content?.some(hasJustifiedManualBreak) ?? false;
+}
+
 export function importEditableHwp(source: EditableHwp, name: string): StudioDocument {
   checkHwpHtmlSize(hwpHtmlBytes(source.html));
   const clean = sanitizeImportedHtml(source.html);
@@ -686,8 +702,10 @@ export function importEditableHwp(source: EditableHwp, name: string): StudioDocu
       placeSectionFrames(root, root, pages, 'hwp');
     }
   }
+  const content = parseDocumentHtml(root.innerHTML);
   return { format: 'word-studio', version: 1, id: crypto.randomUUID(), title: name.replace(/\.(hwp|hwpx)$/i, ''),
-    content: parseDocumentHtml(root.innerHTML), page: source.page, comments: [], updatedAt: new Date().toISOString() };
+    ...(hasJustifiedManualBreak(content) ? { wordDoNotExpandShiftReturn: true } : {}),
+    content, page: source.page, comments: [], updatedAt: new Date().toISOString() };
 }
 
 export async function previewEditableHwp(source: EditableHwp, name: string, onProgress?: HwpProgressReporter, signal?: AbortSignal): Promise<EditableHwp> {
