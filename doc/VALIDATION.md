@@ -1,5 +1,7 @@
 # Word Studio 검증
 
+[웹 Word 대조와 Windows 배율 검사](WINDOWS_WORD_WEB_LAYOUT.md)에 일반 DOCX 10개의 쪽수·줄 시작·PDF 좌표, 한글 원본과 저장 전후 줄 대조, 설치 앱에서 재현하는 절차를 정리했다.
+
 [공통 조판 설계와 Windows 비교 기준](CROSS_PLATFORM_LAYOUT.md)에 같은 HWP·HWPX 64개와 Word 원본 10개를 함께 검사하는 절차, 쪽별 본문·줄 경계의 차이와 측정 시간을 정리했다.
 
 ## Windows에서 한글 양식의 DOCX 저장 전후 비교

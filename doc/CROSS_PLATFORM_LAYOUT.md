@@ -2,9 +2,11 @@
 
 **구현 제안 · 2026-12-27 · 대상은 macOS, Windows, Linux, Android 태블릿**
 
+**최신 실측은 [Windows에서 웹 Word와 비교한 결과](WINDOWS_WORD_WEB_LAYOUT.md)를 먼저 본다.** 표준임대차계약서, 보증 미가입 동의서, 표준근로계약서는 현재 Windows에서 양쪽 단계의 비교 가능 문단 360개가 모두 원본 줄 시작점과 일치한다. 아래에는 변경 전 사례를 남겼다.
+
 같은 문서를 같은 Word Studio 버전으로 열면 기기마다 **각 줄의 첫 글자와 끝 글자, 쪽의 시작과 끝, 표가 나뉘는 행**이 같아야 한다. 화면 확대, 모니터 배율, 태블릿 회전은 종이를 보여 주는 크기만 바꾼다. 글자 가장자리의 색과 선명도는 달라도 된다.
 
-이 문서는 [현재 앱 코드](https://github.com/beaur8-prog/word-studio/tree/1ec70fb76f840b262703cab9f0aed604b7569d6d)에서 공통 엔진으로 옮기는 작업 지침이다. **이번에 추가한 것은 비교 도구·시험 원본·측정 기록이다. 아래 공통 엔진은 아직 구현 전이다.** 기준은 Word Studio 안의 편집, 읽기, 인쇄 미리보기와 PDF 인쇄다. 외부 한컴오피스와 Microsoft Word의 조판은 별도 호환성 검사로 다룬다.
+이 문서는 [초기 측정 당시 앱 코드](https://github.com/beaur8-prog/word-studio/tree/1ec70fb76f840b262703cab9f0aed604b7569d6d)에서 공통 엔진으로 옮기는 작업 지침이다. 아래 공통 엔진은 구현 제안이다. Windows 측정값은 이전 버전의 기록이다. 기준은 Word Studio 안의 편집, 읽기, 인쇄 미리보기와 PDF 인쇄다. 외부 한컴오피스와 Microsoft Word의 조판은 별도 호환성 검사로 다룬다.
 
 [Mac에서 시작](#mac에서-먼저-할-일) · [Windows 결과](#windows-측정-결과) · [원본 줄 비교](#hwp에-저장된-줄과-직접-비교한-결과) · [줄 차이 재현](#mac에서-재현할-세-가지-사례) · [Word와 HWP 동시 검증](#word와-hwp를-함께-개선하는-방법) · [구현 순서](#구현-순서와-통과-기준)
 
@@ -51,7 +53,7 @@ node scripts/hwp-layout-corpus.cjs --quick --compare-windows
 
 ### 같은 버전의 Windows 재측정
 
-Windows 11 Pro x64(빌드 26300), Intel Core i5-1135G7, 메모리 16 GiB, Node.js 24.22.3, Chrome 159.0.8154.113 환경에서 [HWP·HWPX 64개 결과](../tests/fixtures/hwp/windows-layout.json)와 [DOCX 10개 결과](../tests/fixtures/hwp/windows-docx-layout.json)를 기록했다. 한 문서씩 새 페이지에서 앱의 실제 가져오기·인쇄 레이아웃·DOCX 저장·재열기 코드를 실행했다. 검사 브라우저는 Chrome 헤드리스, 1,440 × 1,000 CSS px, 기기 배율 1이다. `createPrintLayout`에 `nativeDesktop: true`를 전달했다. 설치 앱을 직접 조작한 결과는 아래에 따로 표시했다.
+Windows 11 Pro x64(빌드 26300), Intel Core i5-1135G7, 메모리 16 GiB, Node.js 24.22.3, Chrome 159.0.8154.113 환경에서 [HWP·HWPX 64개 결과](https://github.com/beaur8-prog/word-studio/blob/b8dbb15556b136b44bbad2caf9cbc4c85222d171/tests/fixtures/hwp/windows-layout.json)와 [DOCX 10개 결과](https://github.com/beaur8-prog/word-studio/blob/b8dbb15556b136b44bbad2caf9cbc4c85222d171/tests/fixtures/hwp/windows-docx-layout.json)를 기록했다. 한 문서씩 새 페이지에서 앱의 실제 가져오기·인쇄 레이아웃·DOCX 저장·재열기 코드를 실행했다. 검사 브라우저는 Chrome 헤드리스, 1,440 × 1,000 CSS px, 기기 배율 1이다. `createPrintLayout`에 `nativeDesktop: true`를 전달했다. 설치 앱을 직접 조작한 결과는 아래에 따로 표시했다.
 
 | 검사 | 결과 | 해석 |
 |---|---:|---|
@@ -65,6 +67,8 @@ Windows 11 Pro x64(빌드 26300), Intel Core i5-1135G7, 메모리 16 GiB, Node.j
 **쪽수와 줄바꿈을 따로 본다.** 61개 중 35개는 모든 쪽에서 문단·줄 지문까지 일치했다. 나머지 26개의 147쪽은 검토 대상이다. 문단을 나눈 방식이나 DOM의 측정값에도 지문이 바뀌므로 147쪽이 모두 잘못됐다고 볼 수 없다. 3개 차단 사유는 HWP 3.0 헤더 1개, 변경 내용 추적 2개다. [파일별 설명](../tests/fixtures/hwp/README.md)을 참고한다.
 
 ### Mac에서 재현할 세 가지 사례
+
+세 사례의 문단 번호와 줄 차이는 초기 측정에서 가져왔다. 최신 코드에서 차이가 사라졌다면 `--strict-source-lines --strict-lines`로 확인하고 남은 다른 사례를 찾는다.
 
 | 파일 | Windows에서 확인한 위치 | 다음 대조 |
 |---|---|---|

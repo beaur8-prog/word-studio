@@ -2,6 +2,8 @@
 
 ## 네 플랫폼 조판 비교
 
+[웹 Word와 Windows의 최신 조판 비교](../../../doc/WINDOWS_WORD_WEB_LAYOUT.md)에 아래 두 Windows 결과의 측정 조건과 해석을 정리했다. 계약서·동의서 3종의 `minSourceMatches`는 `--strict-source-lines`에서 필요한 최소 대응 문단 수다.
+
 [Mac에서 시작하는 절차와 Windows 측정값](../../../doc/CROSS_PLATFORM_LAYOUT.md) · [64개 파일 목록과 출처](layout-corpus.json) · [Windows HWP 결과](windows-layout.json) · [Windows DOCX 결과](windows-docx-layout.json)
 
 이 디렉터리의 기존 7개와 [public/](public/)의 공개 원본 57개를 합쳐 HWP 42개, HWPX 22개다. 앱에 포함하지 않는다. 별도로 만든 개인 계약서나 갱신 문서는 넣지 않았다. 저장소 루트에서 다음 명령을 사용한다.
