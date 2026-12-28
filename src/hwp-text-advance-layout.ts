@@ -1,3 +1,4 @@
+import { designWidth, verifyWordFaces } from './hwp-word-advances';
 import { useWindowsHwpMetrics } from './hwp/layout-platform';
 import type { LayoutCheckpoint } from './editor-layout-task';
 import { hwpNestedCellFaceAttribute } from './hwp-nested-table-layout';
@@ -6,38 +7,13 @@ import { hwpBodyFallbackSelector, hwpCellFaceFallbackSelector, hwpCellWidthFallb
 import { parseHwpBodyLine } from './hwp-body-line';
 import { measuredHwpLineInk } from './hwp-line-ink';
 import { paragraphLineOffsets } from './paragraph-fragments';
+import { familyName, fontUnavailable, sourceFaces } from './hwp/source-fonts';
 
-const sourceFaces: Record<string, readonly string[]> = {
-  'malgun gothic': ['Malgun Gothic', 'MalgunGothic', '맑은 고딕'],
-  '한양중고딕': ['한양중고딕'],
-  '휴먼명조': ['휴먼명조'],
-  '돋움': ['돋움', 'Dotum'],
-  '돋움체': ['돋움체', 'DotumChe'],
-};
-const familyName = (value: string) => {
-  const family = value.split(',')[0].trim().replace(/^["']|["']$/g, '').toLowerCase();
-  return family === '맑은 고딕' ? 'malgun gothic' : family === 'dotum' ? '돋움' : family === 'dotumche' ? '돋움체' : family;
-};
-const knownFaces = new Map<string, Promise<boolean>>();
+export { missingHwpSourceFace } from './hwp/source-fonts';
+
 const paragraphs = `p[${hwpSourceSpacesAttribute}="true"]`;
 export const hwpSourceAdvanceRun = 'data-hwp-source-advance-run';
 const unsupported = 'li,.document-furniture,.document-textbox,.table-wrap-frame,[data-document-note],[data-column-count]:not([data-column-count="1"])';
-
-function fontUnavailable(family: string, aliases: readonly string[] = sourceFaces[family]) {
-  if ([...document.fonts].some(font => font.status === 'loaded' && familyName(font.family) === family))
-    return Promise.resolve(false);
-  const present = knownFaces.get(family);
-  if (present) return present;
-  const probe = new FontFace('Studio HWP source face check', aliases.map(name =>
-    `local(${JSON.stringify(name)})`).join(','));
-  const missing = probe.load().then(() => false, () => true);
-  knownFaces.set(family, missing);
-  return missing;
-}
-
-export function missingHwpSourceFace(family: string) {
-  return fontUnavailable(family, sourceFaces[family] ?? [family]);
-}
 
 export function missingHwpSerifBodyFace() {
   return fontUnavailable('휴먼명조');
@@ -47,7 +23,7 @@ type InlineAdjustment = { text: Text; from: number; to: number; style: string; h
 function advanceStyle(hangul: boolean, value: number) {
   return `${hangul ? 'letter' : 'word'}-spacing:${value}px`;
 }
-type ParagraphAdjustment = { paragraph: HTMLElement; runs: InlineAdjustment[]; singleBitmap?: boolean };
+type ParagraphAdjustment = { paragraph: HTMLElement; runs: InlineAdjustment[]; singleBitmap?: boolean; wordSingle?: boolean };
 
 export function hwpSourceAdvanceParagraph(paragraph: HTMLElement, allowPrintFragment = false, allowPrintTerminal = false) {
   return paragraph.matches(paragraphs) && !paragraph.querySelector('span[style*="--word-character-scale"]') &&
@@ -70,7 +46,8 @@ function candidateText(root: Iterable<HTMLElement>) {
     const walker = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
     while (walker.nextNode()) {
       const text = walker.currentNode as Text;
-      if (!/[가-힣 ]/u.test(text.data)) continue;
+      if (!/[가-힣 ]/u.test(text.data) &&
+          !(paragraph.dataset.hwpSourceWrap?.includes('"authoredNativeLine"') && /[0-9]/.test(text.data))) continue;
       const css = getComputedStyle(text.parentElement!);
       const family = familyName(css.fontFamily);
       if (Object.hasOwn(sourceFaces, family) && css.direction === 'ltr' && css.writingMode === 'horizontal-tb')
@@ -80,10 +57,43 @@ function candidateText(root: Iterable<HTMLElement>) {
   return selected;
 }
 
-function createAdvanceMeasurements(zoom = 1) {
+// A recorded single line can already fit while the fallback makes the
+// rightmost glyph drift. Keep its outlines, using the verified Word widths
+// only within the original body box. A new wrap must reject the entire trial.
+const gothic = '한양중고딕';
+async function measuredWordSingles(selected: ReturnType<typeof candidateText>, faces: ReadonlyMap<string, boolean>) {
+  if (!faces.get(gothic) || !useWindowsHwpMetrics()) return;
+  const candidates = new Set(selected.filter(({ family, paragraph }) =>
+    family === gothic && paragraph.dataset.hwpSourceWrap?.includes('"authoredNativeLine"')).map(run => run.paragraph));
+  const eligible = new Set<HTMLElement>();
+  for (const paragraph of candidates) {
+    if (!paragraph.hasAttribute('data-exact-line-height') || paragraph.closest('td,th') ||
+        paragraph.querySelector(':not(span),[data-hwp-source-advance-run]')) continue;
+    const ref = parseHwpSourceWrap(paragraph.dataset.hwpSourceWrap), line = ref?.authoredNativeLine;
+    const text = paragraph.textContent ?? '';
+    if (!ref || !line || text.length > 512 || !/[가-힣]/.test(text) || hwpWrapFingerprint(text) !== ref.fingerprint) continue;
+    const css = getComputedStyle(paragraph);
+    // The native witness uses tenths of a CSS pixel, Word rounds the
+    // indent to a twip and the browser quantizes both edges.
+    if (!(Math.abs(parseFloat(css.width) + line.hanging - line.width) <= .05 + 1 / 15 + 2 / 64) ||
+        !(Math.abs(parseFloat(css.textIndent) + line.hanging) <= .05 + 1 / 15) ||
+        !['start', 'left', 'justify'].includes(css.textAlign)) continue;
+    if ([paragraph, ...paragraph.querySelectorAll('span')].every(node => {
+      const run = getComputedStyle(node);
+      return familyName(run.fontFamily) === gothic && Math.abs(parseFloat(run.fontSize) - line.size) <= .05 &&
+        run.fontWeight === '400' && run.fontStyle === 'normal' && run.transform === 'none' &&
+        ['normal', '0px'].includes(run.wordSpacing);
+    })) eligible.add(paragraph);
+  }
+  if (!eligible.size) return;
+  const verified = await verifyWordFaces(new Map([[gothic, { name: gothic, face: 'batang' }]]));
+  if (verified.has(gothic)) return eligible;
+}
+
+function createAdvanceMeasurements(zoom = 1, wordSingles?: ReadonlySet<HTMLElement>) {
   const sample = document.createElement('span');
   sample.style.cssText = 'position:fixed;left:-100000px;visibility:hidden;white-space:pre;letter-spacing:0;word-spacing:0';
-  const measurements = new Map<string, { hangul: number; space: number }>();
+  const measurements = new Map<string, { hangul: number; space: number; digit?: number }>();
   function collect(selected: ReturnType<typeof candidateText>, availability: ReadonlyMap<string, boolean>) {
     if (!selected.length) return [];
     const programs = new Map<HTMLElement, InlineAdjustment[]>();
@@ -112,7 +122,8 @@ function createAdvanceMeasurements(zoom = 1) {
         if (!(size > 0) || !['normal', '0px'].includes(css.wordSpacing)) continue;
         const props = [css.fontFamily, css.fontSize, css.fontWeight, css.fontStyle,
           text.parentElement?.closest<HTMLElement>('[lang]')?.lang || ''];
-        const key = JSON.stringify(props);
+        const wordSingle = wordSingles?.has(paragraph);
+        const key = (wordSingle ? 'word:' : '') + JSON.stringify(props);
         let measured = measurements.get(key);
         if (!measured) {
           if (!sample.isConnected) {
@@ -124,6 +135,10 @@ function createAdvanceMeasurements(zoom = 1) {
           const hangul = sample.getBoundingClientRect().width / 8 / zoom;
           sample.textContent = '        ';
           measured = { hangul, space: sample.getBoundingClientRect().width / 8 / zoom };
+          if (wordSingle) {
+            sample.textContent = '0123456789';
+            measured.digit = sample.getBoundingClientRect().width / 10 / zoom;
+          }
           measurements.set(key, measured);
         }
         if (bitmap) {
@@ -137,12 +152,21 @@ function createAdvanceMeasurements(zoom = 1) {
             single.add(paragraph);
           }
         }
+        // Only the measured narrow substitute, never an arbitrary
+        // user fallback or a raster face with integer advances.
+        if (wordSingle && (Math.abs(measured.hangul - size * .92) > 1 / 64 ||
+            Math.abs(measured.space - size * .28) > 1 / 64 ||
+            !measured.digit || Math.abs(measured.digit - size * .555) > 1 / 64)) continue;
         const runs = programs.get(paragraph) ?? [];
-        const parts = bitmap ? /[가-힣]+|[\x21-\x7e]+| +/gu : /[가-힣]+| +/gu;
+        const parts = wordSingle ? /[가-힣]+|[0-9]+| +/gu :
+          bitmap ? /[가-힣]+|[\x21-\x7e]+| +/gu : /[가-힣]+| +/gu;
         for (const match of text.data.matchAll(parts)) {
           const hangul = match[0][0] !== ' ', width = hangul ? measured.hangul : measured.space;
           const half = bitmap && /^[\x21-\x7e]/.test(match[0]);
-          const delta = half ? size / 2 - measured.space : size * (hangul ? 1 : .5) - width;
+          const digit = wordSingle && /[0-9]/.test(match[0][0]);
+          const target = wordSingle ? size * designWidth('batang', match[0][0])! / 1024 :
+            size * (hangul && !half ? 1 : .5);
+          const delta = target - (digit ? measured.digit! : half ? measured.space : width);
           if (!(width > 0) || Math.abs(delta) < 1 / 64) continue;
           const base = hangul ? parseFloat(css.letterSpacing) || 0 : 0;
           const style = advanceStyle(hangul, base + delta);
@@ -151,7 +175,9 @@ function createAdvanceMeasurements(zoom = 1) {
         if (runs.length) programs.set(paragraph, runs);
       }
     } finally { sample.remove(); }
-    return [...programs].map(([paragraph, runs]) => ({ paragraph, runs, singleBitmap: single.has(paragraph) }));
+    return [...programs].map(([paragraph, runs]) => ({
+      paragraph, runs, singleBitmap: single.has(paragraph), wordSingle: wordSingles?.has(paragraph),
+    }));
   }
   return collect;
 }
@@ -166,7 +192,8 @@ async function candidates(root: HTMLElement, checkpoint?: LayoutCheckpoint, zoom
   const faces = await knownMissingFaces(selected.map(run => run.family));
   const pause = checkpoint?.();
   if (pause) await pause;
-  return createAdvanceMeasurements(zoom)(selected, faces);
+  const singles = await measuredWordSingles(selected, faces);
+  return createAdvanceMeasurements(zoom, singles)(selected, faces);
 }
 
 function replaceRuns(runs: InlineAdjustment[]) {
@@ -506,7 +533,10 @@ async function chooseAdvances(programs: ParagraphAdjustment[], contained: (p: HT
     const text = paragraph.textContent || '';
     const metadata = parseHwpSourceWrap(paragraph.getAttribute(hwpSourceWrapAttribute));
     const reference = metadata && hwpWrapFingerprint(text) === metadata.fingerprint ? metadata.ends : undefined;
-    if (reference && matchesStoredWrap(paragraph, text, reference)) continue;
+    if (metadata?.authoredNativeLine && !reference) continue;
+    if (program.wordSingle) {
+      if (!reference || !matchesStoredWrap(paragraph, text, reference)) continue;
+    } else if (reference && matchesStoredWrap(paragraph, text, reference)) continue;
     if (program.singleBitmap && paragraphLineOffsets(paragraph).length) continue;
     const { width, height } = paragraph.getBoundingClientRect();
     pending.push({ ...program, text, reference, width, height });
@@ -517,7 +547,7 @@ async function chooseAdvances(programs: ParagraphAdjustment[], contained: (p: HT
     for (const program of pending) {
       const pause = checkpoint?.();
       if (pause) await pause;
-      if (accepted.has(program.paragraph) || mode !== 'both' && !program.reference) continue;
+      if (accepted.has(program.paragraph) || mode !== 'both' && (program.wordSingle || !program.reference)) continue;
       const runs = runsInMode(program.runs, mode);
       if (runs.length) applied.push({ program, runs, restore: replaceRuns(runs) });
     }

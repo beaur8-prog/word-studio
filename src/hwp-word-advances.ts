@@ -1,5 +1,5 @@
 import { useWindowsHwpMetrics } from './hwp/layout-platform';
-import { missingHwpSourceFace } from './hwp-text-advance-layout';
+import { missingHwpSourceFace } from './hwp/source-fonts';
 
 // Advances in 1/1024 em, measured at design size. Space and punctuation
 // matter even when the Hangul is uniformly one em. These same values are
