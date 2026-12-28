@@ -107,3 +107,50 @@ test('native print at 125% projects HWP body advances only during each print job
     await browser.close();
   }
 });
+
+test('a 9pt outline cell stays four lines when a hairline prints as a full pixel', async ({ playwright, baseURL, channel }) => {
+  test.setTimeout(120000);
+  test.skip(process.platform !== 'win32', 'Requires the Windows Korean font collection.');
+  const browser = await playwright.chromium.launch({ channel, args: ['--force-device-scale-factor=1.25'] });
+  try {
+    const page = await browser.newPage({ baseURL, viewport: null });
+    await page.goto('/');
+    test.skip(!await loadWindowsOutlines(page), 'Requires installed Windows Korean supplemental fonts.');
+    const proof = await page.evaluate(async () => {
+      const { measure } = await import('/scripts/hwp-layout-probe.js');
+      const { paragraphLineOffsets } = await import('/src/paragraph-fragments.ts');
+      const name = 'standard-lease.hwp';
+      const file = new File([await (await fetch('/tests/fixtures/hwp/' + name)).blob()], name);
+      const { after } = await measure(file, { proofPdf: true });
+      const root = document.querySelector<HTMLElement>('.print-layout.preview')!;
+      const paragraphs = [...root.querySelectorAll<HTMLElement>('.print-content p')];
+      const p = paragraphs.find(p => p.textContent?.startsWith('* 임대보증금에 대한 보증'))!;
+      const next = paragraphs[paragraphs.indexOf(p) + 1];
+      const snapshot = () => {
+        const box = p.getBoundingClientRect(), scale = p.currentCSSZoom;
+        return {
+          lines: box.height / scale / parseFloat(getComputedStyle(p).lineHeight),
+          offsets: paragraphLineOffsets(p),
+          next: (next.getBoundingClientRect().top - box.top) / scale,
+          text: p.textContent,
+        };
+      };
+      const screen = snapshot();
+      // Re-measure the same prepared sheet at printer density. One
+      // extra line box can shift later rows without changing pagination.
+      root.style.zoom = String(1 / devicePixelRatio);
+      const print = snapshot();
+      return { pages: after.length, size: getComputedStyle(p).fontSize, screen, print };
+    });
+    expect(proof.pages).toBe(6);
+    expect(proof.size).toBe('12px');
+    expect(proof.screen.lines).toBeCloseTo(4, 1);
+    expect(proof.screen.offsets).toEqual([40, 76, 115]);
+    expect(proof.print.text).toBe(proof.screen.text);
+    expect(proof.print.lines).toBeCloseTo(4, 1);
+    expect(proof.print.offsets).toEqual(proof.screen.offsets);
+    expect(Math.abs(proof.print.next - proof.screen.next)).toBeLessThan(1);
+  } finally {
+    await browser.close();
+  }
+});

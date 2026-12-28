@@ -707,7 +707,12 @@ function measuredWindowsCell(p: HTMLElement, cell: HTMLTableCellElement, width: 
   // Chromium prints a collapsed hairline as a whole CSS pixel, even
   // when a high-density display needs less. Reserve the difference and
   // one twip plus the two rounded edges to keep WBR on its original line.
-  const reserve = outline && window.devicePixelRatio > 1 ? Math.max(0, 1 - border) + 1 / 15 + 2 / 64 : 0;
+  // At 9pt the desktop outline also measures as exactly 12px / 6px.
+  // Integer advances still need the border allowance when the measured
+  // em is exact. Keep the smaller integer-strike tracking limit below.
+  const exactHairline = window.wordDesktop?.platform === 'win32' && em === size && border > 0 && border < 1;
+  const reserve = (outline || exactHairline) && window.devicePixelRatio > 1
+    ? Math.max(0, 1 - border) + 1 / 15 + 2 / 64 : 0;
   return { width: box.width - reserve, indent: Math.min(0, parseFloat(css.textIndent) || 0), size, family: css.fontFamily, nested,
     maxTracking: outline ? size / 25 : Math.max(0, em - size) + 1 / 15, boldAddsPixel, preserveAdvances: false as const };
 }
