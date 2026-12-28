@@ -13,7 +13,7 @@
 
 이 문서는 [플랫폼 공통 조판 설계](CROSS_PLATFORM_LAYOUT.md)의 후속 실측이다. 구현된 범위와 앞으로 공통 엔진에서 보완할 범위를 구분한다. **이번 수치는 조정에 사용한 표본의 결과다.** 다른 글꼴과 언어, 다른 Word 버전, 다른 문서의 일치율을 예측하는 수치로 쓰지 않는다. Mac, Linux, Android 실기기 결과는 각 기기에서 별도 측정한다.
 
-[일반 DOCX](#웹-word와-같은-위치에-인쇄되는가) · [한글 원본](#한글-원본과-변환한-docx의-비교) · [한글 변환본과 웹 Word](#같은-한글-변환본의-웹-word-인쇄-결과) · [공통 처리와 Windows 전용 처리](#조판을-바꾼-범위) · [Windows 성능](#windows-측정-시간) · [재현 방법](#다시-검사하기)
+[일반 DOCX](#웹-word와-같은-위치에-인쇄되는가) · [Mac 기록과 비교](#mac-기록과-windows-실측-비교) · [한글 원본](#한글-원본과-변환한-docx의-비교) · [한글 변환본과 웹 Word](#같은-한글-변환본의-웹-word-인쇄-결과) · [공통 처리와 Windows 전용 처리](#조판을-바꾼-범위) · [Windows 성능](#windows-측정-시간) · [재현 방법](#다시-검사하기)
 
 ## 웹 Word와 같은 위치에 인쇄되는가
 
@@ -87,6 +87,54 @@
 **짧은 머리말은 따로 검사했다.** 11자 구간을 쓰는 Word 대조로는 쪽 번호처럼 짧거나 반복되는 문구를 놓칠 수 있다. 실제로 [첫 설치본](https://github.com/beaur8-prog/word-studio/tree/24cd823af43381f554a1607b952bc85f209ea3ec)은 150%에서 `05-styles`와 `09-theme`의 2쪽 머리말에 있는 마지막 숫자가 12pt 아래로 내려가 있었다. 본문과 전체 쪽수는 같았다. 오른쪽 탭 뒤의 문자 폭을 따로 측정할 때와 실제 글꼴을 한 줄에 배치할 때 소수점 반올림이 달랐다.
 
 [공통 머리말 조판](../src/furniture-layout.ts)에서 가운데 정렬 문단의 오른쪽 탭이 본문 끝에 놓였고 두 페이지 필드가 실제로 다른 줄에 배치된 경우에만 탭 너비를 1트윕(약 0.018mm) 줄여 다시 측정한다. 여전히 두 줄이면 즉시 원래 너비를 쓴다. DOCX에 지정된 탭 위치와 문단 정렬은 바꾸지 않는다. [150% 재현 검사](../tests/word-furniture-rules.spec.ts)는 페이지 번호가 두 자리가 될 때와 본래 긴 제목도 확인한다.
+
+### Mac 기록과 Windows 실측 비교
+
+**Mac과 Windows 모두 10개 문서의 쪽수가 각각 웹 Word 인쇄본과 같았다.** 쪽수가 같아도 문단 위치는 달랐다. 당시 Mac에서 표 안의 두 문단은 한 쪽씩 늦게, 긴 본문의 여섯 문단은 한 쪽씩 일찍 시작했다. 이번 Windows 설치본에서는 **그 8개 문단의 시작 쪽과 모든 줄 끝이 웹 Word와 일치했다.** 최신 Mac의 결과는 아직 측정하지 않았다.
+
+[Mac 검증 보고서](https://github.com/beaur8-prog/word-studio/blob/a7925e051ba064b84bebe440cdfddf7ca277fd86/WORD_DOCX_LAYOUT_PRIORITY_8H_REPORT.md)와 [문단별 검사 집계](../analysis/word-docx-priority-8h-2026-11-14/word-native-final-5c3bd56-original-summary.json)를 이번 [Windows 설치본 결과](#실제-설치-앱과-인쇄-배율)와 대조했다. 기준은 일반 DOCX를 웹 Word에서 인쇄한 PDF다.
+
+| 웹 Word와 대조한 항목 | Mac 1.4.13 · 2026-11-14 | Windows 1.4.21 · 2026-12-28 |
+|---|---:|---:|
+| 문서별 총쪽수 일치 | 10 / 10개, 합계 30쪽 | 10 / 10개, 합계 30쪽 |
+| 고정 문단의 시작 쪽 일치 | 390 / 398 (97.99%) | 전체 398개 미측정 |
+| 문단 안의 모든 줄 끝 일치 | 344 / 398 (86.43%) | 전체 398개 미측정 |
+| Mac에서 쪽이 달랐던 8개 문단의 시작 쪽 일치 | 0 / 8 (선정 기준) | 8 / 8 |
+| 비교 가능한 웹 Word 줄 시작 일치 | 같은 기준 미측정 | 716 / 718 (99.72%) |
+| 같은 쪽에서 가로·세로 각각 3pt 이내 | 같은 기준 미측정 | 34,562 / 34,812 (99.28%) |
+
+**86.43%와 99.72%의 차이를 개선 폭으로 계산할 수 없다.** Mac 검사는 문단 안에서 줄 끝 하나만 달라도 문단 전체를 불일치로 셌다. Windows 검사는 식별할 수 있는 줄 시작을 하나씩 셌다. 특히 Mac의 398개 문단에는 `10-references`가 빠져 있다. Windows에서 달랐던 줄 시작 두 곳은 모두 이 문서의 영문 자동 하이픈 위치였다. 앱 소스도 [Mac 5c3bd56](https://github.com/beaur8-prog/word-studio/tree/5c3bd568a2f553891026df03f5f1e1d3deeda856)과 [Windows 2b231f8](https://github.com/beaur8-prog/word-studio/tree/2b231f8b2a0897991a549eaa91cb275386ea869d)로 달라 운영체제만의 영향을 분리할 수 없다.
+
+#### Mac에서 시작 쪽이 달랐던 8개 문단
+
+[Mac 최종 보고서](https://github.com/beaur8-prog/word-studio/blob/a7925e051ba064b84bebe440cdfddf7ca277fd86/WORD_DOCX_LAYOUT_PRIORITY_8H_REPORT.md#결과)는 표 안의 두 문단과 긴 본문의 여섯 문단에서 시작 쪽이 달랐다고 기록했다. 아래 문단 키와 Mac 시작 쪽은 [그 직전의 문단별 기록](../analysis/word-docx-priority-plan-2026-11-14/existing-word10-triage.json)에서 두 문서의 `pageMismatches`를 읽어 확인했다. [당시 수정](https://github.com/beaur8-prog/word-studio/blob/a7925e051ba064b84bebe440cdfddf7ca277fd86/analysis/word-docx-priority-8h-2026-11-14/progress.md)으로 시작 쪽 차이가 사라진 `07-characters`의 4개 문단은 제외했다.
+
+[기존 입력 목록](../analysis/word-docx-priority-8h-2026-11-14/baseline.json)의 SHA-256과 이번 로컬 DOCX 10개의 해시가 모두 일치했다. 웹 Word에서 새로 받은 PDF는 과거 PDF와 해시가 달라 8개 문단의 위치를 다시 확인했다. 8개 문단의 시작 쪽과 줄 끝은 모두 과거 Word 기록과 같았고, 첫 글자 좌표 차이는 가로·세로 각각 0.01pt 미만이었다.
+
+| 문서 | 기록의 문단 키 | 당시 Mac 시작 쪽 | 웹 Word 시작 쪽 | 이번 Windows 시작 쪽 | 웹 Word와 Windows의 줄 끝 누적 글자 수 |
+|---|---|---:|---:|---:|---|
+| `02-tables` | `p114` | 5 | 4 | 4 | 36 |
+| `02-tables` | `p115` | 5 | 4 | 4 | 13 |
+| `06-long-body` | `p48` | 3 | 4 | 4 | 64, 124, 191, 200 |
+| `06-long-body` | `p61` | 4 | 5 | 5 | 67, 134, 206, 216 |
+| `06-long-body` | `p77` | 5 | 6 | 6 | 74, 131, 194, 261, 267 |
+| `06-long-body` | `p93` | 6 | 7 | 7 | 67, 127, 135 |
+| `06-long-body` | `p108` | 7 | 8 | 8 | 72, 136 |
+| `06-long-body` | `p122` | 8 | 9 | 9 | 31 |
+
+문단 키 `p114`는 위 기록의 `pageMismatches`에서 `word/document.xml:p114`로 찾는다. 문단별로 NFKC 정규화 후 공백, 소프트 하이픈과 폭이 없는 제어 문자를 제외하고 문장부호는 포함했다. PDF에서 문단 전체가 한 번만 나타나는지 확인하고, 쪽이 바뀌거나 연속한 글자의 기준선 높이가 4pt 넘게 달라지면 새 줄로 셌다. 예를 들어 `p48`은 4쪽에서 시작해 네 줄로 인쇄되고 첫 줄은 64번째 글자에서 끝난다.
+
+Windows의 100%·125%·150%·200%에서 위 결과가 모두 유지됐다. 각 문단의 **첫 글자 위치**를 웹 Word와 비교한 결과, 네 배율에서 최대 차이는 가로 1.057pt, 세로 0.775pt였다. 과거에 차이가 난 8개를 골라 확인했으므로 나머지 390개도 일치한다고 추정할 수는 없다.
+
+#### 최신 Mac에서 같은 기준으로 다시 비교하기
+
+같은 커밋으로 빌드한 두 앱에서 원본 10개를 인쇄한다. 화면 배율과 실제 선택된 글꼴을 기록하고, [PDF 대조 준비](#웹-word-pdf와-위치-대조)를 마친 뒤 양쪽 모두 같은 웹 Word PDF 한 벌을 사용한다. 먼저 위 8개 문단을 확인하고, 전체 문서 비교에는 아래 명령을 쓴다. 폴더 이름은 각 출력 경로로 바꾼다.
+
+```sh
+python3 scripts/windows-qa/compare-word-web.py word-pdf mac-pdf --before windows-pdf
+```
+
+각 문서의 `common`은 세 PDF에서 모두 식별한 지점만 센다. `before`로 시작하는 값은 Windows, `after`로 시작하는 값은 Mac이다. 줄 시작 일치율은 `beforeSharedLineStarts`와 `afterSharedLineStarts`를 각각 `wordLineStarts`로 나눈다. 위치 일치율은 `beforeWithin3pt`와 `afterWithin3pt`를 각각 `anchors`로 나눈다. 전체 비율은 문서별 분자와 분모를 각각 합산해 구한다. 두 지표와 별도로 문서별 쪽수와 위 8개 문단의 결과를 남긴다.
 
 ## 한글 원본과 변환한 DOCX의 비교
 
