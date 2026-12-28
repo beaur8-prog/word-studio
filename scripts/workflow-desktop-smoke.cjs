@@ -15,8 +15,8 @@ module.exports = async function workflowDesktopSmoke(app, window, directory) {
     await window.keyboard.press('ControlOrMeta+o');
     window = await next;
     editor = window.locator('.document-stack .tiptap');
-    undo = window.getByRole('button', { name: '실행 취소 (Ctrl+Z)', exact: true });
-    redo = window.getByRole('button', { name: '다시 실행 (Ctrl+Y)', exact: true });
+    undo = window.getByRole('button', { name: process.platform === 'darwin' ? '실행 취소 (⌘Z)' : '실행 취소 (Ctrl+Z)', exact: true });
+    redo = window.getByRole('button', { name: process.platform === 'darwin' ? '다시 실행 (⌘⇧Z)' : '다시 실행 (Ctrl+Y)', exact: true });
     await expect(window.getByRole('textbox', { name: '문서 제목', exact: true })).toHaveValue(path.basename(file, path.extname(file)), { timeout: 60000 });
   };
   const chooseSave = file => app.evaluate(({ dialog }, name) => {
@@ -99,7 +99,7 @@ module.exports = async function workflowDesktopSmoke(app, window, directory) {
   await expect(editor).toBeFocused();
   await window.getByRole('button', { name: '내보내기', exact: true }).click();
   const saveStarted = performance.now();
-  await window.getByRole('region', { name: '다른 형식으로 저장', exact: true }).getByRole('button', { name: /^Word 문서 \(\.docx\)/ }).click();
+  await window.getByRole('region', { name: '저장 및 PDF 인쇄', exact: true }).getByRole('button', { name: /^Word 문서 \(\.docx\)/ }).click();
   await expect(window.getByText('DOCX 파일을 저장했습니다', { exact: true })).toBeVisible({ timeout: 60000 });
   const saveMs = Math.round(performance.now() - saveStarted);
   // Use a distinct filename so a title assertion cannot pass before import.

@@ -13,7 +13,7 @@ test('the search panel replaces only the chosen table match and undo restores it
   await page.locator('.replace-actions').getByRole('button', { name: '바꾸기', exact: true }).click();
   await expect(body.locator('td')).toHaveText(['오전 강당', '오후 도서관']);
   await expect(body.locator('p').first()).toHaveText('장소 강당');
-  await page.getByRole('button', { name: '실행 취소 (Ctrl+Z)' }).click();
+  await page.getByRole('button', { name: process.platform === 'darwin' ? '실행 취소 (⌘Z)' : '실행 취소 (Ctrl+Z)' }).click();
   await expect(body.locator('td')).toHaveText(['오전 강당', '오후 강당']);
 });
 

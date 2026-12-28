@@ -4,6 +4,29 @@
 
 [공통 조판 설계와 Windows 비교 기준](CROSS_PLATFORM_LAYOUT.md)에 같은 HWP·HWPX 64개와 Word 원본 10개를 함께 검사하는 절차, 쪽별 본문·줄 경계의 차이와 측정 시간을 정리했다.
 
+## 데스크톱 리본과 명령 검색
+
+Windows용 Microsoft 365 Word의 클래식 리본을 참고했다. 제목 표시줄의 빠른 실행 도구, 가운데 검색, 탭과 명령 그룹의 순서는 [Word 빠른 시작 가이드](https://download.microsoft.com/download/1/2/6/1269C192-F79E-4918-B737-D828E0522349/Word%20QS.pdf)와 [Windows용 Word 화면 예시](https://learn.microsoft.com/en-us/answers/questions/5127399/office-has-a-new-look-ribbon-change)를 대조했다. 메뉴에는 Word Studio가 지원하는 기능만 표시한다. 아이콘은 앱이 사용하던 Lucide를 사용한다.
+
+| 확인 항목 | 동작 기준 |
+| --- | --- |
+| [빠른 실행 도구 모음](https://support.microsoft.com/ko-kr/office/customize-the-quick-access-toolbar) | 저장과 실행 취소·다시 실행은 항상 표시하고 새 문서·열기·인쇄 미리보기 선택은 다음 실행까지 유지한다. |
+| [리본 표시와 숨기기](https://support.microsoft.com/ko-kr/office/foundations-experiences/show-or-hide-the-ribbon-in-office) | 탭 두 번 클릭 또는 Ctrl+F1로 접고 펼친다. 접힌 상태에서 한 번 누르면 임시로 열리고 도구를 쓰거나 Esc를 누르면 닫힌다. |
+| [Word 바로 가기 키](https://support.microsoft.com/ko-kr/accessibility/word/keyboard-shortcuts-in-word) | Windows에서 Alt+Q는 명령, Ctrl+F는 본문을 검색한다. 한글 입력기와 Mac Option 조합은 분리해 확인한다. |
+| [문자 서식 복사](https://support.microsoft.com/en-gb/word/use-the-format-painter) | 한 번 적용과 반복 적용을 구분한다. 대상에 남아 있던 링크와 메모, 실행 취소를 확인한다. |
+
+```sh
+npx playwright test tests/word-ribbon.spec.ts tests/ribbon-preview.spec.ts tests/workspace-ux.spec.ts tests/native-file-panels.spec.ts
+npx playwright test --config=playwright.android.config.ts
+npm run build
+node scripts/desktop-smoke.cjs
+node scripts/update-desktop-smoke.cjs
+```
+
+브라우저 검사는 긴 제목과 여러 창 너비, 밝은 테마와 어두운 테마, 키보드·마우스 조작, 미리보기와 읽기 모드를 다룬다. Mac과 Linux 분기는 플랫폼을 지정한 모의 검사다. Mac에서는 ⌘ 단축키 표시와 Option 조합, Linux에서는 색 선택과 불러온 글꼴 유지를 확인한다. Android는 터치 환경에서 가로·세로로 전환하고 도구를 선택한다. Windows에서는 별도 프로필로 Electron을 실행해 운영체제의 제목 표시줄 버튼과 겹치지 않는지, Alt 입력으로 기본 메뉴가 이중으로 뜨지 않는지 추가 확인한다. 화면 변경 후에도 본문 줄과 쪽이 유지되는지는 아래 인쇄 검사로 따로 확인한다.
+
+업데이트 검사는 빈 창과 문서를 복구한 창을 함께 열고, 두 창이 다운로드 50%와 설치 준비 완료를 모두 표시하는지 확인한다. 창 사이를 이동해도 이전 진행률이 남아 있으면 안 된다. 임시 프로필과 모의 다운로드를 사용하며 실제 설치를 실행하지 않는다.
+
 ## Windows에서 한글 양식의 DOCX 저장 전후 비교
 
 Windows용 패키지에서 아래 명령을 실행하면 표준임대차계약서 6쪽, 보증 미가입 동의서 2쪽, 가로 용지 표본 두 개를 확인한다. 가로 HWP·HWPX는 각각 4쪽이고, 쪽마다 반복 머리행 하나와 본문 6행이 나와야 한다. 다른 HWP·HWPX 파일의 경로를 인수로 전달하면 해당 문서를 검사한다.

@@ -22,12 +22,12 @@ test("editing, formatting, undo, search/replace, and explicit recovery after bla
   await page.keyboard.type("Hello Studio");
   await page.keyboard.press("ControlOrMeta+a");
   await page
-    .getByRole("button", { name: "굵게 (Ctrl+B)", exact: true })
+    .getByRole("button", { name: process.platform === "darwin" ? "굵게 (⌘B)" : "굵게 (Ctrl+B)", exact: true })
     .click();
   await expect(edit.locator("strong")).toHaveText("Hello Studio");
-  await page.getByRole("button", { name: "실행 취소 (Ctrl+Z)" }).click();
+  await page.getByRole("button", { name: process.platform === "darwin" ? "실행 취소 (⌘Z)" : "실행 취소 (Ctrl+Z)" }).click();
   await expect(edit.locator("strong")).toHaveCount(0);
-  await page.getByRole("button", { name: "다시 실행 (Ctrl+Y)" }).click();
+  await page.getByRole("button", { name: process.platform === "darwin" ? "다시 실행 (⌘⇧Z)" : "다시 실행 (Ctrl+Y)" }).click();
   await expect(edit.locator("strong")).toHaveText("Hello Studio");
   const fontSize = page.getByRole("spinbutton", {
     name: "글꼴 크기",
@@ -151,10 +151,12 @@ test("multi-page flow and explicit page breaks keep text inside page margins", a
 test("all ribbons, light theme, navigation, read mode and image insertion render", async ({
   page,
 }) => {
+  await page.emulateMedia({ colorScheme: "dark" });
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.goto("/");
   await page.locator(".tiptap").waitFor();
+  await expect(page.locator("html")).toHaveAttribute("data-chrome", "dark");
   await page.locator('input[type=file]').first().setInputFiles({ name: 'outline.html', mimeType: 'text/html',
     buffer: Buffer.from('<h1>문서 제목</h1><h2>첫 번째</h2><h2>두 번째</h2><h2>세 번째</h2><p>탐색·보기 시험</p>') });
   await expect(page.locator('.tiptap h1')).toHaveText('문서 제목');

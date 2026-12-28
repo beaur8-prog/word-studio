@@ -34,6 +34,27 @@ async function run() {
     // at the same viewport as the browser suite on every host.
     await window.setViewportSize({ width: 1440, height: 1000 });
     const errors = []; window.on('pageerror', error => errors.push(error.message));
+    if (process.platform === 'win32') {
+      // The native menu bar must not appear above the KeyTips. Browser-only
+      // tests do not cover the Windows caption or Electron accelerators.
+      await window.locator('.topbar').waitFor();
+      await window.keyboard.press('Alt');
+      await expect(window.locator('.office-shell')).toHaveAttribute('data-ribbon-tips', 'true');
+      assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMenuBarVisible()), false);
+      await window.keyboard.press('p');
+      await expect(window.getByRole('toolbar', { name: '레이아웃 도구' })).toBeVisible();
+      await window.keyboard.press('Alt+h');
+      const search = window.getByRole('button', { name: '명령 검색 열기' });
+      await expect(search).toHaveCSS('-webkit-app-region', 'no-drag');
+      await window.keyboard.press('Alt+q');
+      await expect(window.getByRole('combobox', { name: '명령 검색' })).toBeFocused();
+      await window.keyboard.press('Escape');
+      await expect(window.locator('.tiptap')).toBeFocused();
+      await window.keyboard.press('Control+F1');
+      await expect(window.locator('.ribbon')).toHaveCount(0);
+      await window.keyboard.press('Control+F1');
+      await expect(window.getByRole('toolbar', { name: '홈 도구' })).toBeVisible();
+    }
     await window.locator('.tiptap[role="textbox"]').fill('FORMAT SAVE ROUNDTRIP 형식 저장 확인');
     const docxCopy = path.join(directory, 'word-compatible.docx');
     const editingCopy = path.join(directory, 'editing-copy.docx');
@@ -44,7 +65,7 @@ async function run() {
       };
     }, { docxCopy, editingCopy });
     await window.getByRole('button', { name: '내보내기', exact: true }).click();
-    let formats = window.getByRole('region', { name: '다른 형식으로 저장', exact: true });
+    let formats = window.getByRole('region', { name: '저장 및 PDF 인쇄', exact: true });
     await expect(formats).toBeVisible();
     await expect(formats.getByRole('button')).toHaveCount(2);
     await window.screenshot({ path: path.join(directory, 'save-formats.png') });
@@ -85,7 +106,7 @@ async function run() {
     }, { fixture, pdf });
     await window.locator('.tiptap[role="textbox"]').waitFor();
     await openNext();
-    formats = window.getByRole('region', { name: '다른 형식으로 저장', exact: true });
+    formats = window.getByRole('region', { name: '저장 및 PDF 인쇄', exact: true });
     // Page overlays repeat headers outside the editable document. Count only
     // source rows inside the textbox, excluding pagination spacer widgets.
     await expect(window.locator('.tiptap[role="textbox"] table tr:not(.ProseMirror-widget)')).toHaveCount(81);
@@ -168,7 +189,7 @@ async function run() {
       await expect.poll(() => fsSync.existsSync(savedCopy)).toBe(true);
       await window.bringToFront();
       assert.match((await require('mammoth').extractRawText({ path: savedCopy })).value, /UNSAVED DESKTOP EDIT/);
-      await expect(window.getByRole('button', { name: '실행 취소 (Ctrl+Z)', exact: true })).toBeDisabled();
+      await expect(window.getByRole('button', { name: process.platform === 'darwin' ? '실행 취소 (⌘Z)' : '실행 취소 (Ctrl+Z)', exact: true })).toBeDisabled();
     } finally {
       await fs.unlink(recoveryDirectory);
       await fs.rename(recoveryBackup, recoveryDirectory);

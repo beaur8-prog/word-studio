@@ -71,6 +71,31 @@ test('phone editing zoom leaves logical paper and text unchanged and reveals mul
   await editor.click(); await page.keyboard.press('ControlOrMeta+End'); await page.keyboard.type(' PHONE ZOOM EDIT'); await expect(editor).toContainText('PHONE ZOOM EDIT');
 });
 
+test('the tablet ribbon keeps touch targets and the style menu reachable after rotating', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await open(page);
+  const notice = page.getByRole('button', { name: '알림 닫기', exact: true });
+  if (await notice.count()) await notice.tap();
+  await page.locator('.android-topbar').getByRole('button', { name: '편집 모드', exact: true }).tap();
+  const pc = page.locator('.office-shell[data-android-desktop=true]');
+  await expect(pc.getByLabel('문서 편집 영역')).toBeVisible();
+  for (const width of [1280, 800, 720]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const tab of ['삽입', '레이아웃', '보기', '홈']) {
+      await pc.locator('.tabs').getByRole('button', { name: tab, exact: true }).tap();
+      const bar = pc.getByRole('toolbar', { name: tab + ' 도구' });
+      await expect(bar).toBeVisible();
+      expect(await bar.evaluate(el => el.scrollWidth - el.clientWidth), tab + ' at ' + width).toBe(0);
+    }
+    expect((await pc.getByRole('button', { name: '굵게 (Ctrl+B)' }).boundingBox())!.height).toBeGreaterThanOrEqual(34);
+    await pc.getByRole('button', { name: '스타일 더 보기' }).tap();
+    await expect(pc.locator('.popover').getByText('제목 3')).toBeInViewport();
+    await page.keyboard.press('Escape');
+  }
+  await pc.getByRole('button', { name: '명령 검색 열기' }).tap();
+  await expect(pc.getByRole('combobox', { name: '명령 검색' })).toBeFocused();
+});
+
 test('tablet uses the actual PC ribbon and retains its editor history, multiple-page zoom and native DOCX saves', async ({ page }, info) => {
   await page.setViewportSize({width:1280,height:1000});
   await page.addInitScript(()=>{ (window as any).savedCopies=[]; (window as any).wordAndroid={saveFile:async(file:any)=>{(window as any).savedCopies.push({name:file.name,data:Array.from(file.data)});return 'completed';}}; });

@@ -47,11 +47,16 @@ if (process.platform === 'win32') app.setAppUserModelId('local.wordstudio.app');
 const updates = createStudioUpdater({ app, dialog, shell, Notification, id: 'word', getWindow: () => mainWindow });
 updates.onChange(() => { installMenu(); publishUpdateState(); });
 function publishUpdateState() {
-  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
   const state = updates.getState();
-  mainWindow.webContents.send('word-studio:update-state', state);
-  mainWindow.setProgressBar(state.phase === 'downloading' ? state.percent / 100
-    : ['checking', 'verifying', 'installing'].includes(state.phase) ? 2 : -1);
+  const progress = state.phase === 'downloading' ? state.percent / 100
+    : ['checking', 'verifying', 'installing'].includes(state.phase) ? 2 : -1;
+  // Downloads belong to the app. Changing documents must not leave another
+  // editor's status bar or taskbar stuck on the previous percentage.
+  for (const [contents, win] of editors) {
+    if (win.isDestroyed() || contents.isDestroyed()) continue;
+    contents.send('word-studio:update-state', state);
+    win.setProgressBar(progress);
+  }
 }
 // Older portal file choosers ignore defaultPath; let Electron use GTK/KDE
 // when the portal cannot honor the document's working folder.

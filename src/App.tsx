@@ -3,6 +3,10 @@ import { documentScale } from './document-scale';
 import { visibleEditorPages } from './editor-visible-pages';
 import { layoutFurnitureImages, storyExtraSpace, updateUniformTablePageBody } from './furniture-layout';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Dropdown, MenuItem, ColorTool, QuickTools } from './RibbonMenu';
+import { CommandSearch, type StudioCommand } from './CommandSearch';
+import { useFormatPainter } from './format-painter';
+import { alignKeys, editorShortcut, ribbonEdit, ribbonKeys, ribbonTabs, shortcutLabel, useRibbonNavigation } from './ribbon-navigation';
 import { useDocumentZoom } from "./document-zoom-gesture";
 import { usePrintPreviewZoom } from "./print-preview-zoom";
 import type { CSSProperties, ReactNode } from "react";
@@ -33,7 +37,16 @@ import {
   Strikethrough,
   Subscript,
   Superscript,
-  Highlighter,
+  ArrowLeft,
+  CircleHelp,
+  HardDrive,
+  Keyboard,
+  ListCollapse,
+  Pencil,
+  Pin,
+  SaveAll,
+  Settings,
+  TextSelect,
   Type,
   AlignLeft,
   AlignCenter,
@@ -60,6 +73,7 @@ import {
   X,
   Check,
   CheckCircle2,
+  CircleAlert,
   ZoomIn,
   BookOpen,
   LayoutTemplate,
@@ -200,8 +214,10 @@ function IconButton({
   active,
   disabled = false,
   className = "",
+  title,
 }: {
   label: string;
+  title?: string;
   children: ReactNode;
   onClick: () => void;
   active?: boolean;
@@ -211,7 +227,7 @@ function IconButton({
   return (
     <button
       type="button"
-      title={label}
+      title={title ?? label}
       aria-label={label}
       aria-pressed={active}
       disabled={disabled}
@@ -227,9 +243,13 @@ function Tool({
   label,
   icon,
   onClick,
-  active = false,
+  active,
+  title,
+  disabled,
 }: {
   label: string;
+  title?: string;
+  disabled?: boolean;
   icon: ReactNode;
   onClick: () => void;
   active?: boolean;
@@ -237,6 +257,9 @@ function Tool({
   return (
     <button
       type="button"
+      title={title ?? label}
+      aria-pressed={active}
+      disabled={disabled}
       className={`tool ${active ? "active" : ""}`}
       onMouseDown={(e) => e.preventDefault()}
       onClick={onClick}
@@ -262,98 +285,41 @@ function Group({
     </section>
   );
 }
-function Dropdown({
-  label,
-  icon,
-  children,
-  wide = false,
-}: {
-  label: string;
-  icon?: ReactNode;
-  children: ReactNode;
-  wide?: boolean;
-}) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  const panel = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    if (!open) return;
-    // A horizontally scrolling ribbon clips absolutely positioned children
-    // vertically too. Anchor the fixed panel to its trigger in the viewport.
-    const position = () => {
-      const menu = panel.current, trigger = ref.current;
-      if (!menu || !trigger) return;
-      const box = trigger.getBoundingClientRect();
-      menu.style.left = Math.max(8, Math.min(box.left, innerWidth - menu.offsetWidth - 8)) + 'px';
-      menu.style.top = box.bottom + 5 + 'px';
-      menu.style.maxHeight = Math.max(0, innerHeight - box.bottom - 13) + 'px';
-    };
-    const dismiss = (e: KeyboardEvent) => {
-      if (e.isComposing) return;
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        setOpen(false);
-      } else if (e.ctrlKey || e.metaKey) setOpen(false);
-    };
-    const close = (e: PointerEvent) => {
-      if (!ref.current?.contains(e.target as Node)) setOpen(false);
-    };
-    position();
-    window.addEventListener('resize', position);
-    document.addEventListener('scroll', position, true);
-    document.addEventListener('keydown', dismiss, true);
-    document.addEventListener("pointerdown", close);
-    return () => {
-      window.removeEventListener('resize', position);
-      document.removeEventListener('scroll', position, true);
-      document.removeEventListener('keydown', dismiss, true);
-      document.removeEventListener("pointerdown", close);
-    };
-  }, [open]);
-  return (
-    <div className={`dropdown ${wide ? "wide" : ""}`} ref={ref}>
-      <button
-        className={icon ? "tool dropdown-tool" : "dropdown-button"}
-        aria-expanded={open}
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={() => setOpen(!open)}
-      >
-        {icon}
-        <span>{label}</span>
-        <ChevronDown size={11} />
-      </button>
-      {open && (
-        <div
-          ref={panel}
-          className="popover"
-          onClick={(e) => {
-            if ((e.target as HTMLElement).closest("button")) setOpen(false);
-          }}
-        >
-          {children}
-        </div>
-      )}
-    </div>
-  );
+const fontNames: Record<string, string> = {
+  "Malgun Gothic": "맑은 고딕", "Batang": "바탕", "BatangChe": "바탕체",
+  "Gulim": "굴림", "GulimChe": "굴림체", "Dotum": "돋움", "DotumChe": "돋움체",
+  "Gungsuh": "궁서", "Noto Sans KR": "Noto Sans KR", "Noto Serif KR": "Noto Serif KR",
+  Arial: "Arial", Aptos: "Aptos", Calibri: "Calibri", Cambria: "Cambria",
+  "Century Gothic": "Century Gothic", "Courier New": "Courier New", Georgia: "Georgia",
+  "Times New Roman": "Times New Roman",
+};
+// DOCX and HTML may supply quoted CSS names and fallback lists. Only the
+// ribbon label is normalized. The editor keeps the imported font unchanged.
+function ribbonFont(value?: string) {
+  const first = value?.split(',')[0].trim().replace(/^["']|["']$/g, '') || 'Malgun Gothic';
+  return Object.keys(fontNames).find(key => key.toLowerCase() === first.toLowerCase() || fontNames[key] === first) ?? first;
 }
-function MenuItem({
-  children,
-  onClick,
-}: {
-  children: ReactNode;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      className="menu-item"
-      onMouseDown={(e) => e.preventDefault()}
-      onClick={onClick}
-    >
-      {children}
-    </button>
-  );
+const fontSteps = [8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72];
+const headingStyles = [
+  { name: "표준", level: 0 }, { name: "제목 1", level: 1 },
+  { name: "제목 2", level: 2 }, { name: "제목 3", level: 3 },
+] as const;
+function PageRuler({ width, left, right }: { width: number; left: number; right: number }) {
+  // The ruler is inside the zoomed page. Its origin follows the text area,
+  // including any binding gutter. Paper width is in CSS pixels, margins in mm.
+  const first = -Math.floor(left / 10);
+  const last = Math.floor((width * 25.4 / 96 - left) / 10);
+  return <div className="ruler" aria-hidden="true"
+    style={{ '--ruler-left': left + 'mm', '--ruler-right': right + 'mm' } as CSSProperties}>
+    {Array.from({ length: last - first + 1 }, (_, index) => {
+      const cm = first + index;
+      return cm !== 0 && <span key={cm} style={{ left: (left + 10 * cm) + 'mm' }}>{Math.abs(cm)}</span>;
+    })}
+    <span className="ruler-indent left"/>
+    <span className="ruler-indent right"/>
+  </div>;
 }
+
 function download(blob: Blob, name: string) {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
@@ -383,10 +349,14 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     [tab, setTab] = useState("홈"),
     [revision, setRevision] = useState(0),
     [selectionVersion, setSelectionVersion] = useState(0),
-    [theme, setTheme] = useState<"dark" | "light">(() =>
-      localStorage.getItem("word-studio-theme") === "light" ? "light" : "dark",
-    ),
+    [theme, setTheme] = useState<"dark" | "light">(() => {
+      const stored = localStorage.getItem("word-studio-theme");
+      if (stored === "light" || stored === "dark") return stored;
+      return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    }),
     [darkPaper, setDarkPaper] = useState(false),
+    [ink, setInk] = useState('#c00000'),
+    [marker, setMarker] = useState('#ffff00'),
     [zoom, setZoom] = useState(100),
     [pages, setPages] = useState(1),
     [paperStories, setPaperStories] = useState<{ index: number; raw: string; settings: PageSettings }[]>([]),
@@ -395,6 +365,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     [navigation, setNavigation] = useState(false),
     [navTab, setNavTab] = useState("제목"),
     [commentsOpen, setCommentsOpen] = useState(false),
+    [activeComment, setActiveComment] = useState<string | null>(null),
     [query, setQuery] = useState(""),
     [replace, setReplace] = useState(""),
     [findIndex, setFindIndex] = useState(-1),
@@ -403,14 +374,12 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     [saved, setSaved] = useState("새 문서"),
     [toast, setToast] = useState(""),
     [modal, setModal] = useState<
-      "new" | "link" | "header" | "comment" | "stats" | "about" | null
+      "new" | "link" | "header" | "comment" | "stats" | "about" | "keys" | null
     >(null),
     [modalValue, setModalValue] = useState(""),
     [commentQuote, setCommentQuote] = useState(""),
     [fileMenu, setFileMenu] = useState(false),
     [command, setCommand] = useState(false),
-    [commandQuery, setCommandQuery] = useState(""),
-    [collapsed, setCollapsed] = useState(false),
     [busy, setBusy] = useState(false),
     [tableRows, setTableRows] = useState(3),
     [tableCols, setTableCols] = useState(3);
@@ -453,6 +422,13 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
   const pendingRecovery = useRef(false), recoveryEpoch = useRef(0);
   const startupTouched = useRef(false);
   const commentRange = useRef<{ from: number; to: number } | null>(null);
+  const commentPane = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if (commentsOpen && activeComment) {
+      commentPane.current?.querySelector('.comment-card[aria-current="true"]')?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [activeComment, commentsOpen, comments]);
+  const editorKeys = useRef<(event: KeyboardEvent) => boolean>(() => false);
   const editor = useEditor({
     immediatelyRender: androidSession ? false : undefined,
     extensions: [...editorExtensions, DocumentHistory],
@@ -481,6 +457,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     editorProps: {
       attributes: { "aria-label": "문서 편집 영역", spellcheck: "false" },
       clipboardTextSerializer: tableClipboardText,
+      handleKeyDown: (_view, event) => editorKeys.current(event),
       handleDOMEvents: {
         paste: (_view, event) => {
           const html = event.clipboardData?.getData('text/html');
@@ -751,6 +728,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     setQuery("");
     setFindIndex(-1);
     setReadOnly(false);
+    setActiveComment(null);
     setPages(1);
     setCurrentPage(1);
     workspaceRef.current?.scrollTo({ top: 0 });
@@ -1097,30 +1075,58 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     searchInput.current?.focus();
     searchInput.current?.select();
   }, [searchRequest]);
-  const actions = [
-    { name: "새 문서", hint: "Ctrl+N", action: () => setModal("new") },
-    { name: "파일 열기", hint: "Ctrl+O", action: open },
-    { name: "저장", hint: ".docx", action: () => save() },
-    { name: "다른 이름으로 저장", hint: "Ctrl+Shift+S", action: () => save("saveAs") },
-    { name: "Word 문서로 내보내기", hint: "DOCX", action: () => save("export") },
-    { name: "PDF로 내보내기", hint: "PDF", action: () => print(true) },
-    { name: '인쇄 미리보기', hint: '페이지 확인', action: () => { void preview().catch(e => notify(fileProblem(e, '인쇄 미리보기를 열 수 없습니다.'))); } },
-    { name: "인쇄", hint: "Ctrl+P", action: () => print() },
+  const mac = !androidSession && (window.wordDesktop?.platform === 'darwin' || (!window.wordDesktop && /Mac/.test(navigator.platform)));
+  const shortcut = (label: string) => shortcutLabel(label, mac);
+  editorKeys.current = event => !!editor && !readOnly && !fileMenu && !modal && !command &&
+    !busy && !printPreview && !previewPreparing && !hwpFile && !updates.open && !failedTransition &&
+    editorShortcut(event, editor, mac, addComment, () => { void save('saveAs'); });
+  const openCommands = () => {
+    setFileMenu(false);
+    setCommand(true);
+  };
+  const focusEditor = () => { editor?.commands.focus(undefined, { scrollIntoView: false }); };
+  const ribbon = useRibbonNavigation({
+    disabled: !!(modal || command || updates.open || failedTransition || printPreview || previewPreparing ||
+      hwpFile || busy || fileOperation || (androidSession && !androidSession.active)),
+    mac, file: fileMenu, focusEditor, openSearch: openCommands, openFile: toggleFileMenu,
+    changeTab: name => { setFileMenu(false); setTab(name); },
+  });
+  const painter = useFormatPainter(editor, documentId,
+    !!(readOnly || fileMenu || printPreview || previewPreparing || modal || command || hwpFile ||
+       updates.open || busy || (androidSession && !androidSession.active)));
+  const openLink = () => {
+    setModalValue(editor?.getAttributes("link").href || "https://");
+    setModal("link");
+  };
+  const showPreview = () => { void preview().catch(e => notify(fileProblem(e, '인쇄 미리보기를 열 수 없습니다.'))); };
+  const actions: StudioCommand[] = [
+    { name: "새 문서", icon: FilePlus2, hint: "Ctrl+N", action: () => setModal("new") },
+    { name: "파일 열기", icon: FolderOpen, hint: "Ctrl+O", action: open },
+    { name: "저장", icon: Save, hint: ".docx", terms: "Word DOCX", action: () => save() },
+    { name: "다른 이름으로 저장", icon: SaveAll, hint: "Ctrl+Shift+S", action: () => save("saveAs") },
+    { name: "Word 문서로 내보내기", icon: FileText, hint: "DOCX", action: () => save("export") },
+    { name: "PDF로 내보내기", icon: FileDown, terms: "PDF 인쇄 저장", hint: "PDF", action: () => print(true) },
+    { name: "인쇄 미리보기", icon: Printer, hint: "페이지 확인", action: showPreview },
+    { name: "인쇄", icon: Printer, hint: "Ctrl+P", action: () => print() },
     {
-      name: "찾기 및 바꾸기",
+      name: "찾기 및 바꾸기", icon: Search, terms: "검색 탐색",
       hint: "Ctrl+F",
       action: () => openSearch("검색"),
     },
-    { name: "새 메모", hint: "검토", action: addComment },
-    { name: "단어 개수", hint: "통계", action: () => setModal("stats") },
+    { name: "바꾸기", icon: TextCursorInput, hint: mac ? '홈' : 'Ctrl+H', action: () => openSearch("바꾸기") },
+    { name: "새 메모", icon: MessageSquare, hint: "검토", action: addComment },
+    { name: "링크 삽입", icon: Link, hint: "Ctrl+K", terms: "하이퍼링크", action: openLink },
+    { name: "단어 개수", icon: TextCursorInput, terms: "글자 수 통계", hint: "통계", action: () => setModal("stats") },
     {
-      name: "화면 테마 전환",
+      name: "화면 테마 전환", icon: theme === "dark" ? Sun : Moon,
       hint: theme === "dark" ? "밝게" : "어둡게",
       action: () => setTheme(theme === "dark" ? "light" : "dark"),
     },
   ];
   const actionRef = useRef(actions);
   actionRef.current = actions;
+  const shortcutState = useRef({ mac, readOnly });
+  shortcutState.current = { mac, readOnly };
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (session.current && !session.current.active) return;
@@ -1133,7 +1139,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
           closePreview();
           return;
         }
-        if (!overlays.current.modal && !overlays.current.command && overlays.current.fileMenu) {
+        if (overlays.current.modal || overlays.current.fileMenu) {
           editor?.commands.focus(undefined, { scrollIntoView: false });
         }
         setModal(null);
@@ -1141,7 +1147,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
         setFileMenu(false);
         return;
       }
-      if (!(e.ctrlKey || e.metaKey)) return;
+      if (e.defaultPrevented || !(e.ctrlKey || e.metaKey) || e.altKey || overlays.current.modal) return;
       if ((outputLayout.current || pendingPreview.current) && e.key.toLowerCase() !== 'p') {
         if (['s', 'n', 'o', 'f', 'k'].includes(e.key.toLowerCase())) e.preventDefault();
         return;
@@ -1152,16 +1158,20 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
         n: "새 문서",
         p: "인쇄",
         f: "찾기 및 바꾸기",
+        ...(!e.shiftKey && !shortcutState.current.mac && !shortcutState.current.readOnly ? { h: "바꾸기" } : {}),
+        ...(!e.shiftKey && editor?.isEditable && !shortcutState.current.readOnly &&
+          (editor.isFocused || overlays.current.command) ? { k: "링크 삽입" } : {}),
       };
       if (map[e.key.toLowerCase()]) {
         e.preventDefault();
+        setCommand(false);
         actionRef.current
           .find((a) => a.name === map[e.key.toLowerCase()])
           ?.action();
       }
       if (e.key.toLowerCase() === "k" && e.shiftKey) {
         e.preventDefault();
-        setCommand(true);
+        openCommands();
       }
     };
     window.addEventListener("keydown", key);
@@ -1180,6 +1190,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
         "export-pdf": "PDF로 내보내기",
         print: "인쇄",
       };
+      setCommand(false);
       actionRef.current.find((x) => x.name === map[a])?.action();
     });
     return () => {
@@ -1297,6 +1308,13 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     changeMetadata({ page: next }, tr);
   };
   const format = editor.getAttributes("textStyle");
+  const face = ribbonFont(format.fontFamily);
+  const paragraph = editor.getAttributes(editor.isActive("heading") ? "heading" : "paragraph");
+  const spacing = String(paragraph.lineSpacing || '1.65');
+  const textSize = parseFloat(format.fontSize || "11");
+  const resizeText = (step: number) => editor.chain().focus().setFontSize(
+    Math.max(6, Math.min(96, textSize + step)) + 'pt',
+  ).run();
   void selectionVersion;
   const fit = () => {
     if (workspaceRef.current)
@@ -1315,7 +1333,92 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
   const chooseReadMode = (read: boolean) => {
     if (read && session.current) session.current.onViewer(); else setReadOnly(read);
   };
+  const showComment = (id: string, explicit = false) => {
+    setCommentsOpen(true);
+    setActiveComment(id);
+    let from = -1, to = -1;
+    editor.state.doc.descendants((node, pos) => {
+      if (node.marks.some(mark => mark.type.name === 'commentAnchor' && mark.attrs.ids.split(' ').includes(id))) {
+        if (from < 0) from = pos;
+        to = pos + node.nodeSize;
+      }
+    });
+    if (from >= 0) editor.chain().focus().setTextSelection({ from, to }).scrollIntoView().run();
+    else if (explicit) notify('연결된 본문이 삭제됐거나 문서 전체에 남긴 메모입니다.');
+  };
+  const stepComment = (delta: number) => {
+    if (!comments.length) return;
+    const current = comments.findIndex(c => c.id === activeComment);
+    const index = current < 0 ? (delta > 0 ? 0 : comments.length - 1)
+      : (current + delta + comments.length) % comments.length;
+    showComment(comments[index].id);
+  };
+  const activateStyle = (level: 0 | 1 | 2 | 3) => {
+    if (level) editor.chain().focus().setHeading({ level }).run();
+    else editor.chain().focus().setParagraph().run();
+  };
+  const activeStyle = (level: number) => level === 0 ? editor.isActive('paragraph') : editor.isActive('heading', { level });
+  const insertBreak = () => ribbonEdit(editor, chain => chain.insertContent({ type: "pageBreak" }));
+  const changeSpacing = (value: string) => {
+    const type = editor.isActive("heading") ? "heading" : "paragraph";
+    ribbonEdit(editor, chain => chain.updateAttributes(type, {
+      lineSpacing: value, wordLineRule: editor.getAttributes(type).wordLineRule ? 'auto' : null,
+    }));
+  };
+  const availableTabs = inTable ? [...ribbonTabs, '표 레이아웃'] : ribbonTabs;
+  const goToTool = (name: string, label: string, open = false) => {
+    ribbon.choose(name);
+    requestAnimationFrame(() => {
+      const tool = ribbon.bar.current?.querySelector<HTMLElement>('[aria-label="' + label + '"]');
+      tool?.focus();
+      if (open) tool?.click();
+    });
+  };
+  const viewAction = (fn: () => void) => () => { fn(); focusEditor(); };
+  const commands: StudioCommand[] = command ? [
+    ...actions.filter(item => !readOnly || !['링크 삽입', '새 메모', '바꾸기'].includes(item.name)),
+    { name: '탐색 창', hint: '보기', icon: PanelLeft, action: () => { setNavigation(true); setNavTab('제목'); } },
+    { name: '눈금자', hint: '보기', icon: BetweenHorizontalStart, action: viewAction(() => setRuler(!ruler)) },
+    { name: '편집 기호 표시', hint: '보기', icon: Type, terms: '문단 기호', action: viewAction(() => setMarks(!marks)) },
+    { name: '페이지 너비', hint: '보기', icon: Columns2, terms: '확대 축소', action: viewAction(fit) },
+    { name: '100%', hint: '보기', icon: ZoomIn, terms: '확대 축소', action: viewAction(() => changeZoom(100)) },
+    { name: '메모 표시', hint: '검토', icon: MessageSquare, action: viewAction(() => setCommentsOpen(!commentsOpen)) },
+    ...(comments.length ? [
+      { name: '이전 메모', hint: '검토', icon: ArrowUp, action: () => stepComment(-1) },
+      { name: '다음 메모', hint: '검토', icon: ArrowDown, action: () => stepComment(1) },
+    ] : []),
+    { name: '단축키 안내', hint: '도움말', icon: Keyboard, terms: '바로 가기 키', action: () => setModal('keys') },
+    { name: '업데이트 확인', hint: '도움말', icon: RefreshCw, action: () => updates.show(true) },
+    ...(!readOnly ? [
+      { name: '글꼴', hint: '홈', icon: Type, terms: '폰트', action: () => goToTool('홈', '글꼴') },
+      { name: '글꼴 크기', hint: '홈', icon: Type, terms: '글자 크기', action: () => goToTool('홈', '글꼴 크기') },
+      { name: '글꼴 색', hint: '홈', icon: Type, terms: '글자색 색상', action: () => goToTool('홈', '글꼴 색 선택', true) },
+      { name: '텍스트 강조 색', hint: '홈', icon: Paintbrush, terms: '형광펜', action: () => goToTool('홈', '텍스트 강조 색 선택', true) },
+      { name: '서식 복사', hint: '홈', icon: Paintbrush, terms: '모양 복사', action: () => goToTool('홈', '서식 복사', true) },
+      { name: '굵게', hint: 'Ctrl+B', icon: Bold, terms: '진하게 볼드', action: () => editor.chain().focus().toggleBold().run() },
+      { name: '기울임꼴', hint: 'Ctrl+I', icon: Italic, action: () => editor.chain().focus().toggleItalic().run() },
+      { name: '밑줄', hint: 'Ctrl+U', icon: Underline, action: () => editor.chain().focus().toggleUnderline().run() },
+      { name: '줄 간격', hint: '홈', terms: '단락', icon: ListCollapse, action: () => goToTool('홈', '줄 간격', true) },
+      { name: '표 삽입', hint: '삽입', icon: Table2, action: () => goToTool('삽입', '표', true) },
+      { name: '그림 삽입', hint: '삽입', terms: '사진 이미지', icon: ImageIcon, action: () => imageInput.current?.click() },
+      { name: '머리글 및 바닥글', hint: '삽입', icon: LayoutTemplate, terms: '꼬리말 머리말', action: () => setModal('header') },
+      { name: '페이지 나누기', hint: '삽입', icon: BetweenHorizontalStart, terms: '쪽 나누기', action: insertBreak },
+      ...['여백','용지 방향','크기'].map((name, i) => ({
+        name, hint: '레이아웃', icon: LayoutTemplate, terms: ['페이지 설정', '가로 세로', '용지 크기 A4'][i],
+        action: () => goToTool('레이아웃', name, true),
+      })),
+      ...headingStyles.map(({ name, level }) => ({ name, hint: '스타일', icon: Heading1, action: () => activateStyle(level) })),
+    ] : []),
+    ...availableTabs.map(name => ({ name, hint: '리본 탭', action: () => {
+      ribbon.choose(name);
+      ribbon.nav.current?.querySelector<HTMLButtonElement>('[data-ribbon-tab="' + name + '"]')?.focus();
+    } })),
+  ] : [];
   const history = readHistory();
+  const saveError = saved.includes('실패');
+  const saveState = disk.active && !saveError
+    ? disk.dirty ? (mac ? '수정됨 · ⌘S' : '수정됨 · Ctrl+S') : disk.name ? '저장됨' : saved
+    : saved;
   const margins = pageMargins(page);
   // The gutter belongs to the page layout, not to the editable margins.
   const editableMargins = basePageMargins(page);
@@ -1323,65 +1426,76 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     ? Number(editableMargins.top.toFixed(1)) : undefined;
   return (
     <div
-      className={`office-shell ${window.wordDesktop ? "desktop-windows" : ""} ${readOnly ? "read-mode" : ""}`}
+      className={`office-shell ${window.wordDesktop?.platform === 'win32' ? "desktop-windows" : ""} ${readOnly ? "read-mode" : ""}`}
+      data-native-desktop={!!window.wordDesktop || undefined}
+      data-ribbon-tips={ribbon.tips || undefined} data-format-painter={painter.active || undefined}
       data-android-desktop={androidSession ? "true" : undefined}
       onCompositionStart={androidSession ? () => session.current?.onComposing(true) : undefined}
       onCompositionEnd={androidSession ? () => session.current?.onComposing(false) : undefined}
     >
       <style>{`@page {size:${page.size} ${page.orientation};margin:${margins.top}mm ${margins.right}mm ${margins.bottom}mm ${margins.left}mm;}`}</style>
       <header className="topbar" inert={!!printPreview}>
-        <div className="app-brand">
-          <span className="brand-mark">
-            <FileText size={17} />
-          </span>
-          <span>
-            Word <b>Studio</b>
-          </span>
-        </div>
-        <div className="quick-actions">
-          <IconButton label={androidSession ? "Word 문서 사본 저장 (.docx)" : "저장 (.docx, Ctrl+S)"} onClick={() => save()}>
-            <Save size={16} />
-          </IconButton>
-          <IconButton
-            label="실행 취소 (Ctrl+Z)"
-            disabled={readOnly || !editor.can().undo()}
-            onClick={() => editor.chain().focus().undo().run()}
-          >
-            <Undo2 size={16} />
-          </IconButton>
-          <IconButton
-            label="다시 실행 (Ctrl+Y)"
-            disabled={readOnly || !editor.can().redo()}
-            onClick={() => editor.chain().focus().redo().run()}
-          >
-            <Redo2 size={16} />
-          </IconButton>
-        </div>
-        <div className="document-title">
-          <input
-            aria-label="문서 제목"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-          />
-          <span
-            className={
-              saved.includes("실패") ? "save-indicator error" : "save-indicator"
-            }
-          >
-            <CheckCircle2 size={12} />
-            <span title={disk.name || undefined} style={{ maxWidth: '16em', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              {disk.active && !saved.includes('실패')
-                ? disk.dirty ? '수정됨 · Ctrl+S' : disk.name || saved
-                : saved}
+        <div className="title-start">
+          <div className="app-brand">
+            <span className="brand-mark">
+              <FileText size={17} />
             </span>
-          </span>
+            <span>
+              Word <b>Studio</b>
+            </span>
+          </div>
+          <div className="quick-actions" role="group" aria-label="빠른 실행 도구 모음">
+            <IconButton label={androidSession ? "Word 문서 사본 저장 (.docx)" : shortcut("저장 (.docx, Ctrl+S)")} onClick={() => save()}>
+              <Save size={16} />
+            </IconButton>
+            <IconButton
+              label={shortcut("실행 취소 (Ctrl+Z)")}
+              disabled={readOnly || !editor.can().undo()}
+              onClick={() => editor.chain().focus().undo().run()}
+            >
+              <Undo2 size={16} />
+            </IconButton>
+            <IconButton
+              label={shortcut("다시 실행 (Ctrl+Y)")}
+              disabled={readOnly || !editor.can().redo()}
+              onClick={() => editor.chain().focus().redo().run()}
+            >
+              <Redo2 size={16} />
+            </IconButton>
+            {!androidSession && <QuickTools tools={{
+              '새 문서': <IconButton key="new" label={shortcut("새 문서 (Ctrl+N)")} onClick={() => { setFileMenu(false); setModal("new"); }}><FilePlus2/></IconButton>,
+              '파일 열기': <IconButton key="open" label={shortcut("파일 열기 (Ctrl+O)")} onClick={open}><FolderOpen/></IconButton>,
+              '인쇄 미리보기': <IconButton key="preview" label="빠른 인쇄 미리보기" onClick={showPreview}><Printer/></IconButton>,
+            }}/>}
+          </div>
+          <div className="document-title">
+            <input
+              aria-label="문서 제목" title={title}
+              value={title}
+              onKeyDown={e => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) focusEditor();
+              }}
+              onChange={(e) => setTitle(e.target.value)}
+            />
+            <span className={saveError ? 'save-indicator error' : 'save-indicator'}
+              title={disk.name ? disk.name + " · " + saveState : saveState} aria-label={saveState}>
+              {saveError ? <CircleAlert size={13}/> : disk.active && disk.dirty
+                ? <Pencil size={12}/> : <CheckCircle2 size={12}/>}
+              <span>{saveState}</span>
+            </span>
+          </div>
         </div>
-        <button className="command-trigger" onClick={() => setCommand(true)}>
-          <Search size={14} />
-          <span>어떤 작업을 원하시나요?</span>
-          <kbd>Ctrl Shift K</kbd>
-        </button>
-        {androidSession ? (typeof androidSession.modes === "function" ? androidSession.modes(busy) : androidSession.modes) : <div className="suite-badge">STUDIO OFFICE</div>}
+        <div className="command-box">
+          {command ? <CommandSearch commands={commands} mac={mac}
+            dismiss={restore => { setCommand(false); if (restore) focusEditor(); }}/>
+            : <button type="button" className="command-trigger" aria-label="명령 검색 열기"
+                aria-keyshortcuts={mac ? 'Meta+Shift+K' : 'Alt+Q Control+Shift+K'}
+                title={mac ? '명령 검색 (⌘⇧K)' : '명령 검색 (Alt+Q 또는 Ctrl+Shift+K)'} onClick={openCommands}>
+                <Search size={16}/><span>검색</span><kbd>{mac ? '⌘ ⇧ K' : 'Alt+Q'}</kbd>
+              </button>}
+        </div>
+        {androidSession ? (typeof androidSession.modes === "function" ? androidSession.modes(busy) : androidSession.modes)
+          : <span className="title-space" aria-hidden="true"/>}
         <IconButton
           label="화면 테마 전환"
           onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
@@ -1389,89 +1503,97 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
           {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
         </IconButton>
       </header>
-      <nav className="tabs" inert={!!printPreview} aria-label="리본 메뉴" onClick={(event) => {
+      <nav ref={ribbon.nav} className="tabs" inert={!!printPreview} aria-label="리본 메뉴" onClick={(event) => {
         // File and Export toggle the same panel. All other ribbon actions
         // should take effect on the first click, including the mode dropdown.
         if (!(event.target as Element).closest('[aria-controls="file-menu-panel"]')) setFileMenu(false);
       }}>
         <button
           className={fileMenu ? "selected-tab" : ""}
+          data-ribbon-tab="파일" data-keytip="F" onKeyDown={ribbon.tabKey}
+          aria-keyshortcuts={mac ? undefined : 'Alt+F'}
           aria-expanded={fileMenu}
           aria-controls="file-menu-panel"
           onClick={toggleFileMenu}
         >
           파일
         </button>
-        {[
-          "홈",
-          "삽입",
-          "디자인",
-          "레이아웃",
-          "검토",
-          "보기",
-          ...(inTable ? ["표 레이아웃"] : []),
-        ].map((t) => (
-          <button
-            key={t}
+        {availableTabs.map(t => (
+          <button key={t} data-ribbon-tab={t} data-keytip={ribbonKeys[t]}
+            aria-keyshortcuts={!mac && ribbonKeys[t] ? 'Alt+' + ribbonKeys[t] : undefined}
+            aria-pressed={!fileMenu && tab === t}
             className={!fileMenu && tab === t ? "selected-tab" : ""}
-            onClick={() => { setTab(t); setCollapsed(false); }}
-          >
+            onKeyDown={ribbon.tabKey}
+            onClick={() => ribbon.choose(t)}
+            onDoubleClick={ribbon.toggle}>
             {t}
           </button>
         ))}
         <span className="tab-spacer" />
         <button
+          aria-pressed={commentsOpen}
           className={commentsOpen ? "tab-action selected-tab" : "tab-action"}
           onClick={() => setCommentsOpen(!commentsOpen)}
         >
           <MessageSquare size={14} />
           메모 {comments.filter((c) => !c.resolved).length || ""}
         </button>
-        <Dropdown label={readOnly ? "읽기 모드" : "편집 모드"}>
+        {!androidSession && <Dropdown className="mode-dropdown" label={readOnly ? "읽기 모드" : "편집 모드"}
+          icon={readOnly ? <BookOpen size={14}/> : <Pencil size={14}/>}>
           <MenuItem onClick={() => setReadOnly(false)}>
             편집 · 문서 수정
           </MenuItem>
           <MenuItem onClick={() => chooseReadMode(true)}>
             읽기 · 문서 살펴보기
           </MenuItem>
-        </Dropdown>
+        </Dropdown>}
         <button
           className={fileMenu ? "export-top selected-tab" : "export-top"}
           aria-expanded={fileMenu}
           aria-controls="file-menu-panel"
-          title={fileMenu ? "편집 화면으로 돌아가기" : "다른 형식으로 저장"}
+          title={fileMenu ? "편집 화면으로 돌아가기" : "Word 문서로 저장 또는 PDF 인쇄"}
           onClick={toggleFileMenu}
         >
           <FileDown size={14} />
           내보내기
         </button>
+        {ribbon.collapsed && !ribbon.temporary && <button className="expand-ribbon"
+          aria-label="리본 메뉴 펼치기" title={mac ? '리본 메뉴 펼치기 (⌘F1)' : '리본 메뉴 펼치기 (Ctrl+F1)'} onClick={ribbon.toggle}>
+          <ChevronDown size={16}/>
+        </button>}
       </nav>
-      {!collapsed && (
+      {ribbon.visible && (
         <div
-          className="ribbon"
+          ref={ribbon.bar}
+          className={ribbon.temporary ? "ribbon temporary-ribbon" : "ribbon"}
+          onClick={e => {
+            if (ribbon.temporary && (e.target as Element).closest('button:not([aria-expanded]):not(.collapse-ribbon)')) {
+              ribbon.dismiss();
+            }
+          }}
           role="toolbar"
           aria-label={`${tab} 도구`}
-          inert={fileMenu || !!printPreview || (readOnly && !["보기", "검토"].includes(tab))}
+          inert={fileMenu || !!printPreview || (readOnly && !["보기", "검토", "도움말"].includes(tab))}
         >
           {tab === "홈" && (
             <>
-              <Group label="클립보드">
+              <Group label="클립보드" className="clipboard-group">
                 <Tool
                   label="붙여넣기"
                   icon={<ClipboardPaste size={26} />}
                   onClick={() => { void pasteClipboard(editor, notify); }}
                 />
                 <div className="tools-stack">
-                  <button
+                  <button title={shortcut("잘라내기 (Ctrl+X)")} aria-label="잘라내기" onMouseDown={e => e.preventDefault()}
                     onClick={() => {
                       editor.commands.focus();
                       document.execCommand("cut");
                     }}
                   >
                     <Scissors />
-                    잘라내기
+                    <span>잘라내기</span>
                   </button>
-                  <button
+                  <button title={shortcut("복사 (Ctrl+C)")} aria-label="복사" onMouseDown={e => e.preventDefault()}
                     onClick={() => {
                       editor.commands.focus();
                       document.execCommand("copy");
@@ -1479,15 +1601,13 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                     }}
                   >
                     <Copy />
-                    복사
+                    <span>복사</span>
                   </button>
-                  <button
-                    onClick={() =>
-                      editor.chain().focus().unsetAllMarks().clearNodes().run()
-                    }
-                  >
-                    <RemoveFormatting />
-                    서식 지우기
+                  <button type="button" aria-label="서식 복사" aria-pressed={painter.active}
+                    title="서식 복사 (두 번 클릭하면 반복 적용, Esc로 종료)"
+                    onMouseDown={e => e.preventDefault()}
+                    onClick={e => painter.start(e.detail)}>
+                    <Paintbrush/><span>서식 복사</span>
                   </button>
                 </div>
               </Group>
@@ -1496,7 +1616,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                   <div className="font-row">
                     <select
                       aria-label="글꼴"
-                      value={format.fontFamily || "Malgun Gothic"}
+                      value={face}
                       onChange={(e) =>
                         editor
                           .chain()
@@ -1505,78 +1625,42 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                           .run()
                       }
                     >
-                      {[
-                        "Malgun Gothic",
-                        "Arial",
-                        "Calibri",
-                        "Aptos",
-                        "Georgia",
-                        "Times New Roman",
-                        "Batang",
-                        "Gulim",
-                        "Courier New",
-                      ].map((f) => (
-                        <option key={f} value={f}>
-                          {f === "Malgun Gothic"
-                            ? "맑은 고딕"
-                            : f === "Batang"
-                              ? "바탕"
-                              : f === "Gulim"
-                                ? "굴림"
-                                : f}
-                        </option>
-                      ))}
+                      {!Object.hasOwn(fontNames, face) && <option value={face}>{face}</option>}
+                      {Object.entries(fontNames).map(([family, label]) =>
+                        <option key={family} value={family}>{label}</option>)}
                     </select>
-                    <FontSizeInput
-                      value={parseFloat(format.fontSize || "11")}
-                      onCommit={(n) =>
-                        editor.chain().setFontSize(`${n}pt`).run()
-                      }
-                      onDone={() => editor.commands.focus()}
-                    />
-                    <IconButton
-                      label="글꼴 크기 늘림"
-                      onClick={() =>
-                        editor
-                          .chain()
-                          .focus()
-                          .setFontSize(
-                            `${Math.min(96, parseFloat(format.fontSize || "11") + 1)}pt`,
-                          )
-                          .run()
-                      }
-                    >
-                      <span>
-                        A<sup>+</sup>
-                      </span>
+                    <div className="size-picker">
+                      <FontSizeInput value={textSize} onCommit={n => editor.chain().setFontSize(n + 'pt').run()}
+                        onDone={() => editor.commands.focus()}/>
+                      <Dropdown compact label="글꼴 크기 목록">
+                        {fontSteps.map(n => <MenuItem key={n}
+                          onClick={() => editor.chain().focus().setFontSize(n + 'pt').run()}>
+                          <span className={n === textSize ? 'current-choice' : undefined}>{n}</span>
+                        </MenuItem>)}
+                      </Dropdown>
+                    </div>
+                    <IconButton label="글꼴 크기 늘림" onClick={() => resizeText(1)}>
+                      <span className="size-step up">A<sup>⌃</sup></span>
                     </IconButton>
-                    <IconButton
-                      label="글꼴 크기 줄임"
-                      onClick={() =>
-                        editor
-                          .chain()
-                          .focus()
-                          .setFontSize(
-                            `${Math.max(6, parseFloat(format.fontSize || "11") - 1)}pt`,
-                          )
-                          .run()
-                      }
-                    >
-                      <span>
-                        A<sup>−</sup>
-                      </span>
+                    <IconButton label="글꼴 크기 줄임" onClick={() => resizeText(-1)}>
+                      <span className="size-step">A<sup>⌄</sup></span>
+                    </IconButton>
+                    <span className="tool-divider"/>
+                    <IconButton label="서식 지우기"
+                      onClick={() => editor.chain().focus().unsetAllMarks().clearNodes().run()}>
+                      <RemoveFormatting/>
                     </IconButton>
                   </div>
                   <div className="button-row">
                     <IconButton
-                      label="굵게 (Ctrl+B)"
+                      label={shortcut("굵게 (Ctrl+B)")}
                       active={editor.isActive("bold")}
                       onClick={() => editor.chain().focus().toggleBold().run()}
                     >
                       <Bold />
                     </IconButton>
                     <IconButton
-                      label="기울임꼴 (Ctrl+I)"
+                      label={shortcut("기울임꼴 (Ctrl+I)")}
                       active={editor.isActive("italic")}
                       onClick={() =>
                         editor.chain().focus().toggleItalic().run()
@@ -1585,7 +1669,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                       <Italic />
                     </IconButton>
                     <IconButton
-                      label="밑줄 (Ctrl+U)"
+                      label={shortcut("밑줄 (Ctrl+U)")}
                       active={editor.isActive("underline")}
                       onClick={() =>
                         editor.chain().focus().toggleUnderline().run()
@@ -1620,38 +1704,13 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                     >
                       <Superscript />
                     </IconButton>
-                    <label className="color-tool" title="텍스트 강조 색">
-                      <Highlighter />
-                      <input
-                        aria-label="텍스트 강조 색"
-                        type="color"
-                        value="#fff29a"
-                        onChange={(e) =>
-                          editor
-                            .chain()
-                            .focus()
-                            .setHighlight({ color: e.target.value })
-                            .run()
-                        }
-                      />
-                      <i style={{ background: "#fff29a" }} />
-                    </label>
-                    <label className="color-tool" title="글꼴 색">
-                      <Type />
-                      <input
-                        aria-label="글꼴 색"
-                        type="color"
-                        value={format.color || "#1d2430"}
-                        onChange={(e) =>
-                          editor.chain().focus().setColor(e.target.value).run()
-                        }
-                      />
-                      <i style={{ background: format.color || "#db4b4b" }} />
-                    </label>
+                    <span className="tool-divider"/>
+                    <ColorTool editor={editor} highlight color={marker} setColor={setMarker}/>
+                    <ColorTool editor={editor} color={ink} setColor={setInk}/>
                   </div>
                 </div>
               </Group>
-              <Group label="단락">
+              <Group label="단락" className="paragraph-group">
                 <div className="tool-rows">
                   <div className="button-row">
                     <IconButton
@@ -1672,12 +1731,14 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                     >
                       <ListOrdered />
                     </IconButton>
+                    <span className="tool-divider"/>
                     <IconButton label="내어쓰기" onClick={() => setIndent(-24)}>
                       <IndentDecrease />
                     </IconButton>
                     <IconButton label="들여쓰기" onClick={() => setIndent(24)}>
                       <IndentIncrease />
                     </IconButton>
+                    <span className="tool-divider"/>
                     <IconButton
                       label="편집 기호 표시"
                       active={marks}
@@ -1698,36 +1759,21 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                         <IconButton
                           key={String(align)}
                           label={String(label)}
-                          active={editor.isActive({ textAlign: align })}
-                          onClick={() =>
-                            editor
-                              .chain()
-                              .focus()
-                              .setTextAlign(String(align))
-                              .run()
-                          }
+                          title={`${label} (${mac ? '⌘' : 'Ctrl+'}${alignKeys[String(align)]})`}
+                          active={editor.isActive({ textAlign: align }) || (align === 'left' && !paragraph.textAlign && editor.state.selection.empty)}
+                          onClick={() => ribbonEdit(editor, chain => chain.setTextAlign(String(align)))}
                         >
                           <I />
                         </IconButton>
                       );
                     })}
-                    <Dropdown label="줄 간격">
+                    <span className="tool-divider"/>
+                    <Dropdown compact icon={<ListCollapse size={17}/>} label="줄 간격">
                       {["1", "1.15", "1.5", "2", "2.5", "3"].map((n) => (
                         <MenuItem
-                          key={n}
-                          onClick={() =>
-                            editor
-                              .chain()
-                              .focus()
-                              .updateAttributes(
-                                editor.isActive("heading")
-                                  ? "heading"
-                                  : "paragraph",
-                                { lineSpacing: n, wordLineRule: editor.getAttributes(editor.isActive('heading') ? 'heading' : 'paragraph').wordLineRule ? 'auto' : null },
-                              )
-                              .run()
-                          }
+                          key={n} onClick={() => changeSpacing(n)}
                         >
+                          <Check size={14} style={{ visibility: spacing === n ? 'visible' : 'hidden' }}/>
                           {n}
                         </MenuItem>
                       ))}
@@ -1737,59 +1783,43 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
               </Group>
               <Group label="스타일" className="styles-group">
                 <div className="style-gallery">
-                  {[
-                    { name: "표준", level: 0 },
-                    { name: "제목 1", level: 1 },
-                    { name: "제목 2", level: 2 },
-                    { name: "제목 3", level: 3 },
-                  ].map((s) => (
-                    <button
-                      key={s.name}
-                      className={`style-choice ${s.level === 0 ? (editor.isActive("paragraph") ? "chosen" : "") : editor.isActive("heading", { level: s.level }) ? "chosen" : ""}`}
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() =>
-                        s.level
-                          ? editor
-                              .chain()
-                              .focus()
-                              .setHeading({ level: s.level as 1 | 2 | 3 })
-                              .run()
-                          : editor.chain().focus().setParagraph().run()
-                      }
-                    >
-                      <span
-                        style={{
-                          fontSize:
-                            s.level === 1 ? 22 : s.level === 2 ? 18 : 14,
-                          color: s.level ? "var(--style-blue)" : undefined,
-                        }}
-                      >
-                        가나다Aa
-                      </span>
-                      <small>{s.name}</small>
+                  {headingStyles.map(({ name, level }) => (
+                    <button key={name} type="button" aria-label={name} aria-pressed={activeStyle(level)}
+                      className={`style-choice ${activeStyle(level) ? "chosen" : ""}`}
+                      data-level={level} onMouseDown={e => e.preventDefault()} onClick={() => activateStyle(level)}>
+                      <span>가나다Aa</span><small>{name}</small>
                     </button>
                   ))}
+                  <Dropdown compact label="스타일 더 보기" icon={<Heading1 size={22}/>} className="style-more">
+                    <h4>스타일</h4>
+                    {headingStyles.map(({ name, level }) => (
+                      <MenuItem key={name} onClick={() => activateStyle(level)}>
+                        <Check size={14} style={{ visibility: activeStyle(level) ? 'visible' : 'hidden' }}/>
+                        <span className="style-example" data-level={level}>{name}</span>
+                      </MenuItem>
+                    ))}
+                  </Dropdown>
                 </div>
               </Group>
-              <Group label="편집">
+              <Group label="편집" className="edit-group">
                 <div className="tools-stack">
-                  <button
+                  <button title={shortcut("찾기 (Ctrl+F)")} aria-label="찾기"
                     onClick={() => openSearch("검색")}
                   >
                     <Search />
-                    찾기
+                    <span>찾기</span>
                   </button>
-                  <button
+                  <button title={mac ? "바꾸기" : "바꾸기 (Ctrl+H)"} aria-label="바꾸기"
                     onClick={() => openSearch("바꾸기")}
                   >
                     <TextCursorInput />
-                    바꾸기
+                    <span>바꾸기</span>
                   </button>
-                  <button
+                  <button title={shortcut("모두 선택 (Ctrl+A)")} aria-label="모두 선택"
                     onClick={() => editor.chain().focus().selectAll().run()}
                   >
-                    <Check />
-                    모두 선택
+                    <TextSelect />
+                    <span>모두 선택</span>
                   </button>
                 </div>
               </Group>
@@ -1813,19 +1843,13 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                   }
                 />
                 <Tool
-                  label="페이지 나누기"
+                  label="페이지 나누기" title={mac ? '페이지 나누기 (⌘Enter)' : '페이지 나누기 (Ctrl+Enter)'}
                   icon={<BetweenHorizontalStart />}
-                  onClick={() =>
-                    editor
-                      .chain()
-                      .focus()
-                      .insertContent({ type: "pageBreak" })
-                      .run()
-                  }
+                  onClick={insertBreak}
                 />
               </Group>
               <Group label="표">
-                <Dropdown label="표" icon={<Table2 size={28} />} wide>
+                <Dropdown label="표" icon={<Table2 size={28} />} columns={8} wide>
                   <h4>표 삽입</h4>
                   <div className="table-grid">
                     {Array.from({ length: 48 }, (_, i) => (
@@ -1837,6 +1861,10 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                             ? "picked"
                             : ""
                         }
+                        onFocus={() => {
+                          setTableRows(Math.floor(i / 8) + 1);
+                          setTableCols((i % 8) + 1);
+                        }}
                         onMouseEnter={() => {
                           setTableRows(Math.floor(i / 8) + 1);
                           setTableCols((i % 8) + 1);
@@ -1878,17 +1906,13 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                 <Tool
                   label="링크"
                   icon={<Link size={26} />}
-                  onClick={() => {
-                    setModalValue(
-                      editor.getAttributes("link").href || "https://",
-                    );
-                    setModal("link");
-                  }}
+                  onClick={openLink}
                 />
               </Group>
               <Group label="메모">
                 <Tool
-                  label="새 메모"
+                  label="새 메모" disabled={readOnly}
+                  title={mac ? '새 메모 (⌘⌥M)' : '새 메모 (Ctrl+Alt+M)'}
                   icon={<MessageSquare size={26} />}
                   onClick={addComment}
                 />
@@ -1920,7 +1944,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                       .run()
                   }
                 />
-                <Dropdown label="기호" icon={<span className="symbol">Ω</span>}>
+                <Dropdown label="기호" icon={<span className="symbol">Ω</span>} columns={4}>
                   <div className="symbol-grid">
                     {[
                       "©",
@@ -2014,13 +2038,6 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
           )}
           {tab === "레이아웃" && (
             <>
-              <Group label="방향별 여백 · mm"><div className="layout-fields margin-fields">
-                {(['top', 'right', 'bottom', 'left'] as const).map((side, i) => <label key={side}>
-                  {['위', '오른쪽', '아래', '왼쪽'][i]}
-                  <input aria-label={`${['위', '오른쪽', '아래', '왼쪽'][i]} 여백`} type="number" min="0" max="75" step="0.1" value={Number(editableMargins[side].toFixed(1))}
-                    onChange={e => { const value = Number(e.target.value); if (Number.isFinite(value) && value >= 0 && value <= 75) setPageValue({ margins: { ...editableMargins, [side]: value } }); }} />
-                </label>)}
-              </div></Group>
               <Group label="페이지 설정">
                 <Dropdown label="여백" icon={<LayoutTemplate size={28} />}>
                   {[
@@ -2068,17 +2085,18 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                   </MenuItem>
                 </Dropdown>
                 <Tool
-                  label="페이지 나누기"
+                  label="페이지 나누기" title={mac ? '페이지 나누기 (⌘Enter)' : '페이지 나누기 (Ctrl+Enter)'}
                   icon={<BetweenHorizontalStart />}
-                  onClick={() =>
-                    editor
-                      .chain()
-                      .focus()
-                      .insertContent({ type: "pageBreak" })
-                      .run()
-                  }
+                  onClick={insertBreak}
                 />
               </Group>
+              <Group label="방향별 여백 · mm"><div className="layout-fields margin-fields">
+                {(['top', 'right', 'bottom', 'left'] as const).map((side, i) => <label key={side}>
+                  {['위', '오른쪽', '아래', '왼쪽'][i]}
+                  <input aria-label={`${['위', '오른쪽', '아래', '왼쪽'][i]} 여백`} type="number" min="0" max="75" step="0.1" value={Number(editableMargins[side].toFixed(1))}
+                    onChange={e => { const value = Number(e.target.value); if (Number.isFinite(value) && value >= 0 && value <= 75) setPageValue({ margins: { ...editableMargins, [side]: value } }); }} />
+                </label>)}
+              </div></Group>
               <Group label="단락">
                 <Tool
                   label="내어쓰기"
@@ -2094,23 +2112,10 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                   <label>
                     줄 간격{" "}
                     <select
-                      aria-label="단락 줄 간격"
-                      onChange={(e) =>
-                        editor
-                          .chain()
-                          .focus()
-                          .updateAttributes(
-                            editor.isActive("heading")
-                              ? "heading"
-                              : "paragraph",
-                            { lineSpacing: e.target.value, wordLineRule: editor.getAttributes(editor.isActive('heading') ? 'heading' : 'paragraph').wordLineRule ? 'auto' : null },
-                          )
-                          .run()
-                      }
-                      defaultValue="1.65"
-                    >
-                      {["1", "1.15", "1.5", "1.65", "2", "3"].map((x) => (
-                        <option key={x}>{x}</option>
+                      aria-label="단락 줄 간격" value={spacing} title={spacing}
+                      onChange={e => changeSpacing(e.target.value)}>
+                      {Array.from(new Set(["1", "1.15", "1.5", "1.65", "2", "2.5", "3", spacing])).map((x) => (
+                        <option key={x} value={x}>{Number.isFinite(Number(x)) ? Number(Number(x).toFixed(2)) : x}</option>
                       ))}
                     </select>
                   </label>
@@ -2132,10 +2137,13 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
               </Group>
               <Group label="메모">
                 <Tool
-                  label="새 메모"
+                  label="새 메모" disabled={readOnly}
+                  title={mac ? '새 메모 (⌘⌥M)' : '새 메모 (Ctrl+Alt+M)'}
                   icon={<MessageSquare size={26} />}
                   onClick={addComment}
                 />
+                <Tool label="이전 메모" icon={<ArrowUp/>} disabled={!comments.length} onClick={() => stepComment(-1)}/>
+                <Tool label="다음 메모" icon={<ArrowDown/>} disabled={!comments.length} onClick={() => stepComment(1)}/>
                 <Tool
                   label="메모 표시"
                   icon={<PanelRight size={26} />}
@@ -2151,35 +2159,26 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                   onClick={() => chooseReadMode(!readOnly)}
                 />
               </Group>
-              <div className="ribbon-note">
-                메모로 생각을 남기고, 문서를 함께 검토하세요.
-                <br />
-                <span>이 문서의 메모는 현재 PC에 저장됩니다.</span>
-              </div>
             </>
           )}
           {tab === "보기" && (
             <>
-              <Group label="출력"><Tool label="인쇄 미리보기" icon={<Printer />} onClick={() => { void preview().catch(e => notify(fileProblem(e, '인쇄 미리보기를 열 수 없습니다.'))); }} /></Group>
+              <Group label="보기">
+                <Tool label="읽기 모드" icon={<BookOpen/>} active={readOnly} onClick={() => chooseReadMode(!readOnly)}/>
+                <Tool label="인쇄 미리보기" icon={<Printer/>} onClick={showPreview}/>
+              </Group>
               <Group label="표시">
-                <Tool
-                  label="탐색 창"
-                  icon={<PanelLeft size={26} />}
-                  active={navigation}
-                  onClick={() => setNavigation(!navigation)}
-                />
-                <Tool
-                  label="눈금자"
-                  icon={<BetweenHorizontalStart size={26} />}
-                  active={ruler}
-                  onClick={() => setRuler(!ruler)}
-                />
-                <Tool
-                  label="편집 기호"
-                  icon={<span className="symbol">¶</span>}
-                  active={marks}
-                  onClick={() => setMarks(!marks)}
-                />
+                <div className="tools-stack view-options">
+                  {[
+                    { label: '눈금자', value: ruler, toggle: setRuler },
+                    { label: '탐색 창', value: navigation, toggle: setNavigation },
+                    { label: '편집 기호', value: marks, toggle: setMarks },
+                  ].map(({ label, value, toggle }) =>
+                    <button key={label} type="button" aria-pressed={value} onClick={() => toggle(!value)}>
+                      <span aria-hidden="true">{value && <Check size={12}/>}</span>{label}
+                    </button>
+                  )}
+                </div>
               </Group>
               <Group label="확대 / 축소">
                 <Tool
@@ -2211,12 +2210,6 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
               </Group>
               <Group label="화면 모드">
                 <Tool
-                  label="읽기 모드"
-                  icon={<BookOpen size={26} />}
-                  active={readOnly}
-                  onClick={() => chooseReadMode(!readOnly)}
-                />
-                <Tool
                   label="페이지 색 전환"
                   icon={darkPaper ? <Sun size={26} /> : <Moon size={26} />}
                   active={darkPaper}
@@ -2230,6 +2223,19 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                   icon={<FileText size={26} />}
                   onClick={() => setModal("about")}
                 />
+              </Group>
+            </>
+          )}
+          {tab === "도움말" && (
+            <>
+              <Group label="도움말">
+                <Tool label="명령 검색" icon={<Search/>} onClick={openCommands}/>
+                <Tool label="단축키 안내" icon={<Keyboard/>} onClick={() => setModal('keys')}/>
+              </Group>
+              <Group label="Word Studio">
+                <Tool label="업데이트 확인" icon={<RefreshCw/>} onClick={() => updates.show(true)}/>
+                <Tool label="업데이트 설정" icon={<Settings/>} onClick={() => updates.show()}/>
+                <Tool label="앱 정보" icon={<CircleHelp/>} onClick={() => setModal('about')}/>
               </Group>
             </>
           )}
@@ -2293,20 +2299,13 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
               </Group>
             </>
           )}
-          <button
-            className="collapse-ribbon"
-            title="리본 메뉴 접기"
-            onClick={() => setCollapsed(true)}
-          >
-            <ChevronUp size={13} />
+          <button className="collapse-ribbon"
+            title={(ribbon.temporary ? '리본 메뉴 고정' : '리본 메뉴 접기') + (mac ? ' (⌘F1)' : ' (Ctrl+F1)')}
+            aria-label={ribbon.temporary ? '리본 메뉴 고정' : '리본 메뉴 접기'}
+            onClick={ribbon.toggle}>
+            {ribbon.temporary ? <Pin size={14}/> : <ChevronUp size={15}/>}
           </button>
         </div>
-      )}
-      {collapsed && (
-        <button className="expand-ribbon" onClick={() => setCollapsed(false)}>
-          <ChevronDown size={13} />
-          리본 메뉴 펼치기
-        </button>
       )}
       <main className="workspace-shell" inert={fileMenu || !!printPreview}>
         {navigation && (
@@ -2475,21 +2474,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
               ref={scaledRef}
               style={{ width: pageWidth, transform: `scale(${zoom / 100})` }}
             >
-              {ruler && (
-                <div
-                  className="ruler"
-                  style={{ "--margin": `${margin}px` } as CSSProperties}
-                >
-                  <span className="ruler-indent left" />
-                  <span className="ruler-indent right" />
-                  {Array.from(
-                    { length: Math.floor(pageWidth / 37.8) },
-                    (_, i) => (
-                      <span key={i}>{i === 0 ? "" : i}</span>
-                    ),
-                  )}
-                </div>
-              )}
+              {ruler && <PageRuler width={pageWidth} left={margins.left} right={margins.right}/>}
               <div
                 data-hwp-comparison={hwpOriginal?.comparison}
                 className={`document-stack ${marks ? "show-marks" : ""}`}
@@ -2551,7 +2536,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
           </div>
         </div>
         {commentsOpen && (
-          <aside className="comments-pane">
+          <aside className="comments-pane" ref={commentPane} aria-label="메모 창">
             <div className="pane-heading">
               <h3>메모</h3>
               <IconButton
@@ -2561,13 +2546,15 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                 <X size={17} />
               </IconButton>
             </div>
-            <button className="new-comment" onClick={addComment}>
+            <button className="new-comment" disabled={readOnly} onClick={addComment}>
               <Plus size={15} />새 메모
             </button>
             {comments.length ? (
               comments.map((c) => (
                 <article
                   key={c.id}
+                  aria-current={activeComment === c.id || undefined}
+                  onFocus={() => setActiveComment(c.id)}
                   className={`comment-card ${c.resolved ? "resolved" : ""}`}
                 >
                   <div className="comment-meta">
@@ -2578,19 +2565,10 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                     </time>
                   </div>
                   {c.quote && <blockquote>{c.quote}</blockquote>}
-                  <button onClick={() => {
-                    let from = -1, to = -1;
-                    editor.state.doc.descendants((node, pos) => {
-                      if (node.marks.some(mark => mark.type.name === 'commentAnchor' && mark.attrs.ids.split(' ').includes(c.id))) {
-                        if (from < 0) from = pos; to = pos + node.nodeSize;
-                      }
-                    });
-                    if (from >= 0) editor.chain().focus().setTextSelection({ from, to }).scrollIntoView().run();
-                    else notify('연결된 본문이 삭제됐거나 문서 전체에 남긴 메모입니다.');
-                  }}>본문으로 이동</button>
+                  <button onClick={() => showComment(c.id, true)}>본문으로 이동</button>
                   {c.author && <small>{c.author}{c.initials ? ` (${c.initials})` : ''}</small>}
                   {c.html ? <div className="comment-story" dangerouslySetInnerHTML={{ __html: sanitizeImportedHtml(c.html).html }} /> : <p>{c.text}</p>}
-                  <button
+                  <button disabled={readOnly}
                     onClick={() =>
                       changeMetadata({ comments:
                         comments.map((x) =>
@@ -2612,7 +2590,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                     )}
                   </button>
                   <button
-                    title="메모 삭제"
+                    disabled={readOnly} title="메모 삭제"
                     onClick={() => {
                       const tr = editor.state.tr;
                       editor.state.doc.descendants((node, pos) => {
@@ -2650,6 +2628,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       <footer className="statusbar" inert={fileMenu || !!printPreview}>
         <button
           disabled={!!printPreview}
+          title="탐색 창 열기 또는 닫기"
           onClick={() => {
             setNavigation(!navigation);
             setNavTab("제목");
@@ -2658,15 +2637,16 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
           {printPreview ? `${printPreview.pages} 페이지 (인쇄)` : `${currentPage}/${pages} 페이지`}
         </button>
         <span className="status-divider" />
-        <button onClick={() => setModal("stats")}>
+        <button title="문서 통계" onClick={() => setModal("stats")}>
           {words.toLocaleString()}개 단어
         </button>
         <span className="status-divider" />
         <span>한국어</span>
-        <span className="local-status">
-          <span />
-          오프라인 · 로컬 문서
-        </span>
+        {painter.active
+          ? <span role="status" className="painter-status"><Paintbrush size={14}/>
+              {painter.repeat ? '서식 복사 반복' : '서식 복사'} · 적용할 글자를 선택하세요 (Esc 종료)
+            </span>
+          : <span className="local-status"><HardDrive size={14}/>{androidSession ? '이 기기' : '이 PC'}</span>}
         {busy && !hwpOperation && !fileOperation && <span role="status" className="busy-indicator inline-progress">문서 처리 중…</span>}
         <UpdateStatus updates={updates} />
         <div className="status-spacer" />
@@ -2692,6 +2672,8 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
           <Minus size={14} />
         </IconButton>
         <input
+          title="확대/축소"
+          aria-valuetext={Math.round(zoom) + "%"}
           aria-label="확대 축소"
           type="range"
           min="10"
@@ -2706,7 +2688,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
         >
           <Plus size={14} />
         </IconButton>
-        <button className="zoom-value" onClick={() => changeZoom(100)}>
+        <button className="zoom-value" title="100%로 돌아가기" onClick={() => changeZoom(100)}>
           {Math.round(zoom)}%
         </button>
       </footer>
@@ -2738,12 +2720,13 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
             <div className="backstage-nav">
               <button
                 className="back-button"
-                onClick={() => setFileMenu(false)}
+                aria-label="← 문서로 돌아가기"
+                onClick={toggleFileMenu}
               >
-                ← 문서로 돌아가기
+                <ArrowLeft size={20}/>문서로 돌아가기
               </button>
-              <h2>Word Studio</h2>
-              {actions.slice(0, 7).map((a) => (
+              <h2>파일</h2>
+              {actions.slice(0, 8).map((a) => (
                 <button
                   key={a.name}
                   onClick={() => {
@@ -2751,51 +2734,26 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                     void a.action();
                   }}
                 >
+                  {a.icon && <a.icon size={17}/>}
                   {a.name}
-                  <small>{a.hint}</small>
+                  <small>{shortcut(a.hint)}</small>
                 </button>
               ))}
-              {hwpOriginal && <button onClick={() => { setFileMenu(false); setHwpFile(hwpOriginal.file); }}>한글 원본 보기</button>}
-              <button onClick={() => { setFileMenu(false); updates.show(true); }}>업데이트 확인</button>
-              <button onClick={() => { setFileMenu(false); updates.show(); }}>수동 업데이트·설정</button>
+              {hwpOriginal && <button onClick={() => { setFileMenu(false); setHwpFile(hwpOriginal.file); }}><FileText size={17}/>한글 원본 보기</button>}
+              <button className="backstage-divider" onClick={() => { setFileMenu(false); updates.show(true); }}><RefreshCw size={17}/>업데이트 확인</button>
+              <button onClick={() => { setFileMenu(false); updates.show(); }}><Settings size={17}/>수동 업데이트·설정</button>
               <button
                 onClick={() => {
                   setFileMenu(false);
                   setModal("about");
                 }}
               >
-                앱 정보
+                <CircleHelp size={17}/>앱 정보
               </button>
             </div>
             <div className="backstage-content">
-              <span className="eyebrow">YOUR LOCAL WORKSPACE</span>
-              <h1>문서에 담는 새로운 생각.</h1>
-              <p>작성 중인 문서는 현재 PC에 자동으로 저장됩니다.</p>
-              {importNotes.length > 0 && <details className="import-notes">
-                <summary>문서 가져오기 정보</summary>
-                <ul>{importNotes.map((note, i) => <li key={i}>{note}</li>)}</ul>
-              </details>}
-              {hwpOriginal && <section aria-label="한글 편집 변환 안내">
-                <details>
-                  <summary>한글 변환 결과 · {hwpOriginal.comparison}</summary>
-                  <p>변환 당시의 인쇄 미리보기 기준입니다. 편집 화면의 쪽 표시와 다를 수 있습니다. 한글 원본은 유지됩니다.</p>
-                  <ul>{hwpOriginal.warnings.map((warning, i) => <li key={i}>{warning}</li>)}</ul>
-                </details>
-              </section>}
-              <section className="save-formats" aria-label="다른 형식으로 저장">
-                <h3>다른 이름으로 저장 및 PDF 내보내기</h3>
-                <div className="format-cards">
-                  <button onClick={() => save('saveAs')}>
-                    <strong>Word 문서 (.docx)</strong>
-                    <span>Microsoft Word에서 열고 편집</span>
-                  </button>
-                  <button onClick={() => print(true)}>
-                    <strong>PDF 문서 (.pdf)</strong>
-                    <span>페이지 배치를 유지해 공유·인쇄</span>
-                  </button>
-                </div>
-                <p>문서는 Word 형식(.docx)으로 저장됩니다. 다른 형식으로 열었던 원본은 그대로 유지됩니다.</p>
-              </section>
+              <h1>{title || '문서'}</h1>
+              <p>복구용 사본은 이 기기에 자동으로 보관됩니다. 파일로 저장하려면 {mac ? '⌘S' : 'Ctrl+S'}를 누르세요.</p>
               <div className="file-cards">
                 <button
                   onClick={() => {
@@ -2813,7 +2771,32 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                   <span>DOCX · HWP/HWPX · 편집본 (.wordstudio) · HTML · TXT</span>
                 </button>
               </div>
-              <h3>최근 작업한 문서</h3>
+              {importNotes.length > 0 && <details className="import-notes">
+                <summary>문서 가져오기 정보</summary>
+                <ul>{importNotes.map((note, i) => <li key={i}>{note}</li>)}</ul>
+              </details>}
+              {hwpOriginal && <section aria-label="한글 편집 변환 안내">
+                <details>
+                  <summary>한글 변환 결과 · {hwpOriginal.comparison}</summary>
+                  <p>변환 당시의 인쇄 미리보기 기준입니다. 편집 화면의 쪽 표시와 다를 수 있습니다. 한글 원본은 유지됩니다.</p>
+                  <ul>{hwpOriginal.warnings.map((warning, i) => <li key={i}>{warning}</li>)}</ul>
+                </details>
+              </section>}
+              <section className="save-formats" aria-label="저장 및 PDF 인쇄">
+                <h3>다른 이름으로 저장 및 인쇄</h3>
+                <div className="format-cards">
+                  <button onClick={() => save('saveAs')}>
+                    <FileText size={26}/><strong>Word 문서 (.docx)</strong>
+                    <span>Microsoft Word에서 열고 편집</span>
+                  </button>
+                  <button onClick={() => print(true)}>
+                    <FileDown size={26}/><strong>PDF 문서 (.pdf)</strong>
+                    <span>인쇄 모양으로 PDF 만들기</span>
+                  </button>
+                </div>
+                <p>문서는 Word 형식(.docx)으로 저장됩니다. 다른 형식으로 열었던 원본은 그대로 유지됩니다.</p>
+              </section>
+              <h3 className="recent-title">최근 작업한 문서</h3>
               {readPreviousVersions().find(d => d.id === documentId) && <button className="recent-document" onClick={() => {
                 const previous = readPreviousVersions().find(d => d.id === documentId);
                 if (previous) void openSeed({ ...previous, id: crypto.randomUUID(), title: `${previous.title} · 복원본` }, 'recovery');
@@ -2843,38 +2826,6 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
           </div>
         </div>
       )}
-      {command && (
-        <div className="modal-overlay" onClick={() => setCommand(false)}>
-          <div className="command-dialog" onClick={(e) => e.stopPropagation()}>
-            <div className="command-input">
-              <Search size={20} />
-              <input
-                autoFocus
-                placeholder="명령 검색…"
-                aria-label="명령 검색"
-                value={commandQuery}
-                onChange={(e) => setCommandQuery(e.target.value)}
-              />
-              <kbd>ESC</kbd>
-            </div>
-            {actions
-              .filter((a) => a.name.includes(commandQuery))
-              .map((a) => (
-                <button
-                  key={a.name}
-                  onClick={() => {
-                    setCommand(false);
-                    setCommandQuery("");
-                    void a.action();
-                  }}
-                >
-                  {a.name}
-                  <kbd>{a.hint}</kbd>
-                </button>
-              ))}
-          </div>
-        </div>
-      )}
       {modal && (
         <div className="modal-overlay" onMouseDown={() => setModal(null)}>
           <section
@@ -2893,6 +2844,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                     comment: "새 메모",
                     stats: "문서 통계",
                     about: "Word Studio",
+                    keys: "단축키 안내",
                   }[modal]
                 }
               </h2>
@@ -3107,7 +3059,9 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                         },
                       ] }, tr);
                       setCommentsOpen(true);
+                      setActiveComment(id);
                       setModal(null);
+                      focusEditor();
                     }}
                   >
                     메모 추가
@@ -3129,6 +3083,22 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                     <strong>{Number(n).toLocaleString()}</strong>
                   </div>
                 ))}
+              </div>
+            )}
+            {modal === "keys" && (
+              <div className="shortcut-list">
+                {[
+                  ['파일 열기', 'Ctrl+O'], ['저장', 'Ctrl+S'], ['다른 이름으로 저장', 'Ctrl+Shift+S'],
+                  ['실행 취소', 'Ctrl+Z'], ['다시 실행', 'Ctrl+Y'],
+                  ['인쇄', 'Ctrl+P'], ['문서에서 찾기', 'Ctrl+F'], ...(!mac ? [['바꾸기', 'Ctrl+H']] : []),
+                  ['페이지 나누기', 'Ctrl+Enter'], ['새 메모', mac ? '⌘⌥M' : 'Ctrl+Alt+M'],
+                  ['왼쪽 · 가운데 · 오른쪽 · 양쪽 맞춤', mac ? '⌘L / E / R / J' : 'Ctrl+L / E / R / J'],
+                  ['링크 삽입', 'Ctrl+K'], ['명령 검색', mac ? '⌘⇧K' : 'Alt+Q / Ctrl+Shift+K'],
+                  ['리본 메뉴 접기 또는 고정', 'Ctrl+F1'], ['리본 탭 이동', mac ? 'F10, ← →' : 'Alt 또는 F10, ← →'],
+                  ['도구 선택', '↓, Tab, Enter'], ['문서로 돌아가기', 'Esc'],
+                ].map(([label, keys]) =>
+                  <div key={label}><span>{label}</span><kbd>{shortcut(keys)}</kbd></div>
+                )}
               </div>
             )}
             {modal === "about" && (

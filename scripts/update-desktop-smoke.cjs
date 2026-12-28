@@ -91,7 +91,7 @@ async function run() {
     const editor = editorIn(window);
     await expect(editor).toHaveText('PRESERVE PREVIOUS NATIVE WORK');
     await expect(startupEditor).toHaveText('');
-    await expect(window.getByText('수정됨 · Ctrl+S', { exact: true })).toBeVisible();
+    await expect(window.getByText(process.platform === 'darwin' ? '수정됨 · ⌘S' : '수정됨 · Ctrl+S', { exact: true })).toBeVisible();
     const recoveryDocuments = () => startup.evaluate(async () =>
       (await window.wordDesktop.readRecovery()).map(record => JSON.parse(record.current)));
     await expect.poll(async () => (await recoveryDocuments()).length).toBe(2);
@@ -122,6 +122,7 @@ async function run() {
       assert.equal(await application.evaluate(() => globalThis.updateTest.requests.length), 1);
       await dialog.getByRole('button', { name: /^다운로드 \(/ }).click();
       await expect(dialog.getByRole('progressbar', { name: '업데이트 다운로드' })).toHaveAttribute('value', '50');
+      await expect(startup.locator('.update-status')).toContainText('50%');
       await window.screenshot({ path: path.join(directory, 'download-50.png') });
       await dialog.getByRole('button', { name: '취소', exact: true }).click();
       await expect(dialog.getByRole('button', { name: /^다운로드 \(/ })).toBeEnabled();
@@ -131,6 +132,7 @@ async function run() {
       await expect(window.locator('.update-status')).toContainText('50%');
       await window.locator('.update-status').click();
       await application.evaluate(() => globalThis.updateTest.finish());
+      await expect(startup.locator('.update-status')).toContainText('설치 준비');
       await expect(dialog.getByRole('button', { name: process.platform === 'darwin' ? '다운로드 파일·교체 안내' : '종료하고 설치', exact: true })).toBeVisible();
       assert.equal(await application.evaluate(() => globalThis.updateTest.dialogs.length), 0, 'Downloading alone must never prompt installation.');
       await window.screenshot({ path: path.join(directory, 'ready.png') });

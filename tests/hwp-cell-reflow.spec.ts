@@ -77,8 +77,8 @@ for (const nested of [false, true]) for (const format of ['hwp', 'hwpx']) for (c
     const index = await p.evaluate(p => [...p.closest('.tiptap')!.querySelectorAll('p')].indexOf(p));
     const target = page.getByRole('textbox', { name: '문서 편집 영역', exact: true }).locator('p').nth(index);
     const original = await target.textContent(); await target.fill('CHANGED'); await page.keyboard.press('ControlOrMeta+z'); await expect(target).toHaveText(original!);
-    await page.getByRole('button', { name: '다시 실행 (Ctrl+Y)' }).click(); await expect(target).toHaveText('CHANGED');
-    await page.getByRole('button', { name: '실행 취소 (Ctrl+Z)' }).click(); await expect(target).toHaveText(original!);
+    await page.getByRole('button', { name: process.platform === 'darwin' ? '다시 실행 (⌘⇧Z)' : '다시 실행 (Ctrl+Y)' }).click(); await expect(target).toHaveText('CHANGED');
+    await page.getByRole('button', { name: process.platform === 'darwin' ? '실행 취소 (⌘Z)' : '실행 취소 (Ctrl+Z)' }).click(); await expect(target).toHaveText(original!);
   });
 
 for (const change of ['line', 'font', 'paragraph-font', 'malformed']) test(`DOCX ${change} changes override optional HWP line metadata`, async ({ page }) => {

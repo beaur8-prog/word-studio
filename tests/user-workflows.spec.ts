@@ -1,8 +1,8 @@
 import { test, expect, type Page } from '@playwright/test';
 
 const edit = (page: Page) => page.locator('.document-stack .tiptap');
-const undo = (page: Page) => page.getByRole('button', { name: '실행 취소 (Ctrl+Z)', exact: true });
-const redo = (page: Page) => page.getByRole('button', { name: '다시 실행 (Ctrl+Y)', exact: true });
+const undo = (page: Page) => page.getByRole('button', { name: process.platform === 'darwin' ? '실행 취소 (⌘Z)' : '실행 취소 (Ctrl+Z)', exact: true });
+const redo = (page: Page) => page.getByRole('button', { name: process.platform === 'darwin' ? '다시 실행 (⌘⇧Z)' : '다시 실행 (Ctrl+Y)', exact: true });
 async function openText(page: Page, text = '원래 본문') {
   await page.goto('/');
   await page.locator('input[type=file]').first().setInputFiles({ name: 'workflow.txt', mimeType: 'text/plain', buffer: Buffer.from(text) });

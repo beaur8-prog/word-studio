@@ -44,6 +44,7 @@ test('Save As cancel and error clear waiting state and allow a later save withou
   expect(await page.evaluate(() => ({ opens: (window as any).panels.opens, saves: (window as any).panels.saves }))).toEqual({ opens: 0, saves: 1 });
   await page.evaluate(() => (window as any).panels.finish(false));
   await expect(page.locator('.busy-indicator')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '취소선', exact: true })).toHaveAttribute('aria-pressed', 'false');
   await page.keyboard.press('ControlOrMeta+s');
   await expect.poll(() => page.evaluate(() => (window as any).panels.saves)).toBe(2);
   await page.evaluate(() => (window as any).panels.fail());

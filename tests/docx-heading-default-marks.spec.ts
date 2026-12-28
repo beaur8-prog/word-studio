@@ -57,7 +57,7 @@ test('empty imported headings restore their defaults for new typing and respect 
       // and retyping as separate groups on both fast and slow CI machines.
       if (styled) await page.waitForTimeout(650);
       await editor.locator('p').first().click(); await sync(); await heading.click(); await sync();
-      if (styled) await expect(page.getByRole('button', {name:'굵게 (Ctrl+B)',exact:true})).toHaveAttribute('aria-pressed','true');
+      if (styled) await expect(page.getByRole('button', {name:process.platform === 'darwin' ? '굵게 (⌘B)' : '굵게 (Ctrl+B)',exact:true})).toHaveAttribute('aria-pressed','true');
       await page.keyboard.insertText('Retyped');
       const marks = await heading.evaluate(el => { const w=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);w.nextNode();const s=getComputedStyle(w.currentNode.parentElement!);return{weight:s.fontWeight,italic:s.fontStyle,decoration:s.textDecorationLine}; });
       expect(marks.weight, `stage${stage} heading${index}`).toBe(styled?'700':'400');

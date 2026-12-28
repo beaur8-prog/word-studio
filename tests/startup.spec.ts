@@ -30,7 +30,7 @@ test('a saved prior document remains available with formatting while a fresh pag
   await expect(page.getByRole('textbox', { name: '문서 제목' })).toHaveValue('문서1');
   await expect(page.locator('.document-stack')).toHaveAttribute('data-page-height', '1122.52');
   await expect(page.locator('.paper-header').first()).toHaveText('');
-  await expect(page.getByRole('button', { name: '실행 취소 (Ctrl+Z)', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: process.platform === 'darwin' ? '실행 취소 (⌘Z)' : '실행 취소 (Ctrl+Z)', exact: true })).toBeDisabled();
   await page.getByRole('button', { name: '파일', exact: true }).click();
   await expect(page.locator('.recent-document')).toHaveCount(1);
   await page.locator('.recent-document').filter({ hasText: '이전 작업' }).click();

@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import App from "./App";
 import { isAndroidRuntime } from "./android/platform";
 import "./styles.css";
+import "./ribbon.css";
 import "./korean-font-fallbacks.css";
 import { initializeRecovery } from './recovery';
 import { initializeOutlineFonts } from './outline-fonts';
