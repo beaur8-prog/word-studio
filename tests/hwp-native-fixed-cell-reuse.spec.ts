@@ -4,7 +4,6 @@ test('native fixed cell metrics are reused until a table or its text changes', a
   await page.goto('/');
   const result = await page.evaluate(async () => {
     const { layoutHwpCellLines } = await import('/src/hwp-cell-line-metrics');
-    const { nativeFixedCellMeasurement } = await import('/src/print-hwp-fixed-cell-measurement');
     const line = (text: string, size = '20px') =>
       `<p data-hwp-cell-line="1 Percent 20 32 20 20" style="font:${size}/32px monospace;margin:0">${text}</p>`;
     const grid = `<table style="width:204px;table-layout:fixed;border-collapse:collapse"><colgroup>
@@ -25,23 +24,24 @@ test('native fixed cell metrics are reused until a table or its text changes', a
       const { x,y,width,height } = el.getBoundingClientRect();
       return [el.tagName, x,y,width,height, el.getAttribute('data-hwp-cell-terminal'), el.textContent];
     });
-    const reuse = nativeFixedCellMeasurement();
+    const cache = new WeakMap();
+    await document.fonts.ready;
     try {
       layoutHwpCellLines(ordinary);
-      reuse.measure(batched);
+      layoutHwpCellLines(batched, cache);
       const expected = read(ordinary), actual = read(batched);
       const prefix = batched.querySelector('[data-hwp-cell-prefix]');
       batched.append(document.createElement('p'));
-      reuse.measure(batched);
-      const samePrefix = prefix === batched.querySelector('[data-hwp-cell-prefix]');
+      layoutHwpCellLines(batched, cache);
+      const samePrefix = !!prefix && prefix === batched.querySelector('[data-hwp-cell-prefix]');
       batched.lastElementChild!.remove();
       const repeated = read(batched);
       const affected = batched.querySelector('td p')!, control = ordinary.querySelector('td p')!;
       affected.textContent = control.textContent = 'Edited run whose final line also wraps';
-      reuse.measure(batched);
+      layoutHwpCellLines(batched, cache);
       layoutHwpCellLines(ordinary);
       return { expected, actual, repeated, samePrefix, edited: read(batched), reference: read(ordinary) };
-    } finally { reuse.dispose(); ordinary.remove(); batched.remove(); }
+    } finally { ordinary.remove(); batched.remove(); }
   });
 
   expect(result.expected.filter(line => line[0] === 'SPAN').length).toBeGreaterThan(0);

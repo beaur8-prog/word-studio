@@ -24,11 +24,15 @@ test('native fixed table measurement retains the same line boxes and inline pref
       const { x,y,width,height } = el.getBoundingClientRect();
       return [el.tagName, x,y,width,height, el.getAttribute('data-hwp-cell-terminal'), el.textContent];
     });
+    // Use the cache for a single print job, just like createPrintLayout.
+    // Compare against an uncached layout on an independent table.
+    const cache = new WeakMap();
+    await document.fonts.ready;
     try {
       layoutHwpCellLines(ordinary);
-      layoutHwpCellLines(batched, true);
+      layoutHwpCellLines(batched, cache);
       const expected = read(ordinary), actual = read(batched);
-      layoutHwpCellLines(batched, true);
+      layoutHwpCellLines(batched, cache);
       return { expected, actual, repeated: read(batched) };
     } finally { ordinary.remove(); batched.remove(); }
   });
