@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "startedUtc": "2026-12-27T22:17:26.774Z",
-  "sourceTree": "c2256f05f97eec8489670a7d8167846df6847fe5",
+  "startedUtc": "2026-12-28T02:20:45.732Z",
+  "sourceTree": "7a3c2482ec2137a627334807717022e6ae90731b",
   "platform": "win32",
   "arch": "x64",
   "os": "10.0.26300",
@@ -15,13 +15,13 @@
       "sha256": "5bd1e50381c1c1d18b7855789bf579662cbc7e171fa117781d9c4a67967e75a8",
       "result": "docx",
       "timingsMs": {
-        "open": 190,
-        "print": 89,
-        "printProbe": 4,
-        "save": 123,
-        "reopen": 258,
-        "reprint": 62,
-        "reprintProbe": 3
+        "open": 171,
+        "print": 7860,
+        "printProbe": 5,
+        "save": 89,
+        "reopen": 175,
+        "reprint": 41,
+        "reprintProbe": 5
       },
       "before": [
         {"text":"6b426ba3795fad0257304064a3c62abff18a8c3024372f97cf90859f017e061f","rows":0,"images":0,"lines":"a88e04a412d92e259c23d1cc8c041dc32b9d87b43fc48f881c1f938f7035d4a3"}
@@ -36,13 +36,13 @@
       "sha256": "f724ffb96b922a9d72ef56f175cb09d8de806ffaee7cfa58ed3e9180f3578ed3",
       "result": "docx",
       "timingsMs": {
-        "open": 862,
-        "print": 779,
-        "printProbe": 30,
-        "save": 323,
-        "reopen": 699,
-        "reprint": 378,
-        "reprintProbe": 28
+        "open": 871,
+        "print": 497,
+        "printProbe": 14,
+        "save": 360,
+        "reopen": 563,
+        "reprint": 511,
+        "reprintProbe": 31
       },
       "before": [
         {"text":"42654668aa868cff0bdd4397bc06ba0d472f1cabe0907d2b1446ecc956eb26c5","rows":0,"images":0,"lines":"2d112bd10c4d0951d03df8d1ab0bc2fb2a84debf1f8a8f79b8fd8acdd0e0cc88"},
@@ -69,13 +69,13 @@
       "sha256": "c0bed46c4da5e88f8809e1ef8c4fa0c3d0e3f07094e1429fa39697586195d8c2",
       "result": "docx",
       "timingsMs": {
-        "open": 439,
-        "print": 463,
-        "printProbe": 8,
-        "save": 201,
-        "reopen": 283,
-        "reprint": 353,
-        "reprintProbe": 9
+        "open": 501,
+        "print": 479,
+        "printProbe": 13,
+        "save": 228,
+        "reopen": 294,
+        "reprint": 479,
+        "reprintProbe": 7
       },
       "before": [
         {"text":"774653daef42ca9a2d48c29efbbabdbd80ef533127549158afb4788b7a81aeb6","rows":0,"images":0,"lines":"b0e395f8e65d754d47756199e7df773cf007a5b9addf0ddad2d1ce5916a03727"},
@@ -92,12 +92,12 @@
       "sha256": "15fa3e772dbb7b5a12179dff85b40a4568b55ab317d4dbac789e15af71caa3d2",
       "result": "docx",
       "timingsMs": {
-        "open": 178,
-        "print": 125,
-        "printProbe": 7,
-        "save": 95,
-        "reopen": 281,
-        "reprint": 84,
+        "open": 176,
+        "print": 142,
+        "printProbe": 9,
+        "save": 135,
+        "reopen": 277,
+        "reprint": 70,
         "reprintProbe": 3
       },
       "before": [
@@ -113,12 +113,12 @@
       "sha256": "beb0875c1247b4171f1eca5ea7e850aece6e326cb373867a5e0550da5c6f8ba7",
       "result": "docx",
       "timingsMs": {
-        "open": 506,
-        "print": 281,
-        "printProbe": 8,
-        "save": 312,
-        "reopen": 178,
-        "reprint": 100,
+        "open": 418,
+        "print": 243,
+        "printProbe": 6,
+        "save": 352,
+        "reopen": 234,
+        "reprint": 83,
         "reprintProbe": 5
       },
       "before": [
@@ -136,13 +136,13 @@
       "sha256": "f28bea7272ec9438d4d688e555a2912b655bb50d0e5a63ffe54f82c4d460651a",
       "result": "docx",
       "timingsMs": {
-        "open": 844,
-        "print": 509,
-        "printProbe": 21,
-        "save": 398,
-        "reopen": 458,
-        "reprint": 430,
-        "reprintProbe": 49
+        "open": 820,
+        "print": 616,
+        "printProbe": 26,
+        "save": 367,
+        "reopen": 494,
+        "reprint": 516,
+        "reprintProbe": 54
       },
       "before": [
         {"text":"1b86bb7a8862d7fd15c7dff690d3604c68327b2c62b7ea35c9a4aa001d6d57b8","rows":0,"images":0,"lines":"4dc601600f6103685f246cb38bb93e5844a7b4885d5349c515fe613cbb59a8c5"},
@@ -173,13 +173,13 @@
       "sha256": "b76a0d8042a2b1bfd828e3dc7951caaa159ce40f43df10a72d75d07b42e6b699",
       "result": "docx",
       "timingsMs": {
-        "open": 478,
-        "print": 326,
-        "printProbe": 7,
-        "save": 190,
-        "reopen": 326,
-        "reprint": 243,
-        "reprintProbe": 18
+        "open": 445,
+        "print": 419,
+        "printProbe": 8,
+        "save": 212,
+        "reopen": 301,
+        "reprint": 265,
+        "reprintProbe": 10
       },
       "before": [
         {"text":"f2538e0955a943e5366ad0ad54c158d8e0f06fc16c727f0536b4757cb70a3d42","rows":0,"images":0,"lines":"7ca202e6d3213188f05e9b6c577920a9322c7f6794f747b384e11b3de108a594"},
@@ -200,12 +200,12 @@
       "sha256": "7bd01eb80a18462c1d14ee17273085285db566c448948fac3acc816b7cf46c2c",
       "result": "docx",
       "timingsMs": {
-        "open": 211,
-        "print": 255,
-        "printProbe": 10,
-        "save": 168,
-        "reopen": 216,
-        "reprint": 94,
+        "open": 206,
+        "print": 224,
+        "printProbe": 7,
+        "save": 132,
+        "reopen": 288,
+        "reprint": 179,
         "reprintProbe": 4
       },
       "before": [
@@ -221,13 +221,13 @@
       "sha256": "596b0d7ff68f3dc6b11722be53f1cf410162860a3fc2c45d27c436a464c1ef32",
       "result": "docx",
       "timingsMs": {
-        "open": 590,
-        "print": 124,
-        "printProbe": 5,
-        "save": 172,
-        "reopen": 194,
-        "reprint": 55,
-        "reprintProbe": 5
+        "open": 564,
+        "print": 210,
+        "printProbe": 7,
+        "save": 245,
+        "reopen": 207,
+        "reprint": 81,
+        "reprintProbe": 7
       },
       "before": [
         {"text":"bf94a47105098501cb263aad8e1467ca056b32c4934fe3dd4f05c36c830a6770","rows":0,"images":0,"lines":"f297dbf7166b3ad2de3eee9d7649c9e06966e27bb924779522a0c00387f661d1"},
@@ -244,13 +244,13 @@
       "sha256": "6ae6688971eac742a198f6a66433770105d3713b0e4c220ce30955394a3ea594",
       "result": "docx",
       "timingsMs": {
-        "open": 406,
-        "print": 283,
-        "printProbe": 5,
-        "save": 254,
-        "reopen": 277,
-        "reprint": 116,
-        "reprintProbe": 4
+        "open": 441,
+        "print": 277,
+        "printProbe": 4,
+        "save": 287,
+        "reopen": 206,
+        "reprint": 102,
+        "reprintProbe": 6
       },
       "before": [
         {"text":"3c1b22dbd57b01c070077e77a9633aad3d926258b7fa4a2dfc56fdc5cd23dc38","rows":0,"images":2,"lines":"4d264c04fb072ddfcc60466aefdbcbcd7346feefa6ce8c60c30a1e8db2d17a06"}

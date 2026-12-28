@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "startedUtc": "2026-12-27T22:17:26.774Z",
-  "sourceTree": "c2256f05f97eec8489670a7d8167846df6847fe5",
+  "startedUtc": "2026-12-28T02:20:45.732Z",
+  "sourceTree": "7a3c2482ec2137a627334807717022e6ae90731b",
   "platform": "win32",
   "arch": "x64",
   "os": "10.0.26300",
@@ -17,14 +17,14 @@
       "reader": 7,
       "preview": 7,
       "timingsMs": {
-        "open": 912,
-        "convert": 2357,
-        "print": 705,
-        "printProbe": 35,
-        "save": 1578,
-        "reopen": 1331,
-        "reprint": 762,
-        "reprintProbe": 21
+        "open": 953,
+        "convert": 2471,
+        "print": 936,
+        "printProbe": 26,
+        "save": 1552,
+        "reopen": 1253,
+        "reprint": 824,
+        "reprintProbe": 50
       },
       "before": [
         {"text":"701a21f8e1805ec2c8e0e61495ffb1dbab8a1e23d947f274811fde391ff5ef66","rows":1,"images":0,"lines":"b9760c114d4ba895252813910278b11160d3ac07c173a99241f7967f369220cf"},
@@ -52,14 +52,14 @@
       "reader": 163,
       "preview": 163,
       "timingsMs": {
-        "open": 1675,
-        "convert": 50077,
-        "print": 34376,
-        "printProbe": 546,
-        "save": 25644,
-        "reopen": 10349,
-        "reprint": 35723,
-        "reprintProbe": 417
+        "open": 1711,
+        "convert": 51622,
+        "print": 40757,
+        "printProbe": 435,
+        "save": 34220,
+        "reopen": 10737,
+        "reprint": 42924,
+        "reprintProbe": 375
       },
       "before": [
         {"text":"af3fb360c7e9d6032a67519c80a91dcc6064bae726436d437b83624053ccfc88","rows":1,"images":0,"lines":"01a0f5c5bed21e0990388348d5c94ab16036ff466976fbba4b87fafa023e5e79"},
@@ -399,14 +399,14 @@
       "reader": 4,
       "preview": 4,
       "timingsMs": {
-        "open": 758,
-        "convert": 2198,
-        "print": 859,
-        "printProbe": 18,
-        "save": 1084,
-        "reopen": 1056,
-        "reprint": 733,
-        "reprintProbe": 22
+        "open": 839,
+        "convert": 1992,
+        "print": 715,
+        "printProbe": 29,
+        "save": 1102,
+        "reopen": 1005,
+        "reprint": 599,
+        "reprintProbe": 28
       },
       "before": [
         {"text":"e5a93d2f44f5acc4e5fee1ce6bec514c41dc164deec4999adc30c34370e8194c","rows":35,"images":0,"lines":"4e53fc87fe679debdf2623d10ae682bbfe1ab0474d975c6602ef7fe04f29a83c"},
@@ -428,14 +428,14 @@
       "reader": 35,
       "preview": 35,
       "timingsMs": {
-        "open": 1037,
-        "convert": 22207,
-        "print": 7600,
-        "printProbe": 88,
-        "save": 9603,
-        "reopen": 4113,
-        "reprint": 12332,
-        "reprintProbe": 136
+        "open": 1067,
+        "convert": 24923,
+        "print": 9227,
+        "printProbe": 120,
+        "save": 15253,
+        "reopen": 4137,
+        "reprint": 12517,
+        "reprintProbe": 115
       },
       "before": [
         {"text":"c6365b3fc13b6a5760204de91cbc06f634f714e0cc20d8e42900cf5c65131c08","rows":3,"images":1,"lines":"a271d30f5a090e99ab06f88219339ceb4df949fe600aaef6ec686fd85e583b4b"},
@@ -519,14 +519,14 @@
       "reader": 4,
       "preview": 4,
       "timingsMs": {
-        "open": 679,
-        "convert": 2335,
-        "print": 1038,
-        "printProbe": 27,
-        "save": 1833,
-        "reopen": 1137,
-        "reprint": 1316,
-        "reprintProbe": 13
+        "open": 812,
+        "convert": 2455,
+        "print": 967,
+        "printProbe": 14,
+        "save": 1479,
+        "reopen": 1117,
+        "reprint": 1275,
+        "reprintProbe": 12
       },
       "before": [
         {"text":"24c687eb95a9cf9e9acbaf8f04316d742d0bb367a3a3fdd144beb990e646fb3f","rows":15,"images":4,"lines":"2f548269a8426cb3136b9e080f3c7db4e694289be71517b46a1bf0545281d913"},
@@ -548,14 +548,14 @@
       "reader": 1,
       "preview": 1,
       "timingsMs": {
-        "open": 802,
-        "convert": 1651,
-        "print": 271,
-        "printProbe": 4,
-        "save": 769,
-        "reopen": 428,
-        "reprint": 439,
-        "reprintProbe": 3
+        "open": 786,
+        "convert": 1789,
+        "print": 472,
+        "printProbe": 5,
+        "save": 906,
+        "reopen": 467,
+        "reprint": 505,
+        "reprintProbe": 4
       },
       "before": [
         {"text":"0120cd01c98638f49533c78577108569f7b4d4e82eff7481af4d2b8c6723bb86","rows":13,"images":3,"lines":"acfbe1563dcf7d03b1257acdd0e2eb7939b8538a92293b15548081e8d49db991"}
@@ -571,14 +571,14 @@
       "reader": 5,
       "preview": 5,
       "timingsMs": {
-        "open": 700,
-        "convert": 361,
-        "print": 42,
-        "printProbe": 2,
-        "save": 242,
-        "reopen": 286,
-        "reprint": 37,
-        "reprintProbe": 2
+        "open": 574,
+        "convert": 412,
+        "print": 96,
+        "printProbe": 3,
+        "save": 174,
+        "reopen": 272,
+        "reprint": 131,
+        "reprintProbe": 5
       },
       "before": [
         {"text":"9de90f1314ff3912413563da1260966ac7d1854f2dd0a3c8e89e2f4120e1e049","rows":0,"images":1,"lines":"9e896e7c1c76a42a2aa65f76a228c3df89120d916023b7ec2ef3224b02d39121"},
@@ -602,14 +602,14 @@
       "reader": 35,
       "preview": 35,
       "timingsMs": {
-        "open": 1204,
-        "convert": 16652,
-        "print": 6021,
-        "printProbe": 129,
-        "save": 6264,
-        "reopen": 4608,
-        "reprint": 6370,
-        "reprintProbe": 182
+        "open": 1239,
+        "convert": 17367,
+        "print": 5871,
+        "printProbe": 117,
+        "save": 7013,
+        "reopen": 4161,
+        "reprint": 6307,
+        "reprintProbe": 131
       },
       "before": [
         {"text":"a1723d160e820ef9da1f2275a86d6f78934e84725f3bebf21c0e8df6932b4fce","rows":9,"images":3,"lines":"61a71f820b508d5218833925a15b60f891729d7122bddf690c34ac312a3ea07c"},
@@ -693,14 +693,14 @@
       "reader": 8,
       "preview": 8,
       "timingsMs": {
-        "open": 972,
-        "convert": 28803,
-        "print": 5553,
-        "printProbe": 250,
-        "save": 13179,
-        "reopen": 17514,
-        "reprint": 6021,
-        "reprintProbe": 192
+        "open": 1125,
+        "convert": 30268,
+        "print": 5551,
+        "printProbe": 296,
+        "save": 14410,
+        "reopen": 17884,
+        "reprint": 6395,
+        "reprintProbe": 206
       },
       "before": [
         {"text":"b270d9abe30a7203d21aec18f4d57b019a07bfb1e79c82d5dd3218d1a32f5538","rows":9,"images":6,"lines":"dc337910a8228f890d33e13cf07e524c11ab331fee255d3e6fbc9dd932310284"},
@@ -730,14 +730,14 @@
       "reader": 5,
       "preview": 5,
       "timingsMs": {
-        "open": 662,
-        "convert": 324,
-        "print": 45,
-        "printProbe": 2,
-        "save": 241,
-        "reopen": 377,
-        "reprint": 49,
-        "reprintProbe": 2
+        "open": 708,
+        "convert": 347,
+        "print": 70,
+        "printProbe": 3,
+        "save": 202,
+        "reopen": 409,
+        "reprint": 95,
+        "reprintProbe": 4
       },
       "before": [
         {"text":"9de90f1314ff3912413563da1260966ac7d1854f2dd0a3c8e89e2f4120e1e049","rows":0,"images":1,"lines":"9e896e7c1c76a42a2aa65f76a228c3df89120d916023b7ec2ef3224b02d39121"},
@@ -761,13 +761,13 @@
       "reader": 1,
       "preview": 1,
       "timingsMs": {
-        "open": 694,
-        "convert": 246,
-        "print": 13,
-        "printProbe": 1,
-        "save": 210,
-        "reopen": 174,
-        "reprint": 21,
+        "open": 957,
+        "convert": 458,
+        "print": 34,
+        "printProbe": 2,
+        "save": 250,
+        "reopen": 300,
+        "reprint": 16,
         "reprintProbe": 0
       },
       "before": [
@@ -784,14 +784,14 @@
       "reader": 20,
       "preview": 20,
       "timingsMs": {
-        "open": 886,
-        "convert": 14120,
-        "print": 2917,
-        "printProbe": 133,
-        "save": 4954,
-        "reopen": 15443,
-        "reprint": 2705,
-        "reprintProbe": 89
+        "open": 1052,
+        "convert": 15750,
+        "print": 2854,
+        "printProbe": 159,
+        "save": 4690,
+        "reopen": 15676,
+        "reprint": 2713,
+        "reprintProbe": 122
       },
       "before": [
         {"text":"9f4b0cea67866272db6c212f6958f8bd208d31595438662cc1105c6500db1b8d","rows":2,"images":32,"lines":"d62da4680cb4e68df7fbc0c9c7e7b7f1b8835048dd954c4b480ff7bf968f1cbc"},
@@ -845,14 +845,14 @@
       "reader": 1,
       "preview": 1,
       "timingsMs": {
-        "open": 714,
-        "convert": 366,
-        "print": 21,
+        "open": 675,
+        "convert": 416,
+        "print": 40,
         "printProbe": 1,
-        "save": 230,
-        "reopen": 211,
-        "reprint": 28,
-        "reprintProbe": 0
+        "save": 263,
+        "reopen": 282,
+        "reprint": 23,
+        "reprintProbe": 1
       },
       "before": [
         {"text":"12ae32cb1ec02d01eda3581b127c1fee3b0dc53572ed6baf239721a03d82e126","rows":3,"images":0,"lines":"5d51553e952bda1eaa29e6a90485c32483a9d81169a77495604a2577a2512917"}
@@ -868,14 +868,14 @@
       "reader": 15,
       "preview": 15,
       "timingsMs": {
-        "open": 840,
-        "convert": 11783,
-        "print": 7273,
-        "printProbe": 265,
-        "save": 7145,
-        "reopen": 1671,
-        "reprint": 7904,
-        "reprintProbe": 369
+        "open": 817,
+        "convert": 12433,
+        "print": 7189,
+        "printProbe": 343,
+        "save": 7623,
+        "reopen": 1790,
+        "reprint": 8020,
+        "reprintProbe": 218
       },
       "before": [
         {"text":"5c8b406ae1b853d7fb98557aace29f8da2e97462b7501d8ad016c5a166b5730e","rows":6,"images":3,"lines":"4c68398ee5387eb9558e67250a6ee852eb2c15289cdf99510c257d19c34efb62"},
@@ -919,14 +919,14 @@
       "reader": 5,
       "preview": 5,
       "timingsMs": {
-        "open": 774,
-        "convert": 2880,
-        "print": 668,
-        "printProbe": 10,
-        "save": 1072,
-        "reopen": 585,
-        "reprint": 622,
-        "reprintProbe": 18
+        "open": 769,
+        "convert": 2176,
+        "print": 885,
+        "printProbe": 29,
+        "save": 1189,
+        "reopen": 584,
+        "reprint": 829,
+        "reprintProbe": 12
       },
       "before": [
         {"text":"d98fc593839dd6779ca466ef79e89f483fb1324919a70ed92426a092128e03d4","rows":16,"images":3,"lines":"5291d4fd00a6f4d5f02aee845abf92de77a14b2419cd15bcf3d262f61c8421a7"},
@@ -950,14 +950,14 @@
       "reader": 1,
       "preview": 1,
       "timingsMs": {
-        "open": 673,
-        "convert": 523,
-        "print": 69,
+        "open": 813,
+        "convert": 737,
+        "print": 53,
         "printProbe": 2,
-        "save": 246,
-        "reopen": 292,
-        "reprint": 70,
-        "reprintProbe": 1
+        "save": 435,
+        "reopen": 311,
+        "reprint": 60,
+        "reprintProbe": 3
       },
       "before": [
         {"text":"f62c8a3d6d3f4bfd3593b0a4734519f689931db4e71a786490173849c0a0f3fa","rows":3,"images":0,"lines":"d39959e3a1fd4b5c16119223c2f6a8117bfa9f929351edf0e24526e3589523bb"}
@@ -973,14 +973,14 @@
       "reader": 1,
       "preview": 1,
       "timingsMs": {
-        "open": 634,
-        "convert": 259,
-        "print": 39,
+        "open": 709,
+        "convert": 304,
+        "print": 35,
         "printProbe": 6,
-        "save": 245,
-        "reopen": 267,
-        "reprint": 61,
-        "reprintProbe": 3
+        "save": 182,
+        "reopen": 234,
+        "reprint": 28,
+        "reprintProbe": 2
       },
       "before": [
         {"text":"22e618f4e5cd54a7fc8b235836c8096556235ea14ecd255cf4c7e2418f7e6246","rows":3,"images":0,"lines":"ca9185c3ac0e2504c87c96b59224b9b577913498b05554259bf0fb9c802ceff3"}
@@ -994,7 +994,7 @@
       "sha256": "db743d084efc9e08e839a5b4d978b16b8676434011776e090e4cda43e57304be",
       "result": "unsupported-header",
       "timingsMs": {
-        "open": 561
+        "open": 590
       }
     },
     {
@@ -1004,14 +1004,14 @@
       "reader": 1,
       "preview": 1,
       "timingsMs": {
-        "open": 584,
-        "convert": 336,
-        "print": 50,
-        "printProbe": 3,
-        "save": 205,
-        "reopen": 260,
-        "reprint": 55,
-        "reprintProbe": 1
+        "open": 916,
+        "convert": 386,
+        "print": 37,
+        "printProbe": 2,
+        "save": 246,
+        "reopen": 349,
+        "reprint": 51,
+        "reprintProbe": 2
       },
       "before": [
         {"text":"ab02a77332ff3c2609d07a753726f72b6eb70f6ef9e18bbcf9934e51ba5e60fd","rows":7,"images":0,"lines":"7ff9deca727e02ef3f65577084538b3de45e3148b62325b787676d370304259c"}
@@ -1027,14 +1027,14 @@
       "reader": 2,
       "preview": 2,
       "timingsMs": {
-        "open": 832,
-        "convert": 945,
-        "print": 178,
-        "printProbe": 6,
-        "save": 450,
-        "reopen": 525,
-        "reprint": 310,
-        "reprintProbe": 6
+        "open": 764,
+        "convert": 1091,
+        "print": 193,
+        "printProbe": 10,
+        "save": 495,
+        "reopen": 455,
+        "reprint": 270,
+        "reprintProbe": 10
       },
       "before": [
         {"text":"0bb0ba9dbd3da258caab06bdb412f1b47bd996edae9473cc62aad914f2878a5b","rows":18,"images":0,"lines":"f2e598701efef253f355cffa215147220ac89b3c824e82eeb62717441110af37"},
@@ -1052,14 +1052,14 @@
       "reader": 4,
       "preview": 4,
       "timingsMs": {
-        "open": 799,
-        "convert": 2342,
-        "print": 341,
-        "printProbe": 16,
-        "save": 670,
-        "reopen": 648,
-        "reprint": 516,
-        "reprintProbe": 17
+        "open": 762,
+        "convert": 2662,
+        "print": 547,
+        "printProbe": 8,
+        "save": 655,
+        "reopen": 634,
+        "reprint": 347,
+        "reprintProbe": 7
       },
       "before": [
         {"text":"37bd3c65c23317426746ecad94cead2ea5eb0b1b618a1ce709f12d168dcca854","rows":5,"images":2,"lines":"e2dfa1cd7d15815e605e9a55f11a9fee5dd492e3afbb21837ad40961929da182"},
@@ -1081,14 +1081,14 @@
       "reader": 4,
       "preview": 4,
       "timingsMs": {
-        "open": 848,
-        "convert": 2492,
-        "print": 289,
-        "printProbe": 8,
-        "save": 586,
-        "reopen": 654,
-        "reprint": 288,
-        "reprintProbe": 13
+        "open": 785,
+        "convert": 2003,
+        "print": 346,
+        "printProbe": 20,
+        "save": 701,
+        "reopen": 649,
+        "reprint": 330,
+        "reprintProbe": 14
       },
       "before": [
         {"text":"37bd3c65c23317426746ecad94cead2ea5eb0b1b618a1ce709f12d168dcca854","rows":5,"images":2,"lines":"db8bbcbbcc6e2aff5fbcd129129537c7a012798a6d2500fe73dc5eec2faf6f37"},
@@ -1110,14 +1110,14 @@
       "reader": 13,
       "preview": 13,
       "timingsMs": {
-        "open": 922,
-        "convert": 10632,
-        "print": 1956,
-        "printProbe": 44,
-        "save": 5039,
-        "reopen": 3696,
-        "reprint": 1750,
-        "reprintProbe": 22
+        "open": 892,
+        "convert": 10174,
+        "print": 2206,
+        "printProbe": 25,
+        "save": 4269,
+        "reopen": 3643,
+        "reprint": 1732,
+        "reprintProbe": 42
       },
       "before": [
         {"text":"d86ac92db834b2e305d5c91f404f95390adc415b8ca420041a3d1ca81cdeeb7d","rows":5,"images":2,"lines":"6c5375d570cb52532e49911c7d1d92f703fa3bbbb03f07efd3263677b2a76c89"},
@@ -1157,14 +1157,14 @@
       "reader": 13,
       "preview": 13,
       "timingsMs": {
-        "open": 965,
-        "convert": 10465,
-        "print": 1645,
-        "printProbe": 24,
-        "save": 5033,
-        "reopen": 4516,
-        "reprint": 1719,
-        "reprintProbe": 20
+        "open": 916,
+        "convert": 10770,
+        "print": 1531,
+        "printProbe": 55,
+        "save": 5233,
+        "reopen": 3545,
+        "reprint": 1441,
+        "reprintProbe": 45
       },
       "before": [
         {"text":"d86ac92db834b2e305d5c91f404f95390adc415b8ca420041a3d1ca81cdeeb7d","rows":5,"images":2,"lines":"6c5375d570cb52532e49911c7d1d92f703fa3bbbb03f07efd3263677b2a76c89"},
@@ -1204,14 +1204,14 @@
       "reader": 1,
       "preview": 1,
       "timingsMs": {
-        "open": 813,
-        "convert": 1097,
-        "print": 128,
-        "printProbe": 6,
-        "save": 488,
-        "reopen": 501,
-        "reprint": 204,
-        "reprintProbe": 6
+        "open": 668,
+        "convert": 1165,
+        "print": 129,
+        "printProbe": 7,
+        "save": 547,
+        "reopen": 374,
+        "reprint": 237,
+        "reprintProbe": 10
       },
       "before": [
         {"text":"9880dcdf5d8ebe7b67087650ec0c6021e6301daef3ab6054e02e076c447b0947","rows":10,"images":2,"lines":"9178ff6f1b8c09e90c3e4ce41107d4a906496e1b8bd4d0c0604a62fa315b06b3"}
@@ -1227,14 +1227,14 @@
       "reader": 1,
       "preview": 1,
       "timingsMs": {
-        "open": 790,
-        "convert": 1025,
-        "print": 163,
-        "printProbe": 9,
-        "save": 499,
-        "reopen": 334,
-        "reprint": 114,
-        "reprintProbe": 3
+        "open": 840,
+        "convert": 1051,
+        "print": 96,
+        "printProbe": 5,
+        "save": 449,
+        "reopen": 399,
+        "reprint": 172,
+        "reprintProbe": 7
       },
       "before": [
         {"text":"9880dcdf5d8ebe7b67087650ec0c6021e6301daef3ab6054e02e076c447b0947","rows":10,"images":2,"lines":"9178ff6f1b8c09e90c3e4ce41107d4a906496e1b8bd4d0c0604a62fa315b06b3"}
@@ -1250,13 +1250,13 @@
       "reader": 4,
       "preview": 4,
       "timingsMs": {
-        "open": 533,
-        "convert": 962,
-        "print": 118,
-        "printProbe": 7,
-        "save": 578,
-        "reopen": 398,
-        "reprint": 179,
+        "open": 662,
+        "convert": 1249,
+        "print": 182,
+        "printProbe": 6,
+        "save": 446,
+        "reopen": 392,
+        "reprint": 141,
         "reprintProbe": 4
       },
       "before": [
@@ -1279,14 +1279,14 @@
       "reader": 4,
       "preview": 4,
       "timingsMs": {
-        "open": 904,
-        "convert": 1071,
-        "print": 79,
-        "printProbe": 6,
-        "save": 472,
-        "reopen": 393,
-        "reprint": 93,
-        "reprintProbe": 4
+        "open": 780,
+        "convert": 993,
+        "print": 120,
+        "printProbe": 11,
+        "save": 416,
+        "reopen": 441,
+        "reprint": 211,
+        "reprintProbe": 6
       },
       "before": [
         {"text":"0b3ab6be3062abacc8564b4ceb1103fa9870c5fae082db290372c5678dec0808","rows":1,"images":0,"lines":"7d249f563b51fd761c87980fb48f0c7bdafbae40a1c72c05cc13d53370b51919"},
@@ -1308,14 +1308,14 @@
       "reader": 4,
       "preview": 4,
       "timingsMs": {
-        "open": 674,
-        "convert": 1577,
-        "print": 324,
-        "printProbe": 7,
-        "save": 761,
-        "reopen": 507,
-        "reprint": 345,
-        "reprintProbe": 7
+        "open": 644,
+        "convert": 1766,
+        "print": 285,
+        "printProbe": 8,
+        "save": 625,
+        "reopen": 632,
+        "reprint": 346,
+        "reprintProbe": 11
       },
       "before": [
         {"text":"fb639a193ed016416cbd994165103f59991e7511793d81218b3ad692f3597930","rows":19,"images":0,"lines":"a7840975dd17e4a7a42604c21ffeec77dbc8e59afac1230ecbc485f15ae64654"},
@@ -1337,14 +1337,14 @@
       "reader": 58,
       "preview": 58,
       "timingsMs": {
-        "open": 1263,
-        "convert": 38437,
-        "print": 14381,
-        "printProbe": 266,
-        "save": 20976,
-        "reopen": 14536,
-        "reprint": 16881,
-        "reprintProbe": 218
+        "open": 1394,
+        "convert": 40128,
+        "print": 13245,
+        "printProbe": 286,
+        "save": 21507,
+        "reopen": 15616,
+        "reprint": 15797,
+        "reprintProbe": 258
       },
       "before": [
         {"text":"18063f4f5e06c175ff8b3be4fe25f10129f77f28aa95dfac97cbc23b2087189d","rows":12,"images":2,"lines":"dfba3666c5ea6201d53020c69c04e61835a49a9b7824c70315e44543f5ecfa29"},
@@ -1474,14 +1474,14 @@
       "reader": 59,
       "preview": 59,
       "timingsMs": {
-        "open": 1272,
-        "convert": 35545,
-        "print": 12662,
-        "printProbe": 318,
-        "save": 19803,
-        "reopen": 15060,
-        "reprint": 11760,
-        "reprintProbe": 241
+        "open": 1807,
+        "convert": 35419,
+        "print": 12697,
+        "printProbe": 306,
+        "save": 19698,
+        "reopen": 15181,
+        "reprint": 12414,
+        "reprintProbe": 257
       },
       "before": [
         {"text":"18063f4f5e06c175ff8b3be4fe25f10129f77f28aa95dfac97cbc23b2087189d","rows":12,"images":2,"lines":"dfba3666c5ea6201d53020c69c04e61835a49a9b7824c70315e44543f5ecfa29"},
@@ -1612,7 +1612,7 @@
       "result": "tracked-changes",
       "reader": 17,
       "timingsMs": {
-        "open": 987
+        "open": 942
       }
     },
     {
@@ -1622,13 +1622,13 @@
       "reader": 4,
       "preview": 4,
       "timingsMs": {
-        "open": 715,
-        "convert": 463,
-        "print": 56,
+        "open": 687,
+        "convert": 521,
+        "print": 71,
         "printProbe": 5,
-        "save": 220,
-        "reopen": 239,
-        "reprint": 125,
+        "save": 371,
+        "reopen": 310,
+        "reprint": 82,
         "reprintProbe": 2
       },
       "before": [
@@ -1651,14 +1651,14 @@
       "reader": 4,
       "preview": 4,
       "timingsMs": {
-        "open": 748,
-        "convert": 526,
-        "print": 110,
+        "open": 852,
+        "convert": 667,
+        "print": 62,
         "printProbe": 5,
-        "save": 357,
-        "reopen": 316,
-        "reprint": 69,
-        "reprintProbe": 4
+        "save": 252,
+        "reopen": 227,
+        "reprint": 71,
+        "reprintProbe": 3
       },
       "before": [
         {"text":"f1cd2a5f871be048f1fa08d85efe39860138be2b7b0c0d768150b2d4b2e62811","rows":7,"images":0,"lines":"921c868fa66c22cb0afb47fdec1ad2f24e5d17de15ac7e6dfc61d464e72a855e"},
@@ -1680,13 +1680,13 @@
       "reader": 2,
       "preview": 2,
       "timingsMs": {
-        "open": 711,
-        "convert": 1299,
-        "print": 502,
-        "printProbe": 8,
-        "save": 932,
-        "reopen": 724,
-        "reprint": 583,
+        "open": 765,
+        "convert": 1376,
+        "print": 446,
+        "printProbe": 15,
+        "save": 938,
+        "reopen": 706,
+        "reprint": 422,
         "reprintProbe": 7
       },
       "before": [
@@ -1705,13 +1705,13 @@
       "reader": 3,
       "preview": 3,
       "timingsMs": {
-        "open": 771,
-        "convert": 1021,
-        "print": 254,
-        "printProbe": 4,
-        "save": 643,
-        "reopen": 657,
-        "reprint": 338,
+        "open": 504,
+        "convert": 1003,
+        "print": 299,
+        "printProbe": 9,
+        "save": 632,
+        "reopen": 545,
+        "reprint": 279,
         "reprintProbe": 3
       },
       "before": [
@@ -1732,14 +1732,14 @@
       "reader": 1,
       "preview": 1,
       "timingsMs": {
-        "open": 712,
-        "convert": 708,
-        "print": 225,
-        "printProbe": 4,
-        "save": 457,
-        "reopen": 401,
-        "reprint": 285,
-        "reprintProbe": 8
+        "open": 559,
+        "convert": 799,
+        "print": 231,
+        "printProbe": 6,
+        "save": 376,
+        "reopen": 266,
+        "reprint": 181,
+        "reprintProbe": 3
       },
       "before": [
         {"text":"33ff5404c5d62d0f260532cc4b7e49b7079b65dc9ef8cdece9e937302a723eab","rows":34,"images":0,"lines":"fc13c9147f72d83e1e39a5064594ee27b36d15e5c6f8d8e683994b37fbf2ff52"}
@@ -1755,14 +1755,14 @@
       "reader": 16,
       "preview": 16,
       "timingsMs": {
-        "open": 890,
-        "convert": 4885,
-        "print": 1568,
-        "printProbe": 32,
-        "save": 2163,
-        "reopen": 1730,
-        "reprint": 1840,
-        "reprintProbe": 35
+        "open": 888,
+        "convert": 5913,
+        "print": 1708,
+        "printProbe": 27,
+        "save": 2297,
+        "reopen": 1971,
+        "reprint": 2077,
+        "reprintProbe": 48
       },
       "before": [
         {"text":"76dec776eeb99217be62ac3a70328bb6eeddd2bd7754746fe8ab9ff32ce742e8","rows":8,"images":1,"lines":"caa390c0e4c51d641903a5e809f0a98c1c26f2e51d92d2e413bc9a488aa9a6d7"},
@@ -1808,14 +1808,14 @@
       "reader": 4,
       "preview": 4,
       "timingsMs": {
-        "open": 743,
-        "convert": 3934,
-        "print": 469,
+        "open": 1022,
+        "convert": 4659,
+        "print": 485,
         "printProbe": 9,
-        "save": 2072,
-        "reopen": 2309,
-        "reprint": 533,
-        "reprintProbe": 4
+        "save": 2116,
+        "reopen": 2405,
+        "reprint": 638,
+        "reprintProbe": 10
       },
       "before": [
         {"text":"21330be2dbc8ab1c4711fe5fe182f55be08ec85c82aa2839097c438d23bbca5f","rows":4,"images":2,"lines":"884eadf7897426df57f1d0312889159e588a548d2e5516acc44bc6b2e3a744f3"},
@@ -1837,14 +1837,14 @@
       "reader": 1,
       "preview": 1,
       "timingsMs": {
-        "open": 714,
-        "convert": 230,
-        "print": 7,
-        "printProbe": 3,
-        "save": 226,
-        "reopen": 248,
+        "open": 809,
+        "convert": 322,
+        "print": 8,
+        "printProbe": 2,
+        "save": 175,
+        "reopen": 187,
         "reprint": 24,
-        "reprintProbe": 1
+        "reprintProbe": 0
       },
       "before": [
         {"text":"92212c6f5b2d7ae22872ad051b9b2054f80b6fc2128f65b8a0743f442af4ebb5","rows":0,"images":0,"lines":"03535e359c73d17c1e79a52f0ac19fa94fa55653f4c7febab4bbbeba8ff69d37"}
@@ -1860,14 +1860,14 @@
       "reader": 42,
       "preview": 42,
       "timingsMs": {
-        "open": 1028,
-        "convert": 16666,
-        "print": 6199,
-        "printProbe": 74,
-        "save": 7559,
-        "reopen": 4165,
-        "reprint": 6663,
-        "reprintProbe": 96
+        "open": 944,
+        "convert": 16983,
+        "print": 6552,
+        "printProbe": 92,
+        "save": 6729,
+        "reopen": 4926,
+        "reprint": 6377,
+        "reprintProbe": 58
       },
       "before": [
         {"text":"59e40be422f614febc16d43cf315600bb998d82f02f8e9b2c5e8dc1b470ae23a","rows":0,"images":1,"lines":"0aa8fb9257fcd1edbc1b786730a00c358a11e6af3eb1e9aa53dd8c811f50d3b9"},
@@ -1965,14 +1965,14 @@
       "reader": 9,
       "preview": 9,
       "timingsMs": {
-        "open": 723,
-        "convert": 4206,
-        "print": 1609,
-        "printProbe": 20,
-        "save": 1505,
-        "reopen": 1091,
-        "reprint": 1207,
-        "reprintProbe": 36
+        "open": 646,
+        "convert": 3963,
+        "print": 1687,
+        "printProbe": 48,
+        "save": 2040,
+        "reopen": 1129,
+        "reprint": 1612,
+        "reprintProbe": 19
       },
       "before": [
         {"text":"8da846f1beff5914de4dfdd27e54765f1aceb7e001d993a4bb22315812c8c87c","rows":10,"images":0,"lines":"145b8b07ad0bc9c94be8a4f1b666c416313685b760dbd11466feae897f6ab025"},
@@ -2004,14 +2004,14 @@
       "reader": 97,
       "preview": 97,
       "timingsMs": {
-        "open": 1248,
-        "convert": 25272,
-        "print": 25493,
-        "printProbe": 234,
-        "save": 16083,
-        "reopen": 7428,
-        "reprint": 14020,
-        "reprintProbe": 353
+        "open": 1234,
+        "convert": 27648,
+        "print": 24400,
+        "printProbe": 300,
+        "save": 24381,
+        "reopen": 7846,
+        "reprint": 15078,
+        "reprintProbe": 239
       },
       "before": [
         {"text":"12ae32cb1ec02d01eda3581b127c1fee3b0dc53572ed6baf239721a03d82e126","rows":0,"images":1,"lines":"43930e572a254928850f8e5477b4cbb3433f8d15c27150a33c87ffc83691d558"},
@@ -2219,14 +2219,14 @@
       "reader": 35,
       "preview": 35,
       "timingsMs": {
-        "open": 1043,
-        "convert": 9944,
-        "print": 5965,
-        "printProbe": 106,
-        "save": 6541,
-        "reopen": 3317,
-        "reprint": 5109,
-        "reprintProbe": 58
+        "open": 952,
+        "convert": 9616,
+        "print": 4021,
+        "printProbe": 60,
+        "save": 7153,
+        "reopen": 3377,
+        "reprint": 5248,
+        "reprintProbe": 101
       },
       "before": [
         {"text":"536f623c73d83268af08e6563ebe9c728c8ba925f2fac6bd1df4ec021d698e96","rows":2,"images":1,"lines":"ed0026c14a9473b2e154a7e8cd6bf194fc4afad90d7e2b71b0147bfaa36582ae"},
@@ -2310,14 +2310,14 @@
       "reader": 11,
       "preview": 11,
       "timingsMs": {
-        "open": 939,
-        "convert": 5332,
-        "print": 1708,
-        "printProbe": 29,
-        "save": 2854,
-        "reopen": 1831,
-        "reprint": 1712,
-        "reprintProbe": 23
+        "open": 826,
+        "convert": 5867,
+        "print": 1897,
+        "printProbe": 39,
+        "save": 3234,
+        "reopen": 1801,
+        "reprint": 1682,
+        "reprintProbe": 28
       },
       "before": [
         {"text":"05ce2755dec726336c3445af98fb7e45574514928578279c58410e596828d0f6","rows":8,"images":2,"lines":"5a60b1d364fd19e82eae6fca895b60fa9e9d0c5425bac6e75cfae58ca22da494"},
@@ -2353,14 +2353,14 @@
       "reader": 146,
       "preview": 146,
       "timingsMs": {
-        "open": 1836,
-        "convert": 116059,
-        "print": 46710,
-        "printProbe": 352,
-        "save": 51041,
-        "reopen": 39606,
-        "reprint": 47731,
-        "reprintProbe": 380
+        "open": 2468,
+        "convert": 127816,
+        "print": 48391,
+        "printProbe": 422,
+        "save": 59099,
+        "reopen": 42742,
+        "reprint": 49199,
+        "reprintProbe": 387
       },
       "before": [
         {"text":"12ae32cb1ec02d01eda3581b127c1fee3b0dc53572ed6baf239721a03d82e126","rows":0,"images":1,"lines":"bc820c25391d1403bd0dbe6aab641d7f5b52adbabd0ca7a893ce22360e1c3279"},
@@ -2666,14 +2666,14 @@
       "reader": 133,
       "preview": 133,
       "timingsMs": {
-        "open": 1317,
-        "convert": 41915,
-        "print": 13558,
-        "printProbe": 265,
-        "save": 17971,
-        "reopen": 13398,
-        "reprint": 14105,
-        "reprintProbe": 239
+        "open": 1337,
+        "convert": 43600,
+        "print": 13664,
+        "printProbe": 367,
+        "save": 19913,
+        "reopen": 15132,
+        "reprint": 17687,
+        "reprintProbe": 457
       },
       "before": [
         {"text":"9d6cf57a06de7d00ce829bad47e561771da9bed68661d35f69d3b35d4b149a26","rows":19,"images":0,"lines":"bc52c06086a9e5fa7ee2ae5b51613d411505422306bd802efd9278393e13d6fd"},
@@ -2953,14 +2953,14 @@
       "reader": 19,
       "preview": 19,
       "timingsMs": {
-        "open": 945,
-        "convert": 6464,
-        "print": 1506,
-        "printProbe": 69,
-        "save": 3018,
-        "reopen": 2264,
-        "reprint": 1612,
-        "reprintProbe": 38
+        "open": 1048,
+        "convert": 6477,
+        "print": 1871,
+        "printProbe": 30,
+        "save": 3315,
+        "reopen": 2449,
+        "reprint": 1874,
+        "reprintProbe": 35
       },
       "before": [
         {"text":"c775a39327be9acf07a8e35543d3ec978326daf64818d96dce1c7f49aa1ac4ed","rows":3,"images":1,"lines":"0a0815c58c936b6ed4970b62809cc05296c28a566455382b936e227aed8e0b38"},
@@ -3012,14 +3012,14 @@
       "reader": 11,
       "preview": 11,
       "timingsMs": {
-        "open": 897,
-        "convert": 7196,
-        "print": 2039,
-        "printProbe": 29,
-        "save": 3285,
-        "reopen": 3228,
-        "reprint": 2144,
-        "reprintProbe": 54
+        "open": 1072,
+        "convert": 7563,
+        "print": 1973,
+        "printProbe": 36,
+        "save": 3282,
+        "reopen": 3282,
+        "reprint": 1857,
+        "reprintProbe": 27
       },
       "before": [
         {"text":"cb0be5fe426004c264a356f82957218659d40dcde97e5d7c094d6d7c971f758d","rows":20,"images":4,"lines":"f163a1ff2eefc59ac492620490a8bbdd215503727112d87652a860c9bb5f0acf"},
@@ -3055,14 +3055,14 @@
       "reader": 4,
       "preview": 4,
       "timingsMs": {
-        "open": 836,
-        "convert": 4457,
-        "print": 1384,
-        "printProbe": 17,
-        "save": 2050,
-        "reopen": 1919,
-        "reprint": 1569,
-        "reprintProbe": 10
+        "open": 822,
+        "convert": 4027,
+        "print": 1103,
+        "printProbe": 12,
+        "save": 2145,
+        "reopen": 1956,
+        "reprint": 1548,
+        "reprintProbe": 26
       },
       "before": [
         {"text":"58201e5253b092a006b318667b307c61fdd69682d835ad62abb2650d525f37de","rows":23,"images":4,"lines":"38bdf309dc6de9da7431a139ebc2858fb4250e3bf98fe3d6f8c23dd5954aa2fc"},
@@ -3084,14 +3084,14 @@
       "reader": 10,
       "preview": 10,
       "timingsMs": {
-        "open": 913,
-        "convert": 7131,
-        "print": 2306,
-        "printProbe": 69,
-        "save": 3178,
-        "reopen": 3258,
-        "reprint": 1829,
-        "reprintProbe": 26
+        "open": 966,
+        "convert": 7770,
+        "print": 2201,
+        "printProbe": 36,
+        "save": 3672,
+        "reopen": 3447,
+        "reprint": 1870,
+        "reprintProbe": 23
       },
       "before": [
         {"text":"f71234f2cc6eed5f8302f1693e7ba4262485b51b78d4f1d588d8a157dcfb9def","rows":20,"images":5,"lines":"86f95e8424b8f86dcfd7fbca51e89beefe1175995b5e357e6976961685d26858"},
@@ -3124,7 +3124,7 @@
       "result": "tracked-changes",
       "reader": 11,
       "timingsMs": {
-        "open": 937
+        "open": 923
       }
     },
     {
@@ -3134,14 +3134,14 @@
       "reader": 8,
       "preview": 8,
       "timingsMs": {
-        "open": 910,
-        "convert": 3394,
-        "print": 920,
-        "printProbe": 20,
-        "save": 1549,
-        "reopen": 1157,
-        "reprint": 942,
-        "reprintProbe": 18
+        "open": 1001,
+        "convert": 3342,
+        "print": 955,
+        "printProbe": 38,
+        "save": 1600,
+        "reopen": 1144,
+        "reprint": 957,
+        "reprintProbe": 31
       },
       "before": [
         {"text":"41286f6372f261ad99f2a5c98f0c13c734937e7461bfe096f350d77282913f97","rows":2,"images":0,"lines":"68b1a20f2d2350035b6520b5130a0f8eae25e2ac1a50ea3a2510bde02ecd14e3"},
@@ -3171,14 +3171,14 @@
       "reader": 3,
       "preview": 3,
       "timingsMs": {
-        "open": 746,
-        "convert": 1076,
-        "print": 297,
-        "printProbe": 8,
-        "save": 465,
-        "reopen": 390,
-        "reprint": 193,
-        "reprintProbe": 7
+        "open": 873,
+        "convert": 1117,
+        "print": 222,
+        "printProbe": 14,
+        "save": 533,
+        "reopen": 441,
+        "reprint": 289,
+        "reprintProbe": 8
       },
       "before": [
         {"text":"4ee747a265a5633cab7db9ff50d992526c8f99501f56e3523d2920e405b658ea","rows":6,"images":0,"lines":"49129541da53b81870591b6476a5181efdb4ac598461dc40aad0675b0188b0ae"},
@@ -3198,14 +3198,14 @@
       "reader": 7,
       "preview": 7,
       "timingsMs": {
-        "open": 827,
-        "convert": 2888,
-        "print": 723,
-        "printProbe": 14,
-        "save": 1074,
-        "reopen": 698,
-        "reprint": 880,
-        "reprintProbe": 22
+        "open": 885,
+        "convert": 2639,
+        "print": 778,
+        "printProbe": 35,
+        "save": 1259,
+        "reopen": 666,
+        "reprint": 868,
+        "reprintProbe": 13
       },
       "before": [
         {"text":"7612b74eaff4991c3afba14ffc121094712a76055dcc1605d9306cd952de8b76","rows":9,"images":5,"lines":"3823fe0855ea147e157fcbab3344367e7206016c7567a59c2618c71d3e065bab"},
@@ -3233,14 +3233,14 @@
       "reader": 48,
       "preview": 48,
       "timingsMs": {
-        "open": 1170,
-        "convert": 15921,
-        "print": 4122,
-        "printProbe": 144,
-        "save": 9428,
-        "reopen": 6850,
-        "reprint": 4707,
-        "reprintProbe": 117
+        "open": 1257,
+        "convert": 15919,
+        "print": 4313,
+        "printProbe": 94,
+        "save": 9627,
+        "reopen": 6294,
+        "reprint": 5181,
+        "reprintProbe": 88
       },
       "before": [
         {"text":"e354520058cb86f87de4173c4af053fa8b6767097385dbb8c7886e7e6ec27a13","rows":2,"images":0,"lines":"48c5a915fee46d5cd92fcaf5e4c29d8543a52018617c654e70170f7e1c87b55d"},
@@ -3350,14 +3350,14 @@
       "reader": 47,
       "preview": 47,
       "timingsMs": {
-        "open": 1136,
-        "convert": 19567,
-        "print": 4725,
-        "printProbe": 133,
-        "save": 8472,
-        "reopen": 4278,
-        "reprint": 4733,
-        "reprintProbe": 130
+        "open": 1252,
+        "convert": 19700,
+        "print": 4863,
+        "printProbe": 98,
+        "save": 7480,
+        "reopen": 4866,
+        "reprint": 5292,
+        "reprintProbe": 155
       },
       "before": [
         {"text":"53b28b043da1b86f33ddc4a2fc3c21baada0142b66f425613d728c926693e1e2","rows":2,"images":0,"lines":"6c9c5b0fd30036181951108a425b1af9d08d2f4dba9ab04c13bc12bc341ca858"},
@@ -3465,14 +3465,14 @@
       "reader": 2,
       "preview": 2,
       "timingsMs": {
-        "open": 747,
-        "convert": 1056,
-        "print": 267,
-        "printProbe": 13,
-        "save": 668,
-        "reopen": 404,
-        "reprint": 222,
-        "reprintProbe": 4
+        "open": 836,
+        "convert": 1293,
+        "print": 206,
+        "printProbe": 6,
+        "save": 455,
+        "reopen": 459,
+        "reprint": 273,
+        "reprintProbe": 12
       },
       "before": [
         {"text":"58a4ea8ae734403a0b4da7efd244546526cc3972da10798234f079a827f9d9fd","rows":26,"images":0,"lines":"b2e7bd027bc8635b01d1e220836f719aefda2ae49cc4bd9eb052c3f91a0512e3"},
@@ -3490,13 +3490,13 @@
       "reader": 1,
       "preview": 1,
       "timingsMs": {
-        "open": 665,
-        "convert": 570,
-        "print": 76,
-        "printProbe": 5,
-        "save": 334,
-        "reopen": 284,
-        "reprint": 132,
+        "open": 717,
+        "convert": 589,
+        "print": 66,
+        "printProbe": 2,
+        "save": 281,
+        "reopen": 243,
+        "reprint": 100,
         "reprintProbe": 3
       },
       "before": [
@@ -3513,14 +3513,14 @@
       "reader": 12,
       "preview": 12,
       "timingsMs": {
-        "open": 1016,
-        "convert": 4354,
-        "print": 2556,
-        "printProbe": 56,
-        "save": 2515,
-        "reopen": 1272,
-        "reprint": 1624,
-        "reprintProbe": 28
+        "open": 865,
+        "convert": 5111,
+        "print": 2746,
+        "printProbe": 58,
+        "save": 2596,
+        "reopen": 1169,
+        "reprint": 2407,
+        "reprintProbe": 31
       },
       "before": [
         {"text":"d4d26ee5fbd36a56f8b74f16ea11b7ba990ee4e7620a139da3334373ff270aa2","rows":7,"images":1,"lines":"42ef5e9a2ded884890c2fb871dae568549ae35057e38ffb4cf989265ec70bb18"},
@@ -3558,14 +3558,14 @@
       "reader": 2,
       "preview": 2,
       "timingsMs": {
-        "open": 591,
-        "convert": 1401,
-        "print": 506,
-        "printProbe": 4,
-        "save": 625,
-        "reopen": 542,
-        "reprint": 423,
-        "reprintProbe": 6
+        "open": 623,
+        "convert": 1390,
+        "print": 452,
+        "printProbe": 5,
+        "save": 718,
+        "reopen": 649,
+        "reprint": 446,
+        "reprintProbe": 4
       },
       "before": [
         {"text":"3aab98c73878f275be6368dcac16a17937110d5ab1322f151d6c15ed973f4318","rows":7,"images":3,"lines":"0f45d5f2019bbf45b26fc8c862abec79587c0d299dbc4ac5c8e3e3b447c8b1fa"},
@@ -3583,12 +3583,12 @@
       "reader": 1,
       "preview": 1,
       "timingsMs": {
-        "open": 645,
-        "convert": 191,
-        "print": 19,
-        "printProbe": 4,
-        "save": 96,
-        "reopen": 238,
+        "open": 684,
+        "convert": 185,
+        "print": 15,
+        "printProbe": 3,
+        "save": 71,
+        "reopen": 220,
         "reprint": 32,
         "reprintProbe": 1
       },
@@ -3606,12 +3606,12 @@
       "reader": 1,
       "preview": 1,
       "timingsMs": {
-        "open": 571,
-        "convert": 384,
-        "print": 27,
-        "printProbe": 3,
-        "save": 177,
-        "reopen": 315,
+        "open": 667,
+        "convert": 320,
+        "print": 36,
+        "printProbe": 4,
+        "save": 201,
+        "reopen": 217,
         "reprint": 56,
         "reprintProbe": 1
       },
@@ -3629,14 +3629,14 @@
       "reader": 6,
       "preview": 6,
       "timingsMs": {
-        "open": 772,
-        "convert": 4105,
-        "print": 1866,
-        "printProbe": 20,
-        "save": 1444,
-        "reopen": 1079,
-        "reprint": 2649,
-        "reprintProbe": 21
+        "open": 744,
+        "convert": 3661,
+        "print": 2013,
+        "printProbe": 24,
+        "save": 1391,
+        "reopen": 930,
+        "reprint": 2889,
+        "reprintProbe": 32
       },
       "before": [
         {"text":"579b56f1b5e8cbbf8b622402a01e15bd79938495d016a5023b9efcaada6a8141","rows":18,"images":0,"lines":"729de603394ffc48e391d2239e58fcb98a52a200c30cff1bd01d5deb5207f34c"},
