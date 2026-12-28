@@ -1,41 +1,58 @@
 import { expect, test } from '@playwright/test';
 
-test('only an automatic break after the short empty line can combine two native table fragments', async ({page}) => {
+test('an automatic table boundary preserves the short hidden spacer and distinguishes authored breaks', async ({ page }) => {
   await page.goto('/');
   await page.locator('#root .tiptap[role="textbox"]').waitFor();
   const result = await page.evaluate(async () => {
-    const { measuredAdjacentNativeTables } = await import('/src/hwp/export-adjacent-tables.ts');
+    const { createPrintLayout } = await import('/src/print-layout.ts');
     const { hiddenEmptyLineClass } = await import('/src/page-empty-lines.ts');
-    const first = document.createElement('section'), second = document.createElement('section');
-    const cells = '<colgroup><col style="width:200px"><col style="width:200px"></colgroup>';
-    first.innerHTML = '<div class="print-content" style="position:static;width:400px;height:600px">' +
-      '<p>Earlier source material</p><table data-hwp-inline-table-top="141" style="width:400px;height:32px">' +
-      '<colgroup><col style="width:400px"></colgroup><tbody><tr><td>Table title</td></tr></tbody></table>' +
-      '<p class="' + hiddenEmptyLineClass + '" style="font-size:5pt;line-height:8pt;margin:0"></p></div>';
-    second.innerHTML = '<div class="print-content" style="position:static;width:400px;height:600px">' +
-      '<table style="width:400px;height:500px">' + cells +
-      '<tbody><tr><td>One</td><td>Two</td></tr><tr><td>Three</td><td>Four</td></tr></tbody></table></div>';
-    second.querySelector('table')!.dataset.tableAnchor = JSON.stringify({x:0,y:1.88,bottom:1.88,reference:'paragraph',horizontal:'margin'});
-    document.body.append(first, second);
-    try {
-      const state = () => {
-        const proof = measuredAdjacentNativeTables(first,second);
-        return proof && [proof.label.rows, proof.main.rows, proof.main.columns, proof.spacerFont];
-      };
-      const automatic = state();
-      second.dataset.keepBlank = 'true';
-      const explicit = state();
-      delete second.dataset.keepBlank;
-      second.dataset.sectionFirst = 'true';
-      const section = state();
-      delete second.dataset.sectionFirst;
-      first.querySelector('p:last-child')!.append(document.createElement('br'));
-      const hardBreak = state();
-      return {automatic,explicit,section,hardBreak};
-    } finally { first.remove(); second.remove(); }
+    const { cssPixels } = await import('/src/hwp-cell-line.ts');
+    const { defaultPage } = await import('/src/types.ts');
+    const settings = { ...defaultPage, size: 'Custom' as const, width: 10 + 400 * 25.4 / 96, height: 10 + 600 * 25.4 / 96,
+      margin: 5, pageNumbers: false, hideEmptyLines: true };
+    const anchor = { x: 0, y: 1.88, bottom: 1.88, reference: 'paragraph', horizontal: 'margin' };
+    // A 600px body has room for the 562px lead and 33px title table,
+    // but the following 8pt spacer crosses its bottom edge.
+    const label = '<p style="font-size:12px;line-height:562px;margin:0">Earlier source material</p>' +
+      '<table data-hwp-inline-table-top="141" style="width:400px;height:32px;margin:0">' +
+      '<colgroup><col style="width:400px"></colgroup><tbody><tr style="height:32px">' +
+      '<td style="padding:0;line-height:16px;font-size:12px">Table title</td></tr></tbody></table>';
+    const main = '<table data-table-anchor=\'' + JSON.stringify(anchor) + '\' style="width:400px;height:500px;margin:0">' +
+      '<colgroup><col style="width:200px"><col style="width:200px"></colgroup>' +
+      '<tbody><tr style="height:250px"><td>One</td><td>Two</td></tr>' +
+      '<tr style="height:250px"><td>Three</td><td>Four</td></tr></tbody></table>';
+    const observe = async (boundary: string, inside = '') => {
+      const spacer = '<p style="font-size:5pt;line-height:8pt;margin:0">' + inside + '</p>';
+      const layout = await createPrintLayout(label + spacer + boundary + main, settings);
+      try {
+        const bodies = [...layout.element.querySelectorAll<HTMLElement>('.print-content')];
+        const tables = [...layout.element.querySelectorAll<HTMLTableElement>('.print-content > table')];
+        const blank = layout.element.querySelector<HTMLElement>('.print-content > p.' + hiddenEmptyLineClass);
+        const sheet = tables[1]?.closest<HTMLElement>('.print-page');
+        return {
+          pages: bodies.map(body => body.textContent),
+
+          labelRows: tables[0]?.rows.length, rows: tables[1]?.rows.length, columns: tables[1]?.rows[0].cells.length,
+          spacer: blank && [bodies.indexOf(blank.parentElement!), Math.round(cssPixels(blank.style.fontSize)! * 75),
+            blank.getBoundingClientRect().height, blank.childNodes.length],
+          explicit: sheet?.dataset.keepBlank === 'true', section: sheet?.dataset.sectionFirst === 'true',
+          hardBreaks: layout.element.querySelectorAll('.print-content > p br').length,
+        };
+      } finally { layout.dispose(); }
+    };
+    return {
+      automatic: await observe(''),
+      explicit: await observe('<div data-page-break="true"></div>'),
+      section: await observe('<div data-section-page=\'' + JSON.stringify(settings) + '\'></div>'),
+      hardBreak: await observe('', '<br>'),
+    };
   });
-  expect(result.automatic).toEqual([1,2,2,500]);
-  expect(result.explicit).toBeUndefined();
-  expect(result.section).toBeUndefined();
-  expect(result.hardBreak).toBeUndefined();
+  for (const state of Object.values(result)) {
+    expect(state.pages).toEqual(['Earlier source materialTable title', 'OneTwoThreeFour']);
+    expect([state.labelRows, state.rows, state.columns]).toEqual([1, 2, 2]);
+  }
+  expect(result.automatic).toMatchObject({ spacer: [0, 500, 0, 0], explicit: false, section: false, hardBreaks: 0 });
+  expect(result.explicit).toMatchObject({ spacer: [0, 500, 0, 0], explicit: true, section: false, hardBreaks: 0 });
+  expect(result.section).toMatchObject({ spacer: [0, 500, 0, 0], explicit: true, section: true, hardBreaks: 0 });
+  expect(result.hardBreak).toMatchObject({ spacer: null, explicit: false, section: false, hardBreaks: 1 });
 });
