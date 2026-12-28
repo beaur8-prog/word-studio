@@ -45,6 +45,12 @@ test('bundled licensed fonts contain every Unicode glyph used by the five legacy
       const companion = fs.readFileSync(path.join(root,source.licenseCompanion),'utf8');
       assert.ok(companion.includes('The LaTeX Project Public License') && companion.includes('1.3c'));
     }
+    // Latin WOFF2 substitutes do not participate in the symbol cmap union.
+    if (source.file.startsWith('mac/latin/')) {
+      assert.equal(buffer.toString('ascii',0,4),'wOF2');
+      assert.equal(buffer.readUInt32BE(8),buffer.length);
+      continue;
+    }
     for (const cp of codepoints(buffer)) covered.add(cp);
   }
   const mappings = require('../src/symbol-font-maps.json');

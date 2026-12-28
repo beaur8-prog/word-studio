@@ -50,11 +50,11 @@ test('an installed face keeps its original metrics and never requests the fallba
   expect(value.after).toEqual(value.before);expect(value.registeredAfter).toBe(value.registeredBefore+1);expect(value.resources).toBe(0);
 });
 
-test('fallback loading preserves native editing history and the two standard DOCX font names',async({page})=>{
+test('fallback loading preserves native editing history and requested font names over two DOCX saves',async({page})=>{
   await page.goto('/');
   const doc=await page.evaluate(async()=>{
     const{defaultPage}=await import('/src/types.ts');const{parseDocumentHtml}=await import('/src/extensions.ts');
-    return{format:'word-studio',version:1,id:'font-roundtrip',title:'Font roundtrip',updatedAt:new Date().toISOString(),page:defaultPage,comments:[],content:parseDocumentHtml('<p data-word-line-rule="auto" style="font-family:Century Gothic;font-size:11pt;line-height:1.15;margin:0">Regular <strong>Bold</strong> <em>Italic</em> <strong><em>Both</em></strong> 한글 Ω Ж</p>')};
+    return{format:'word-studio',version:1,id:'font-roundtrip',title:'Font roundtrip',updatedAt:new Date().toISOString(),page:defaultPage,comments:[],content:parseDocumentHtml('<p data-word-line-rule="auto" style="font-family:Century Gothic;font-size:11pt;line-height:1.15;margin:0">Regular <strong>Bold</strong> <em>Italic</em> <strong><em>Both</em></strong> 한글 Ω Ж</p><p style="font-family:Calibri">Body</p><p style="font-family:Calibri Light">Title</p><p style="font-family:Candara">Theme</p>')};
   });
   await page.locator('input[type=file]').first().setInputFiles({name:'fonts.wordstudio',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(doc))});
   const p=page.getByRole('textbox',{name:'문서 편집 영역',exact:true}).locator('p').first();
@@ -74,6 +74,10 @@ test('fallback loading preserves native editing history and the two standard DOC
     }
     return states;
   });
+  for (const {xml} of result) {
+    for (const family of ['Calibri', 'Calibri Light', 'Candara']) expect(xml).toContain('"' + family + '"');
+    expect(xml).not.toMatch(/Carlito|Studio Leaf|Studio Book/);
+  }
   for(const state of result){expect(state.xml).toContain('Century Gothic');expect(state.xml).not.toContain('TeXGyre');expect(state.xml).not.toContain('Adventor');expect(JSON.stringify(state.model)).toContain('Century Gothic');expect(JSON.stringify(state.model)).toContain('EDIT')}
 });
 
@@ -132,7 +136,8 @@ test('an optional stalled local font probe cannot keep startup waiting indefinit
  await expect(page.getByRole('textbox',{name:'문서 편집 영역',exact:true})).toBeVisible();
 });
 
-test('missing Gill Sans MT uses measured local regular and italic widths without replacing installed originals',async({page})=>{
+test('the partial Gill Sans policy preserves local regular and italic widths outside the Mac path',async({page})=>{
+ await page.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'Linux x86_64' }));
  await page.goto('/');await page.getByRole('textbox',{name:'문서 편집 영역',exact:true}).waitFor();
  const value=await page.evaluate(async()=>{
   for(const name of ['Gill Sans MT','GillSansMT','GillSansMT-Bold','GillSansMT-Italic','GillSansMT-BoldItalic'])try{await new FontFace('Original Gill check',`local(${JSON.stringify(name)})`).load();return{skip:'Original Gill Sans MT is installed'};}catch{}
@@ -236,4 +241,63 @@ test('HWP print resolves authored serif runs in columns while native export keep
   expect(result.native).toHaveLength(2);
   expect(result.print[0][1]).toContain('Studio Korean Serif');
   for (const [authored, applied] of [result.print[1], ...result.native]) expect(applied).toBe(authored);
+});
+
+test('Windows keeps its own Latin fonts even when the host lacks Office fonts', async ({ page }) => {
+  const requests: string[] = [];
+  page.on('request', request => { if (request.url().includes('/latin/')) requests.push(request.url()); });
+  await page.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'Win32' }));
+  await page.goto('/');
+  await page.getByRole('textbox', { name: '문서 편집 영역', exact: true }).waitFor();
+  const aliases = await page.evaluate(async () => {
+    const families = ['Calibri', 'Calibri Light', 'Candara'];
+    await Promise.all(families.map(name => document.fonts.load('16px "' + name + '"', 'Office')));
+    return [...document.fonts].filter(face => families.includes(face.family.replace(/["']/g, ''))).length;
+  });
+  expect(aliases).toBe(0);
+  expect(requests).toEqual([]);
+});
+
+test('Mac uses Latin-only Office substitutes with the measured space and line advances', async ({ page }) => {
+  test.skip(process.platform !== 'darwin', 'Only the Mac build carries the font files');
+  await page.addInitScript(() => {
+    // Ignore local Office installations so the missing-family test is deterministic.
+    const NativeFace = window.FontFace;
+    window.FontFace = class extends NativeFace {
+      constructor(family: string, source: string | BufferSource, options?: FontFaceDescriptors) {
+        if ((/^(Calibri|Calibri Light|Candara)$/.test(family) && String(source).startsWith('local(')) ||
+            (family === 'Studio native face check' && String(source).includes('Gill')))
+          source = 'local("QA intentionally absent Office face")';
+        super(family, source, options);
+      }
+    };
+  });
+  await page.goto('/');
+  await page.getByRole('textbox', { name: '문서 편집 영역', exact: true }).waitFor();
+  const results = await page.evaluate(async () => {
+    const context = document.createElement('canvas').getContext('2d')!;
+    const rows = [];
+    const gill = [...document.fonts].filter(f => f.family.replace(/["']/g, '') === 'Gill Sans MT');
+    const cuts = gill.filter(f => f.status === 'loaded').map(f => f.weight + f.style).sort();
+    if (cuts.join() !== '400italic,400normal,700italic,700normal') throw Error('Incomplete Gill Sans MT ' + cuts);
+    for (const family of ['Calibri', 'Calibri Light', 'Candara']) {
+      const font = '2048px "' + family + '"';
+      const korean = await document.fonts.load(font, '한글');
+      const faces = await document.fonts.load(font, 'Ag');
+      context.font = font;
+      const box = context.measureText('Ag');
+      rows.push([family, korean.length, faces.length, context.measureText(' ').width,
+        box.fontBoundingBoxAscent, box.fontBoundingBoxDescent]);
+      for (const style of ['bold', 'italic', 'italic bold']) {
+        const cuts = await document.fonts.load(style + ' ' + font, 'Latin');
+        if (cuts.length !== 1 || cuts[0].status !== 'loaded') throw Error(family + ' ' + style);
+      }
+    }
+    return rows;
+  });
+  expect(results).toEqual([
+    ['Calibri', 0, 1, 463, 1950, 550],
+    ['Calibri Light', 0, 1, 463, 1950, 550],
+    ['Candara', 0, 1, 444, 1950, 550],
+  ]);
 });

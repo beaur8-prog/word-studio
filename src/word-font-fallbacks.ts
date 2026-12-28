@@ -3,6 +3,7 @@
 export type FontFallbackFamily = {
   family: string;
   wordBodyStrut?: true;
+  unicodeRange?: string;
   faces: readonly {
     names: readonly string[]; weight: string; style: string; url: string;
     ascent: string; descent: string;
@@ -33,6 +34,40 @@ const families: readonly FontFallbackFamily[] = [{
   ],
 }];
 
+function isMacRenderer() {
+  return window.wordDesktop ? window.wordDesktop.platform === 'darwin' : /^Mac/.test(navigator.platform);
+}
+
+// These aliases are for Mac display and print only. Each cut probes its own
+// full and PostScript names before falling back to a bundled Latin subset.
+function macLatinProfiles(): FontFallbackFamily[] {
+  const asset = (name: string) => new URL('latin/' + name + '.woff2', document.baseURI).href;
+  const regular = asset('carlito-latin-400-normal');
+  const bold = asset('carlito-latin-700-normal');
+  const italic = asset('carlito-latin-400-italic');
+  const boldItalic = asset('carlito-latin-700-italic');
+  // The two upright Leaf cuts and regular Book have adjusted advances.
+  // Reuse Carlito for other cuts without measured spacing.
+  const profile = (family: string, normalUrl: string, boldUrl: string): FontFallbackFamily => {
+    const ps = family.replace(/ /g, '');
+    const regularNames = [...new Set([family, ps, family.replace(' ', '-'), family + ' Regular', ps + '-Regular'])];
+    return {
+      family, wordBodyStrut: true, unicodeRange: 'U+20-024F,U+2000-206F,U+20AC',
+      faces: [
+        { names: regularNames, weight: '400', style: 'normal', url: normalUrl },
+        { names: [family + ' Bold', ps + '-Bold'], weight: '700', style: 'normal', url: boldUrl },
+        { names: [family + ' Italic', ps + '-Italic'], weight: '400', style: 'italic', url: italic },
+        { names: [family + ' Bold Italic', ps + '-BoldItalic'], weight: '700', style: 'italic', url: boldItalic },
+      ].map(face => ({ ...face, ascent: '95.21484375%', descent: '26.85546875%' })),
+    };
+  };
+  return [
+    profile('Calibri', regular, bold),
+    profile('Calibri Light', asset('studio-book-regular'), bold),
+    profile('Candara', asset('studio-leaf-regular'), asset('studio-leaf-bold')),
+  ];
+}
+
 /** A partial family maps only measured regular/italic Latin faces. Other
  * weights retain the browser's installed fallback, instead of synthesizing
  * bold from our regular face. An original installed face disables this alias. */
@@ -45,9 +80,10 @@ const gillSans: RegularFontFallbackFamily = {
   family: 'Gill Sans MT',
   nativeNames: ['Gill Sans MT', 'GillSansMT', 'Gill Sans MT Bold', 'GillSansMT-Bold',
     'Gill Sans MT Italic', 'GillSansMT-Italic', 'Gill Sans MT Bold Italic', 'GillSansMT-BoldItalic'],
-  // Measured separately against the retained Microsoft PDF: regular/italic
-  // advances match; the macOS bold cut does not. Word hhea is1903/-472 at2048UPM.
-  faces: [
+  // Keep the native MT probes on every platform. On a Mac without MT the
+  // local Gill Sans pair leaves bold table runs in Times. Skip that partial
+  // alias and use all four Studio Humanist cuts together instead.
+  faces: typeof window !== 'undefined' && import.meta.env.STUDIO_MAC_FONTS && isMacRenderer() ? [] : [
     { style: 'normal', source: 'local("GillSans")', ascent: '92.919921875%', descent: '23.046875%', unicodeRange: 'U+20-024F,U+2000-206F' },
     { style: 'italic', source: 'local("GillSans-Italic")', ascent: '92.919921875%', descent: '23.046875%', unicodeRange: 'U+20-024F,U+2000-206F' },
   ],
@@ -270,7 +306,8 @@ async function initializeNativeKoreanSerif(changed: () => void) {
 export async function initializeWordFontFallbacks(profiles: readonly FontFallbackFamily[] = families) {
   let released = false;
   const changed = () => { if (released) document.dispatchEvent(new Event(wordFontMetricsChanged)); };
-  const initialized = Promise.all([...profiles.flatMap(profile => profile.faces.map(async face => {
+  const mac = import.meta.env.STUDIO_MAC_FONTS && profiles === families && isMacRenderer();
+  const initialized = Promise.all([...(mac ? profiles.concat(macLatinProfiles()) : profiles).flatMap(profile => profile.faces.map(async face => {
     const descriptor = { weight: face.weight, style: face.style };
     try {
       // FontFaceSet.check() also succeeds for a missing system family. Loading
@@ -287,6 +324,7 @@ export async function initializeWordFontFallbacks(profiles: readonly FontFallbac
           ...descriptor, display: 'swap', ascentOverride: face.ascent,
           descentOverride: face.descent, lineGapOverride: '0%',
         });
+        if (import.meta.env.STUDIO_MAC_FONTS && profile.unicodeRange) fallback.unicodeRange = profile.unicodeRange;
         // Register before the editor mounts, but download only if used. The
         // existing loadingdone handlers remeasure lines and page furniture.
         metricFaces.set(fallback, { family: profile.family.toLowerCase(), weight: face.weight, style: face.style,
@@ -298,7 +336,7 @@ export async function initializeWordFontFallbacks(profiles: readonly FontFallbac
       } catch { /* An optional font cannot prevent opening or recovering documents. */ }
     }
   })), ...(profiles === families ? [initializeNativeKoreanSerif(changed), initializeNarrowKoreanGothic(changed),
-    initializeCalibriSpaceProbe(changed), initializeGillSans(changed)] : [])]);
+    mac ? undefined : initializeCalibriSpaceProbe(changed), initializeGillSans(changed)] : [])]);
   // A stalled optional local-font probe must not leave the startup window
   // blank. Late results still register and notify the measurement owners.
   let timer: ReturnType<typeof setTimeout> | undefined;
