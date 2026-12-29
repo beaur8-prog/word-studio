@@ -20,6 +20,7 @@ import { HwpReader } from '../hwp/HwpReader';
 import type { EditableHwp } from '../hwp/conversion';
 import { Sheet } from './Sheet';
 import { TableTools } from './TableTools';
+import { RibbonPager } from './RibbonPager';
 import { EditorRibbon } from './EditorRibbon';
 import { ModeSwitch } from './ModeSwitch';
 import { ArrowLeft, MoreHorizontal } from 'lucide-react';
@@ -45,6 +46,7 @@ export default function AndroidApp() {
   const [documentState, setDocumentState] = useState(blank);
   const tabletAPI = useRef<AndroidEditorAPI | null>(null), tabletFileBusy = useRef(false), tabletSessionId = useRef<string | null>(null);
   const [tabletSource, setTabletSource] = useState<StudioDocument | null>(null);
+  const [shortWindow, setShortWindow] = useState(false);
   const [tablet, setTablet] = useState(() => !!(window as any).__studioHostConfig?.tablet || window.matchMedia('(min-width: 840px)').matches);
   const returnToEditor = useRef(false), navigationGuard = useRef(0);
   useEffect(() => {
@@ -90,11 +92,15 @@ export default function AndroidApp() {
   useEffect(() => {
     document.documentElement.dataset.android = 'true';
     const viewport = window.visualViewport;
-    const resize = () => { document.documentElement.style.setProperty('--android-height', `${viewport && viewport.scale === 1 ? viewport.height : window.innerHeight}px`); };
-    resize(); viewport?.addEventListener('resize', resize);
+    const resize = () => {
+      const height = viewport && viewport.scale === 1 ? viewport.height : window.innerHeight;
+      document.documentElement.style.setProperty('--android-height', `${height}px`);
+      setShortWindow(height < 480);
+    };
+    resize(); window.addEventListener('resize', resize); viewport?.addEventListener('resize', resize);
     void immersive.enter(true);
 
-    return () => { delete document.documentElement.dataset.android; document.documentElement.style.removeProperty('--android-height'); viewport?.removeEventListener('resize', resize); layout.current?.layout.dispose(); running.current?.abort(); void immersive.exit(); };
+    return () => { delete document.documentElement.dataset.android; document.documentElement.style.removeProperty('--android-height'); window.removeEventListener('resize', resize); viewport?.removeEventListener('resize', resize); layout.current?.layout.dispose(); running.current?.abort(); void immersive.exit(); };
   }, []);
   useEffect(() => {
     const picker = input.current;
@@ -360,7 +366,7 @@ export default function AndroidApp() {
   const results = papers && query.trim() ? papers.text.flatMap((text, i) => text.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()) ? [i] : []) : [];
   const go = (number: number) => { if (!Number.isInteger(number) || !papers || number < 0 || number >= papers.sheets.length) return; setPage(number); setNavigation(value => ({ page: number, id: value.id + 1 })); };
   if (!editor) return <div className="android-start" role="status">문서 기능을 준비하는 중…</div>;
-  return <div className="android-shell" data-mode={editing ? 'edit' : 'read'} data-presentation={presentation} data-tablet-editor={!!tabletSource && editing && !presentation && !hwp}>
+  return <div className="android-shell" data-short={shortWindow || undefined} data-mode={editing ? 'edit' : 'read'} data-presentation={presentation} data-tablet-editor={!!tabletSource && editing && !presentation && !hwp}>
     <input ref={input} type="file" hidden accept=".docx,.hwp,.hwpx,.wordstudio,.html,.htm,.txt"
       onChange={event => { pickerPending.current = false; const file = event.target.files?.[0]; event.target.value = ''; if (file) protect(() => void readFile(file)); }} />
     <header className="android-topbar"><button aria-label="뒤로" disabled={!!operation || !opened} onClick={() => back()}><ArrowLeft size={22} aria-hidden="true" /></button>
@@ -375,7 +381,7 @@ export default function AndroidApp() {
       loadPage={async number => papers.sheets[number].cloneNode(true) as HTMLElement} onPage={go} onExit={leavePresentation}
       onEdit={enterEditing} onPrint={() => print()} notice={fullscreenNotice} />}
     {opened && editing && !tabletSource && <>
-      <EditorRibbon editor={editor} disabled={!!operation || composing || sharing} onChange={() => setRevision(value => value + 1)} onSave={() => void save()}
+      <EditorRibbon shortWindow={shortWindow} editor={editor} disabled={!!operation || composing || sharing} onChange={() => setRevision(value => value + 1)} onSave={() => void save()}
         onTable={() => { if (touchedCell.current?.isConnected) selectContextCell(editor, touchedCell.current); setPanel('table'); }} />
       <EditorCanvas key={documentState.id} settings={documentState.page} initialPage={page} onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}>
         <div onPointerDownCapture={event => {
@@ -385,6 +391,7 @@ export default function AndroidApp() {
     </>}
     {tabletSource && <div className="android-tablet-editor" data-active={editing && !presentation && !hwp} inert={!editing || presentation || !!hwp}>
       <Suspense fallback={<div role="status">PC 편집 화면을 준비하는 중…</div>}><TabletEditor key={tabletSource.id} androidSession={{
+        shortWindow, ribbonEnd: (tab, toggle) => <RibbonPager key={tab}>{toggle}</RibbonPager>,
         initial: tabletSource, active: editing && !presentation && !hwp && !operation && !panel,
         modes: locked => <><button aria-label="문서 메뉴" disabled={locked} onClick={() => setPanel('menu')}><MoreHorizontal size={20} /></button><ModeSwitch editing disabled={locked || !!operation || composing || sharing} onEdit={enterEditing} onView={startPresentation} /></>,
         onReady: api => { if (tabletSessionId.current === tabletSource.id) tabletAPI.current = api; }, onDocument: (doc, changed) => {

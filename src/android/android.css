@@ -118,7 +118,6 @@
 .android-ribbon-caption-button { flex-direction: column; min-height: 96px !important; max-width: 96px; gap: 8px; }
 .android-ribbon-caption-button span { font-size: 12px; }
 @media (min-width: 840px) { .android-ribbon-tabs { flex: 0 1 240px; } .android-ribbon-collapse { margin-left: auto; } }
-@media (max-height: 479px) { .android-ribbon-content { max-height: 96px; } }
 
 /* Continuous viewer pages keep one physical display scale across the document. */
 .android-presentation-sheet { position: absolute; left: 0; top: 0; transform-origin: top left; background: white; color: #242932; }
@@ -147,8 +146,6 @@
 
 .android-tablet-editor .tabs, .android-tablet-editor .ribbon { overflow-x: auto; }
 @media (max-width: 839px) {
-  .android-tablet-editor .topbar { gap: 8px; }
-  .android-tablet-editor .command-trigger { display: none; }
   .android-tablet-editor .document-title { min-width: 60px; }
 }
 
@@ -156,3 +153,98 @@
 .android-operation { z-index: 900; }
 .android-presentation-modebar > button { color: white; background: #20232be8; border: 1px solid #ffffff45; }
 .hwp-reader[data-android="true"] .android-operation { z-index: 900; }
+
+/* Only the Android shell changes density. Keep page zoom and document units intact. */
+.android-tablet-editor .ribbon {
+  --rail-width: 42px;
+  padding-right: 0;
+  scrollbar-width: none;
+}
+.android-tablet-editor .ribbon-group :is(button, input, select) {
+  scroll-margin-inline-end: var(--rail-width);
+}
+.android-ribbon-pager {
+  position: sticky; right: 0; z-index: 1; flex: 0 0 var(--rail-width); margin-left: auto;
+  display: flex; flex-direction: column; justify-content: flex-end;
+  background: var(--chrome-ribbon); border-left: 1px solid var(--ribbon-edge);
+}
+.android-tablet-editor .android-ribbon-pager button {
+  position: static; align-self: stretch; flex: 1 1 0; max-height: 42px;
+  margin: 0; padding: 0; display: grid; place-items: center; color: var(--ink-blue);
+}
+.android-ribbon-pager button:disabled { opacity: .32; }
+.android-ribbon-pager button:active:not(:disabled) { background: var(--pressed); }
+.android-tablet-editor .styles-group { min-width: 41px; }
+.android-tablet-editor .tabs { scrollbar-width: thin; }
+.android-tablet-editor .tabs .expand-ribbon {
+  position: sticky; right: 0; z-index: 1; min-width: 40px; background: var(--chrome-ribbon);
+}
+.android-tablet-editor .topbar > button { min-width: 40px; min-height: 40px; }
+.android-tablet-editor .command-box { min-width: 40px; }
+.android-tablet-editor .command-box .command-trigger { display: flex; justify-content: center; }
+.android-tablet-editor .statusbar { overflow-x: auto; }
+.android-tablet-editor .statusbar > button { flex-shrink: 0; white-space: nowrap; }
+@media (max-width: 1199px) {
+  .android-tablet-editor .ribbon { height: 112px; padding-block: 2px; }
+  .android-tablet-editor .ribbon-group { padding-bottom: 16px; }
+  .android-tablet-editor .group-label { font-size: 10px; }
+  .android-tablet-editor .tool { min-height: 68px; gap: 4px; }
+  .android-tablet-editor .tool > svg { width: 23px; height: 23px; }
+}
+@media (max-width: 839px) {
+  .android-tablet-editor .office-shell { --title-height: calc(48px + var(--office-cutout-top, 0px)); }
+  .android-tablet-editor .office-shell > .topbar { min-height: var(--title-height); gap: 4px; padding-inline: 4px; }
+  .android-tablet-editor .android-mode-switch button { min-height: 42px; padding: 2px; }
+  .android-tablet-editor .ribbon { --rail-width: 40px; }
+  .android-tablet-editor .tabs > button { flex-shrink: 0; }
+}
+@media (max-width: 599px) {
+  .android-tablet-editor .app-brand { display: none; }
+  .android-tablet-editor .topbar .command-box { flex: 0 0 40px; margin: 0 0 0 auto; }
+  .android-tablet-editor .topbar .document-title { flex: 1; min-width: 0; max-width: none; }
+  .android-tablet-editor .topbar .document-title input { min-width: 0; width: 100%; }
+  .android-tablet-editor .topbar .android-mode-switch button { width: 44px; min-width: 44px; }
+  .android-tablet-editor .tabs { padding-inline: 2px; }
+  .android-tablet-editor .tabs > [data-ribbon-tab] { padding-inline: 7px; }
+  .android-tablet-editor .tabs .tab-action, .android-tablet-editor .tabs .export-top {
+    min-width: 38px; font-size: 0; gap: 0; margin-left: 3px;
+  }
+  .android-tablet-editor .tabs :is(.tab-action, .export-top) svg { width: 18px; height: 18px; }
+  .android-tablet-editor .statusbar input[type="range"] { width: 64px; }
+  .android-tablet-editor .backstage { flex-direction: column; }
+  .android-tablet-editor .backstage-nav { flex: none; display: flex; flex-direction: row; overflow-x: auto; padding: 4px; width: 100%; }
+  .android-tablet-editor .backstage-nav button { width: auto; flex-shrink: 0; margin: 0; }
+  .android-tablet-editor .backstage-nav small { display: none; }
+  .android-tablet-editor .backstage-content { padding: 12px; }
+}
+@media (max-width: 399px) {
+  .android-tablet-editor .office-shell > .topbar { gap: 1px; padding-inline: 1px; }
+  .android-tablet-editor .topbar .icon-button, .android-tablet-editor .topbar > button { width: 34px; min-width: 34px; }
+  .android-tablet-editor .topbar .command-box { flex-basis: 34px; min-width: 34px; }
+  .android-tablet-editor .topbar .android-mode-switch button { width: 36px; min-width: 36px; }
+  .android-tablet-editor .topbar .android-mode-switch span { display: none; }
+  .android-tablet-editor .font-row select { width: 96px; }
+}
+.android-shell[data-short] .android-tablet-editor .office-shell {
+  --title-height: calc(44px + var(--office-cutout-top, 0px));
+  --tab-height: 40px;
+}
+.android-shell[data-short] .android-tablet-editor .office-shell > .topbar { min-height: var(--title-height); }
+.android-shell[data-short] .android-tablet-editor .android-mode-switch button { min-height: 40px; }
+.android-shell[data-short] .android-tablet-editor .android-mode-switch span { display: none; }
+.android-shell[data-short] .android-tablet-editor .ribbon { height: 104px; padding-block: 1px; }
+.android-shell[data-short] .android-tablet-editor .ribbon-group { padding-bottom: 0; }
+.android-shell[data-short] .android-tablet-editor .group-label { display: none; }
+.android-shell[data-short][data-mode="edit"] > :is(.android-status, .android-reader-tools) { display: none; }
+.android-shell[data-short] .android-topbar small { display: none; }
+.android-shell[data-short] .android-ribbon-group > small { display: none; }
+.android-shell[data-short] .android-ribbon-content { max-height: none; padding-block: 2px; }
+.android-shell[data-short] .android-ribbon-group-body { flex-direction: row; }
+.android-shell[data-short] .android-editor-ribbon .android-ribbon-caption-button { min-height: 48px !important; flex-direction: row; max-width: none; }
+@media (max-width: 439px) {
+  .android-ribbon-content { padding-inline: 1px; gap: 2px; scroll-snap-type: x proximity; }
+  .android-ribbon-group { padding-right: 1px; scroll-snap-align: start; }
+  .android-ribbon-row { gap: 0; }
+  .android-ribbon-row select { width: 134px; }
+  .android-ribbon-group:last-child { padding-right: 0; }
+}

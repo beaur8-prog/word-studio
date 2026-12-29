@@ -9,10 +9,13 @@ const fonts = [['Malgun Gothic', '맑은 고딕'], ['Noto Sans KR', 'Noto Sans K
   ['Arial', 'Arial'], ['Times New Roman', 'Times New Roman'], ['Courier New', 'Courier New']];
 
 /** Desktop-style groups, with touch targets and a collapsible ribbon for phones. */
-export function EditorRibbon({ editor, disabled, onChange, onSave, onTable }: {
-  editor: Editor; disabled: boolean; onChange(): void; onSave(): void; onTable(): void;
+export function EditorRibbon({ shortWindow, editor, disabled, onChange, onSave, onTable }: {
+  shortWindow: boolean; editor: Editor; disabled: boolean; onChange(): void; onSave(): void; onTable(): void;
 }) {
-  const [tab, setTab] = useState<Tab>('home'), [expanded, setExpanded] = useState(true);
+  const [tab, setTab] = useState<Tab>('home');
+  const normal = useState(true);
+  const compact = useState(false);
+  const [expanded, setExpanded] = shortWindow ? compact : normal;
   const id = useId(), tabButtons = useRef(new Map<Tab, HTMLButtonElement>());
   const format = editor.getAttributes('textStyle');
   const size = parseFloat(format.fontSize || '11'), family = format.fontFamily || 'Malgun Gothic';
@@ -60,7 +63,7 @@ export function EditorRibbon({ editor, disabled, onChange, onSave, onTable }: {
         {expanded ? <ChevronUp size={20} /> : <ChevronDown size={20} />}
       </button>
     </div>
-    <div className="android-ribbon-content" id={`${id}-panel`} role="tabpanel" aria-labelledby={`${id}-${tab}`} hidden={!expanded}>
+    <div className="android-ribbon-content" key={tab} id={`${id}-panel`} role="tabpanel" aria-labelledby={`${id}-${tab}`} hidden={!expanded}>
       {tab === 'home' && <>
         {group('글꼴', <><div className="android-ribbon-row">
           <select aria-label="글꼴" value={family} disabled={disabled} onChange={event => act(() => { editor.chain().focus().setFontFamily(event.target.value).run(); })}>

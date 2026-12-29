@@ -330,6 +330,7 @@ function download(blob: Blob, name: string) {
 
 export type AndroidEditorAPI = { getDocument(): StudioDocument; focus(): void; back(): boolean };
 export type AndroidEditorSession = {
+  shortWindow: boolean; ribbonEnd(tab: string, toggle: ReactNode): ReactNode;
   initial: StudioDocument; active: boolean; modes: ReactNode | ((locked: boolean) => ReactNode);
   onReady(api: AndroidEditorAPI | null): void; onDocument(doc: StudioDocument, changed: boolean): void;
   onOpen(): void; onViewer(): void; onPrint(pdf?: boolean): void; onSaved(): void; onBusy?(value: boolean): void; onComposing(value: boolean): void;
@@ -1086,6 +1087,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
   };
   const focusEditor = () => { editor?.commands.focus(undefined, { scrollIntoView: false }); };
   const ribbon = useRibbonNavigation({
+    compact: androidSession?.shortWindow,
     disabled: !!(modal || command || updates.open || failedTransition || printPreview || previewPreparing ||
       hwpFile || busy || fileOperation || (androidSession && !androidSession.active)),
     mac, file: fileMenu, focusEditor, openSearch: openCommands, openFile: toggleFileMenu,
@@ -1419,6 +1421,14 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
   const saveState = disk.active && !saveError
     ? disk.dirty ? (mac ? '수정됨 · ⌘S' : '수정됨 · Ctrl+S') : disk.name ? '저장됨' : saved
     : saved;
+  const ribbonToggle = (
+    <button className="collapse-ribbon"
+      title={(ribbon.temporary ? '리본 메뉴 고정' : '리본 메뉴 접기') + (mac ? ' (⌘F1)' : ' (Ctrl+F1)')}
+      aria-label={ribbon.temporary ? '리본 메뉴 고정' : '리본 메뉴 접기'}
+      onClick={ribbon.toggle}>
+      {ribbon.temporary ? <Pin size={14}/> : <ChevronUp size={15}/>}
+    </button>
+  );
   const margins = pageMargins(page);
   // The gutter belongs to the page layout, not to the editable margins.
   const editableMargins = basePageMargins(page);
@@ -1567,7 +1577,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
           ref={ribbon.bar}
           className={ribbon.temporary ? "ribbon temporary-ribbon" : "ribbon"}
           onClick={e => {
-            if (ribbon.temporary && (e.target as Element).closest('button:not([aria-expanded]):not(.collapse-ribbon)')) {
+            if (ribbon.temporary && (e.target as Element).closest('button:not([aria-expanded]):not(.collapse-ribbon):not([data-ribbon-page])')) {
               ribbon.dismiss();
             }
           }}
@@ -2299,12 +2309,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
               </Group>
             </>
           )}
-          <button className="collapse-ribbon"
-            title={(ribbon.temporary ? '리본 메뉴 고정' : '리본 메뉴 접기') + (mac ? ' (⌘F1)' : ' (Ctrl+F1)')}
-            aria-label={ribbon.temporary ? '리본 메뉴 고정' : '리본 메뉴 접기'}
-            onClick={ribbon.toggle}>
-            {ribbon.temporary ? <Pin size={14}/> : <ChevronUp size={15}/>}
-          </button>
+          {androidSession ? androidSession.ribbonEnd(tab, ribbonToggle) : ribbonToggle}
         </div>
       )}
       <main className="workspace-shell" inert={fileMenu || !!printPreview}>

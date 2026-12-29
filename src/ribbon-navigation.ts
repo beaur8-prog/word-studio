@@ -56,6 +56,7 @@ export function editorShortcut(event: KeyboardEvent, editor: Editor, mac: boolea
 }
 
 type Options = {
+  compact?: boolean;
   disabled: boolean;
   mac: boolean;
   file: boolean;
@@ -66,12 +67,17 @@ type Options = {
 };
 
 export function useRibbonNavigation(options: Options) {
-  const [collapsed, setCollapsed] = useState(false);
+  // A short Android window starts folded. Pinning it must not overwrite
+  // the user's preference for the full-height editor.
+  const normal = useState(false);
+  const compact = useState(true);
+  const [collapsed, setCollapsed] = options.compact ? compact : normal;
   const [temporary, setTemporary] = useState(false);
   const [tips, setTips] = useState(false);
   const nav = useRef<HTMLElement>(null);
   const bar = useRef<HTMLDivElement>(null);
   const dismiss = () => { setTemporary(false); setTips(false); };
+  useEffect(() => { setTemporary(false); }, [options.compact]);
   const toggle = () => {
     dismiss();
     setCollapsed(value => !value);
@@ -81,8 +87,8 @@ export function useRibbonNavigation(options: Options) {
     options.changeTab(name);
     if (collapsed) setTemporary(true);
   };
-  const latest = useRef({ options, choose, temporary, tips });
-  latest.current = { options, choose, temporary, tips };
+  const latest = useRef({ options, choose, temporary, tips, toggle });
+  latest.current = { options, choose, temporary, tips, toggle };
 
   useEffect(() => {
     if (options.file || options.disabled) dismiss();
@@ -105,7 +111,7 @@ export function useRibbonNavigation(options: Options) {
       nav.current.querySelector<HTMLButtonElement>('button.selected-tab[data-ribbon-tab]')?.focus({ preventScroll: true });
     };
     const down = (e: KeyboardEvent) => {
-      const { options, choose, temporary, tips } = latest.current;
+      const { options, choose, temporary, tips, toggle } = latest.current;
       if (e.code === 'AltRight') rightAlt = true;
       if (e.key !== 'Alt' || rightAlt) altAlone = false;
       if (options.disabled || e.defaultPrevented || e.isComposing || e.keyCode === 229 ||
