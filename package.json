@@ -8,6 +8,7 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5191",
     "build": "tsc --noEmit && vite build",
+    "build:android": "tsc --noEmit && vite build --mode android",
     "start": "node scripts/launch.cjs",
     "package:win": "npm run package:win:dir && npm run package:win:setup",
     "package:win:dir": "npm run build && node scripts/package-win.cjs",

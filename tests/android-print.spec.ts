@@ -1,6 +1,8 @@
 import { test, expect, type Page } from '@playwright/test';
 import { Document, Packer, Paragraph, Table, TableRow, TableCell, ImageRun } from 'docx';
 import path from 'node:path';
+test.use({ hasTouch: true, viewport: { width: 412, height: 840 },
+  userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36' });
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64');
 async function start(page:Page,tablet=false){
   if(tablet)await page.setViewportSize({width:1280,height:1000});
@@ -110,4 +112,45 @@ for (const extension of ['hwp', 'hwpx']) test(`tablet keeps the four landscape s
   await dismiss();
   await page.locator('.android-topbar').getByRole('button', { name: '편집 모드', exact: true }).click();
   expect(await inspect()).toEqual(before);
+});
+
+test('standalone Android print pages reuse bundled faces without copying arbitrary document fonts', async ({ page, context }) => {
+  test.skip(process.platform === 'win32' && !test.info().config.metadata.androidBuild,
+    'Windows desktop excludes the Android assets. Run test:android-ui for the Android build.');
+  await page.addInitScript(() => {
+    const NativeFace = window.FontFace;
+    window.FontFace = class extends NativeFace {
+      constructor(family: string, source: string | BufferSource, options?: FontFaceDescriptors) {
+        if (typeof source === 'string' && source.startsWith('local(')) source = 'local("QA missing face")';
+        super(family, source, options);
+      }
+    };
+  });
+  await start(page);
+  await docx(page);
+  await page.evaluate(() => document.fonts.add(new FontFace('Untrusted', 'url("/unrelated.woff2")')));
+  await page.getByRole('button', { name: '문서 메뉴', exact: true }).click();
+  await page.getByRole('button', { name: '인쇄·PDF 저장', exact: true }).click();
+  const { html } = await jobs(page, 1);
+  expect(html).not.toContain('unrelated.woff2');
+  await finish(page);
+  const paper = await context.newPage();
+  await paper.route('**/print-test.html', route => route.fulfill({ contentType: 'text/html', body: html }));
+  await paper.goto('/print-test.html');
+  await paper.emulateMedia({ media: 'print' });
+  const metrics = await paper.evaluate(async () => {
+    const ctx = document.createElement('canvas').getContext('2d')!;
+    const result = [];
+    for (const name of ['Calibri', 'Calibri Light', 'Candara', 'Gill Sans MT', 'Century Gothic']) {
+      for (const style of ['', 'bold', 'italic', 'bold italic']) {
+        ctx.font = style + ' 2048px "' + name + '"';
+        const loaded = await document.fonts.load(ctx.font, 'Ab');
+        if (loaded.length !== 1 || loaded[0].status !== 'loaded') throw Error(name + ' ' + style);
+        if (!style && result.length < 3) result.push(ctx.measureText(' ').width);
+      }
+    }
+    return result;
+  });
+  expect(metrics).toEqual([463, 463, 444]);
+  await paper.close();
 });

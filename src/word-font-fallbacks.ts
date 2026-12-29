@@ -34,20 +34,21 @@ const families: readonly FontFallbackFamily[] = [{
   ],
 }];
 
-function isMacRenderer() {
-  return window.wordDesktop ? window.wordDesktop.platform === 'darwin' : /^Mac/.test(navigator.platform);
+function isCompatRenderer() {
+  if (window.wordDesktop) return ['darwin', 'linux'].includes(window.wordDesktop.platform);
+  return /^(Mac|Linux)/.test(navigator.platform) || /\bAndroid\b/i.test(navigator.userAgent);
 }
 
-// These aliases are for Mac display and print only. Each cut probes its own
+// These aliases are for display and print only. Each cut probes its own
 // full and PostScript names before falling back to a bundled Latin subset.
-function macLatinProfiles(): FontFallbackFamily[] {
+function officeLatinProfiles(): FontFallbackFamily[] {
   const asset = (name: string) => new URL('latin/' + name + '.woff2', document.baseURI).href;
-  const regular = asset('carlito-latin-400-normal');
-  const bold = asset('carlito-latin-700-normal');
-  const italic = asset('carlito-latin-400-italic');
-  const boldItalic = asset('carlito-latin-700-italic');
+  const regular = asset('studio-plain-400-normal');
+  const bold = asset('studio-plain-700-normal');
+  const italic = asset('studio-plain-400-italic');
+  const boldItalic = asset('studio-plain-700-italic');
   // The two upright Leaf cuts and regular Book have adjusted advances.
-  // Reuse Carlito for other cuts without measured spacing.
+  // Reuse Studio Plain for other cuts without measured spacing.
   const profile = (family: string, normalUrl: string, boldUrl: string): FontFallbackFamily => {
     const ps = family.replace(/ /g, '');
     const regularNames = [...new Set([family, ps, family.replace(' ', '-'), family + ' Regular', ps + '-Regular'])];
@@ -83,7 +84,7 @@ const gillSans: RegularFontFallbackFamily = {
   // Keep the native MT probes on every platform. On a Mac without MT the
   // local Gill Sans pair leaves bold table runs in Times. Skip that partial
   // alias and use all four Studio Humanist cuts together instead.
-  faces: typeof window !== 'undefined' && import.meta.env.STUDIO_MAC_FONTS && isMacRenderer() ? [] : [
+  faces: typeof window !== 'undefined' && import.meta.env.STUDIO_COMPAT_FONTS && isCompatRenderer() ? [] : [
     { style: 'normal', source: 'local("GillSans")', ascent: '92.919921875%', descent: '23.046875%', unicodeRange: 'U+20-024F,U+2000-206F' },
     { style: 'italic', source: 'local("GillSans-Italic")', ascent: '92.919921875%', descent: '23.046875%', unicodeRange: 'U+20-024F,U+2000-206F' },
   ],
@@ -94,6 +95,26 @@ const registeredRegularFamilies = new Map<string, FontFace[]>();
 // Native faces and unrelated web fonts keep their existing normal line boxes.
 const metricFaces = new Map<FontFace, { family: string; weight: string; style: string; ratio: number; bodyRatio?: number }>();
 export const wordFontMetricsChanged = 'studio-word-font-metrics-changed';
+
+// The print WebView receives HTML, not the editor's FontFaceSet. Only record
+// built-in profiles, never document fonts, caller-provided URLs or probe faces.
+let printSources: Map<FontFace, string> | undefined;
+
+export function enableAndroidPrintFonts() {
+  printSources ??= new Map();
+}
+
+export function androidPrintFontCSS() {
+  if (!printSources) return '';
+  const rules = [];
+  for (const [face, source] of printSources) {
+    if (!document.fonts.has(face) || face.status === 'error') continue;
+    rules.push(`@font-face{font-family:${JSON.stringify(face.family.replace(/["']/g, ''))};src:${source};` +
+      `font-weight:${face.weight};font-style:${face.style};unicode-range:${face.unicodeRange};` +
+      `ascent-override:${face.ascentOverride};descent-override:${face.descentOverride};line-gap-override:${face.lineGapOverride}}`);
+  }
+  return rules.join('\n').replaceAll('<', '%3C');
+}
 
 let calibriSpaceProbe: CanvasRenderingContext2D | null = null;
 // The local-face probe outranks a system alias returned for a missing family.
@@ -249,6 +270,9 @@ async function initializeGillSans(changed: () => void) {
       document.fonts.add(face);
       metricFaces.set(face, { family: key, weight: face.weight, style: face.style, ratio: 2375 / 2048 });
     }
+    if (import.meta.env.STUDIO_COMPAT_FONTS && printSources) {
+      faces.forEach((face, i) => printSources?.set(face, `url(${JSON.stringify(sources[i][2])})`));
+    }
     registeredRegularFamilies.set(key, faces);
     changed();
   } catch { /* A missing optional font does not prevent opening a document. */ }
@@ -306,8 +330,8 @@ async function initializeNativeKoreanSerif(changed: () => void) {
 export async function initializeWordFontFallbacks(profiles: readonly FontFallbackFamily[] = families) {
   let released = false;
   const changed = () => { if (released) document.dispatchEvent(new Event(wordFontMetricsChanged)); };
-  const mac = import.meta.env.STUDIO_MAC_FONTS && profiles === families && isMacRenderer();
-  const initialized = Promise.all([...(mac ? profiles.concat(macLatinProfiles()) : profiles).flatMap(profile => profile.faces.map(async face => {
+  const compat = import.meta.env.STUDIO_COMPAT_FONTS && profiles === families && (printSources !== undefined || isCompatRenderer());
+  const initialized = Promise.all([...(compat ? profiles.concat(officeLatinProfiles()) : profiles).flatMap(profile => profile.faces.map(async face => {
     const descriptor = { weight: face.weight, style: face.style };
     try {
       // FontFaceSet.check() also succeeds for a missing system family. Loading
@@ -318,13 +342,15 @@ export async function initializeWordFontFallbacks(profiles: readonly FontFallbac
       // A CSS family with only a missing bold face would otherwise shadow its
       // installed regular sibling. Register the unchanged native face too.
       document.fonts.add(native); changed();
+      if (import.meta.env.STUDIO_COMPAT_FONTS && compat && printSources)
+        printSources.set(native, face.names.map(name => `local(${JSON.stringify(name)})`).join(','));
     } catch {
       try {
         const fallback = new FontFace(profile.family, `url(${JSON.stringify(face.url)})`, {
           ...descriptor, display: 'swap', ascentOverride: face.ascent,
           descentOverride: face.descent, lineGapOverride: '0%',
         });
-        if (import.meta.env.STUDIO_MAC_FONTS && profile.unicodeRange) fallback.unicodeRange = profile.unicodeRange;
+        if (import.meta.env.STUDIO_COMPAT_FONTS && profile.unicodeRange) fallback.unicodeRange = profile.unicodeRange;
         // Register before the editor mounts, but download only if used. The
         // existing loadingdone handlers remeasure lines and page furniture.
         metricFaces.set(fallback, { family: profile.family.toLowerCase(), weight: face.weight, style: face.style,
@@ -333,10 +359,12 @@ export async function initializeWordFontFallbacks(profiles: readonly FontFallbac
           // across all four cuts. Use this only for the bundled profile.
           bodyRatio: profile.wordBodyStrut ? Math.max(...profile.faces.map(f => (parseFloat(f.ascent) + parseFloat(f.descent)) / 100)) : undefined });
         document.fonts.add(fallback); changed();
+        if (import.meta.env.STUDIO_COMPAT_FONTS && compat && printSources)
+          printSources.set(fallback, `url(${JSON.stringify(face.url)})`);
       } catch { /* An optional font cannot prevent opening or recovering documents. */ }
     }
   })), ...(profiles === families ? [initializeNativeKoreanSerif(changed), initializeNarrowKoreanGothic(changed),
-    mac ? undefined : initializeCalibriSpaceProbe(changed), initializeGillSans(changed)] : [])]);
+    compat ? undefined : initializeCalibriSpaceProbe(changed), initializeGillSans(changed)] : [])]);
   // A stalled optional local-font probe must not leave the startup window
   // blank. Late results still register and notify the measurement owners.
   let timer: ReturnType<typeof setTimeout> | undefined;

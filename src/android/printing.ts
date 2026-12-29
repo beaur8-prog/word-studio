@@ -5,6 +5,7 @@ import { withoutEditorReflow } from '../editor-layout-task';
 import type { StudioDocument } from '../types';
 import { wordLayoutOptions } from '../word-trailing-spaces';
 import { androidServices, type AndroidPrintDocument, type AndroidPrintResult } from './platform';
+import { androidPrintFontCSS } from '../word-font-fallbacks';
 
 export const ANDROID_PRINT_HELP = '시스템 인쇄창에서 프린터 또는 PDF로 저장을 선택하세요. 용지 크기와 방향도 그 창에서 설정합니다.';
 const LIMIT = 128 * 1024 * 1024;
@@ -58,7 +59,7 @@ export async function prepareAndroidPrintPages(pages: readonly HTMLElement[], ti
   signal?.throwIfAborted();
   const styles = [...document.head.querySelectorAll<HTMLStyleElement | HTMLLinkElement>('style,link[rel="stylesheet"]')].filter(node => !(node instanceof HTMLLinkElement) || new URL(node.href).origin === location.origin).map(node => node.outerHTML).join('\n');
   const css = `@page{size:auto!important;margin:0!important}html,body{margin:0!important;padding:0!important;background:white!important;color:#242932!important;overflow:visible!important}body .android-print-layout{position:static!important;margin:0!important;padding:0!important;visibility:visible!important;overflow:visible!important}.android-print-sheet{position:relative;overflow:hidden;box-sizing:border-box;break-after:page;page-break-after:always}.android-print-sheet:last-child{break-after:auto;page-break-after:auto}.android-print-source{position:absolute!important;margin:0!important;box-shadow:none!important;break-after:auto!important;page-break-after:auto!important;page:auto!important;transform-origin:top left!important;-webkit-print-color-adjust:exact;print-color-adjust:exact}.android-print-source *{-webkit-print-color-adjust:exact;print-color-adjust:exact}`;
-  const html = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><base href="${escape(document.baseURI)}"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' ${escape(location.origin)}; font-src data: ${escape(location.origin)}; img-src data: ${escape(location.origin)}; script-src 'none'; base-uri ${escape(location.origin)}; form-action 'none'"><title>${escape(title)}</title>${styles}<style>${css}</style></head><body class="studio-printing">${root.outerHTML}</body></html>`;
+  const html = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><base href="${escape(document.baseURI)}"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' ${escape(location.origin)}; font-src data: ${escape(location.origin)}; img-src data: ${escape(location.origin)}; script-src 'none'; base-uri ${escape(location.origin)}; form-action 'none'"><title>${escape(title)}</title>${styles}<style>${import.meta.env.STUDIO_COMPAT_FONTS ? androidPrintFontCSS() : ''}${css}</style></head><body class="studio-printing">${root.outerHTML}</body></html>`;
   const data = new TextEncoder().encode(html); if (data.byteLength > LIMIT) throw new Error('인쇄 데이터가 128 MiB를 넘습니다. 문서를 나눠 인쇄하세요.');
   return { name: `${title.replace(/[<>:"/\\|?*]/g, '-') || '문서'}.html`, type: 'text/html', data, pageWidthMils: Math.round(first.width / 96 * 1000), pageHeightMils: Math.round(first.height / 96 * 1000), pages: pages.length };
 }

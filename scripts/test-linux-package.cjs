@@ -37,6 +37,17 @@ async function test() {
     assert.equal(await hash(path.join(app, 'resources/app.asar')), metadata.appAsarSHA256);
     assert.equal(JSON.parse(asar.extractFile(path.join(app, 'resources/app.asar'), 'package.json')).version, version);
     assert.equal(asar.listPackage(path.join(app, 'resources/app.asar')).some(name => /^\/node_modules(?:\/|$)/.test(name)), false, 'The installed app must use bundled assets without duplicate dependency sources');
+    const archive = path.join(app, 'resources/app.asar');
+    const latin = require('../src/assets/fonts/SOURCES.json').filter(row => row.file.startsWith('compat/latin/'));
+    assert.equal(latin.length, 7);
+    for (const row of latin) {
+      const bytes = asar.extractFile(archive, row.file.replace('compat/', 'dist/'));
+      assert.equal(createHash('sha256').update(bytes).digest('hex'), row.sha256, row.file);
+    }
+    assert.deepEqual(asar.extractFile(archive, 'dist/latin/Carlito-OFL.txt'),
+      await fs.readFile(path.join(root, latin[0].licenseFile)));
+    assert.equal(asar.listPackage(archive).some(name => /^\/dist\/assets\/noto-(sans|serif)-kr-.*\.woff$/.test(name)), false);
+    report.latinFontFiles = latin.length;
     const entry = await fs.readFile(desktop, 'utf8');
     assert.match(entry, /^Name=Word Studio$/m);
     assert.match(entry, /^StartupWMClass=local\.wordstudio\.app$/m);

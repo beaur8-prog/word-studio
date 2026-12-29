@@ -136,8 +136,8 @@ test('an optional stalled local font probe cannot keep startup waiting indefinit
  await expect(page.getByRole('textbox',{name:'문서 편집 영역',exact:true})).toBeVisible();
 });
 
-test('the partial Gill Sans policy preserves local regular and italic widths outside the Mac path',async({page})=>{
- await page.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'Linux x86_64' }));
+test('the partial Gill Sans policy preserves local regular and italic widths outside the bundled Latin path',async({page})=>{
+ await page.addInitScript(() => Object.defineProperty(navigator, 'platform', { value: 'FreeBSD' }));
  await page.goto('/');await page.getByRole('textbox',{name:'문서 편집 영역',exact:true}).waitFor();
  const value=await page.evaluate(async()=>{
   for(const name of ['Gill Sans MT','GillSansMT','GillSansMT-Bold','GillSansMT-Italic','GillSansMT-BoldItalic'])try{await new FontFace('Original Gill check',`local(${JSON.stringify(name)})`).load();return{skip:'Original Gill Sans MT is installed'};}catch{}
@@ -258,8 +258,9 @@ test('Windows keeps its own Latin fonts even when the host lacks Office fonts', 
   expect(requests).toEqual([]);
 });
 
-test('Mac uses Latin-only Office substitutes with the measured space and line advances', async ({ page }) => {
-  test.skip(process.platform !== 'darwin', 'Only the Mac build carries the font files');
+for (const platform of ['MacIntel', 'Linux x86_64']) test(`${platform} uses Latin-only Office substitutes with the measured space and line advances`, async ({ page }) => {
+  test.skip(process.platform === 'win32', 'The Windows desktop build excludes the font files');
+  await page.addInitScript(value => Object.defineProperty(navigator, 'platform', { value }), platform);
   await page.addInitScript(() => {
     // Ignore local Office installations so the missing-family test is deterministic.
     const NativeFace = window.FontFace;

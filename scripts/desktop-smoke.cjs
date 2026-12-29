@@ -56,6 +56,24 @@ async function run() {
       await expect(window.getByRole('toolbar', { name: '홈 도구' })).toBeVisible();
     }
     await window.locator('.tiptap[role="textbox"]').fill('FORMAT SAVE ROUNDTRIP 형식 저장 확인');
+    if (process.platform === 'linux' && packaged && process.env.CI === 'true') {
+      // The clean Ubuntu package runners have no Office installation.
+      const metrics = await window.evaluate(async () => {
+        const ctx = document.createElement('canvas').getContext('2d');
+        const rows = [];
+        for (const family of ['Calibri', 'Calibri Light', 'Candara']) {
+          for (const style of ['', 'bold', 'italic', 'bold italic']) {
+            ctx.font = style + ' 2048px "' + family + '"';
+            const faces = await document.fonts.load(ctx.font, 'Aa');
+            if (faces.length !== 1 || faces[0].status !== 'loaded') throw Error(family + ' ' + style);
+            if (!style) rows.push([family, ctx.measureText(' ').width, (await document.fonts.load(ctx.font, '한글')).length]);
+          }
+        }
+        return rows;
+      });
+      console.log('Installed Linux Latin faces', JSON.stringify(metrics));
+      assert.deepEqual(metrics, [['Calibri', 463, 0], ['Calibri Light', 463, 0], ['Candara', 444, 0]]);
+    }
     const docxCopy = path.join(directory, 'word-compatible.docx');
     const editingCopy = path.join(directory, 'editing-copy.docx');
     await app.evaluate(({ dialog }, paths) => {

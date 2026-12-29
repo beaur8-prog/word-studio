@@ -46,7 +46,9 @@ test('bundled licensed fonts contain every Unicode glyph used by the five legacy
       assert.ok(companion.includes('The LaTeX Project Public License') && companion.includes('1.3c'));
     }
     // Latin WOFF2 substitutes do not participate in the symbol cmap union.
-    if (source.file.startsWith('mac/latin/')) {
+    if (source.file.startsWith('compat/latin/')) {
+      assert.match(source.file, /\/studio-(plain|leaf|book)-.*\.woff2$/);
+      assert.ok(license.includes('Reserved Font Name "Carlito"'));
       assert.equal(buffer.toString('ascii',0,4),'wOF2');
       assert.equal(buffer.readUInt32BE(8),buffer.length);
       continue;

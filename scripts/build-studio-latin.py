@@ -1,7 +1,9 @@
-"""Rebuild the renamed OFL Latin faces from the checked-in Carlito subsets.
+"""Rebuild the renamed OFL Latin faces from the checked-in Studio Plain cuts.
 Run with fonttools[woff]==4.69.1 and brotli==1.2.1. No installed fonts needed.
 """
+import argparse
 import hashlib
+import json
 from pathlib import Path
 import unicodedata
 
@@ -11,7 +13,7 @@ from fontTools.pens.transformPen import TransformPen
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib import TTFont
 
-ROOT = Path(__file__).resolve().parents[1] / "src/assets/fonts/mac/latin"
+ROOT = Path(__file__).resolve().parents[1] / "src/assets/fonts/compat/latin"
 # Public practice DOCX print advances in 2048 units/em, rounded from the
 # median per character. Unobserved letters keep the OFL source's metrics.
 LEAF = {
@@ -40,8 +42,30 @@ BOOK = {
 }
 
 
+def build_plain(directory):
+    """Rename upstream subsets to respect the Reserved Font Name."""
+    manifest = json.loads((ROOT.parents[1] / "SOURCES.json").read_text())
+    for entry in manifest:
+        if not entry["file"].startswith("compat/latin/studio-plain-"):
+            continue
+        source = directory / entry["input"]
+        if hashlib.sha256(source.read_bytes()).hexdigest() != entry["inputSha256"]:
+            raise ValueError(f"Unexpected upstream file: {source}")
+        font = TTFont(source, recalcTimestamp=False)
+        names = font["name"]
+        cut = names.getDebugName(2)
+        ps = "StudioPlain-" + cut.replace(" ", "")
+        names.names = [r for r in names.names if r.nameID in (0, 5, 13, 14)]
+        for key, value in {1: "Studio Plain", 2: cut, 3: "Studio Plain;" + ps,
+                           4: "Studio Plain " + cut, 6: ps, 10: "Latin subset derived from Carlito."}.items():
+            names.setName(value, key, 3, 1, 0x409)
+        output = ROOT / Path(entry["file"]).name
+        font.save(output)
+        print(output.name, hashlib.sha256(output.read_bytes()).hexdigest())
+
+
 def build(family, weight, advances):
-    source = ROOT / f"carlito-latin-{weight}-normal.woff2"
+    source = ROOT / f"studio-plain-{weight}-normal.woff2"
     font = TTFont(source, recalcTimestamp=False)
     assert font["head"].unitsPerEm == 2048
     options = subset.Options()
@@ -87,6 +111,11 @@ def build(family, weight, advances):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--source", type=Path, help="files directory of @fontsource/carlito 6.0.1")
+    args = parser.parse_args()
+    if args.source:
+        build_plain(args.source)
     build("Studio Leaf", 400, LEAF)
     build("Studio Leaf", 700, LEAF_BOLD)
     build("Studio Book", 400, BOOK)

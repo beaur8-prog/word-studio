@@ -122,62 +122,74 @@
     "build": "scripts/build-studio-humanist.py"
   },
   {
-    "file": "mac/latin/carlito-latin-400-italic.woff2",
+    "file": "compat/latin/studio-plain-400-italic.woff2",
     "source": "https://www.npmjs.com/package/@fontsource/carlito/v/6.0.1",
-    "sha256": "a96af779d09cf13f036a805b43973a197139ab4678149067a1ce28b2ea957b49",
+    "sha256": "f21d257af395e2a75d212ed70a6104650e410c96ac3808a7b3a95cc0bcc202de",
     "license": "SIL Open Font License 1.1",
-    "licenseFile": "src/assets/fonts/mac/latin/Carlito-OFL.txt",
-    "use": "Unmodified Latin WOFF2 cut for missing macOS faces."
+    "licenseFile": "src/assets/fonts/compat/latin/Carlito-OFL.txt",
+    "use": "Renamed Latin subset for missing Office faces on macOS, Linux and Android. Original advances and outlines.",
+    "input": "carlito-latin-400-italic.woff2",
+    "inputSha256": "a96af779d09cf13f036a805b43973a197139ab4678149067a1ce28b2ea957b49",
+    "build": "scripts/build-studio-latin.py --source <files>"
   },
   {
-    "file": "mac/latin/carlito-latin-400-normal.woff2",
+    "file": "compat/latin/studio-plain-400-normal.woff2",
     "source": "https://www.npmjs.com/package/@fontsource/carlito/v/6.0.1",
-    "sha256": "6dd0ce9ce6be98ddbc129087e566d5f8bf952622034ad44e3d18fef59c2d2e38",
+    "sha256": "6df0c3f82eda63d439f0d418a1942460baaabd051f1dfbb4851f1b3e036548dc",
     "license": "SIL Open Font License 1.1",
-    "licenseFile": "src/assets/fonts/mac/latin/Carlito-OFL.txt",
-    "use": "Unmodified Latin WOFF2 cut for missing macOS faces."
+    "licenseFile": "src/assets/fonts/compat/latin/Carlito-OFL.txt",
+    "use": "Renamed Latin subset for missing Office faces on macOS, Linux and Android. Original advances and outlines.",
+    "input": "carlito-latin-400-normal.woff2",
+    "inputSha256": "6dd0ce9ce6be98ddbc129087e566d5f8bf952622034ad44e3d18fef59c2d2e38",
+    "build": "scripts/build-studio-latin.py --source <files>"
   },
   {
-    "file": "mac/latin/carlito-latin-700-italic.woff2",
+    "file": "compat/latin/studio-plain-700-italic.woff2",
     "source": "https://www.npmjs.com/package/@fontsource/carlito/v/6.0.1",
-    "sha256": "9e9083b1f103d7179e8f26f6ac6aaae7eaaa433440ae7b0d22381724ca57d251",
+    "sha256": "95149173035e5c5bc300370b6d1f9f392f9152f947cf6a837c4f55df26e71baf",
     "license": "SIL Open Font License 1.1",
-    "licenseFile": "src/assets/fonts/mac/latin/Carlito-OFL.txt",
-    "use": "Unmodified Latin WOFF2 cut for missing macOS faces."
+    "licenseFile": "src/assets/fonts/compat/latin/Carlito-OFL.txt",
+    "use": "Renamed Latin subset for missing Office faces on macOS, Linux and Android. Original advances and outlines.",
+    "input": "carlito-latin-700-italic.woff2",
+    "inputSha256": "9e9083b1f103d7179e8f26f6ac6aaae7eaaa433440ae7b0d22381724ca57d251",
+    "build": "scripts/build-studio-latin.py --source <files>"
   },
   {
-    "file": "mac/latin/carlito-latin-700-normal.woff2",
+    "file": "compat/latin/studio-plain-700-normal.woff2",
     "source": "https://www.npmjs.com/package/@fontsource/carlito/v/6.0.1",
-    "sha256": "6a1a91c76b1834bcf97e03657376e7e89395201909c2ad8221d2f2ab9c3ba475",
+    "sha256": "224958f43206c761151220b0e81d5dc0daffc580d6d18c42b3b9df30c0ed487d",
     "license": "SIL Open Font License 1.1",
-    "licenseFile": "src/assets/fonts/mac/latin/Carlito-OFL.txt",
-    "use": "Unmodified Latin WOFF2 cut for missing macOS faces."
+    "licenseFile": "src/assets/fonts/compat/latin/Carlito-OFL.txt",
+    "use": "Renamed Latin subset for missing Office faces on macOS, Linux and Android. Original advances and outlines.",
+    "input": "carlito-latin-700-normal.woff2",
+    "inputSha256": "6a1a91c76b1834bcf97e03657376e7e89395201909c2ad8221d2f2ab9c3ba475",
+    "build": "scripts/build-studio-latin.py --source <files>"
   },
   {
-    "file": "mac/latin/studio-book-regular.woff2",
+    "file": "compat/latin/studio-book-regular.woff2",
     "source": "https://www.npmjs.com/package/@fontsource/carlito/v/6.0.1",
     "sha256": "e6c1c3def34498c665e3761ba72207e229a21d602aa5c3040375f2d2ae016949",
     "license": "SIL Open Font License 1.1",
-    "licenseFile": "src/assets/fonts/mac/latin/Carlito-OFL.txt",
+    "licenseFile": "src/assets/fonts/compat/latin/Carlito-OFL.txt",
     "build": "scripts/build-studio-latin.py",
-    "use": "Renamed Carlito derivative with adjusted Latin advances for Calibri Light on macOS."
+    "use": "Renamed Carlito derivative with adjusted Latin advances for Calibri Light on macOS, Linux and Android."
   },
   {
-    "file": "mac/latin/studio-leaf-bold.woff2",
+    "file": "compat/latin/studio-leaf-bold.woff2",
     "source": "https://www.npmjs.com/package/@fontsource/carlito/v/6.0.1",
     "sha256": "8d4820938d574cb552342bbf24b0240d65eb4ce870879e74854dab5671767cfe",
     "license": "SIL Open Font License 1.1",
-    "licenseFile": "src/assets/fonts/mac/latin/Carlito-OFL.txt",
+    "licenseFile": "src/assets/fonts/compat/latin/Carlito-OFL.txt",
     "build": "scripts/build-studio-latin.py",
-    "use": "Renamed Carlito derivative with adjusted Latin advances for Candara on macOS."
+    "use": "Renamed Carlito derivative with adjusted Latin advances for Candara on macOS, Linux and Android."
   },
   {
-    "file": "mac/latin/studio-leaf-regular.woff2",
+    "file": "compat/latin/studio-leaf-regular.woff2",
     "source": "https://www.npmjs.com/package/@fontsource/carlito/v/6.0.1",
     "sha256": "e15887b436a51af1a261145c68e13177c879400309694341a6c3b3441e3a7148",
     "license": "SIL Open Font License 1.1",
-    "licenseFile": "src/assets/fonts/mac/latin/Carlito-OFL.txt",
+    "licenseFile": "src/assets/fonts/compat/latin/Carlito-OFL.txt",
     "build": "scripts/build-studio-latin.py",
-    "use": "Renamed Carlito derivative with adjusted Latin advances for Candara on macOS."
+    "use": "Renamed Carlito derivative with adjusted Latin advances for Candara on macOS, Linux and Android."
   }
 ]

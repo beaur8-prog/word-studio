@@ -22,8 +22,8 @@ function fixtureSource(scenario: Scenario) {
 
 async function emulateMatchingCalibriFallback(page: Page) {
   await page.addInitScript(({ probeFamily, faceAsset }) => {
-    // Exercise the legacy probe on a platform without bundled Mac faces.
-    Object.defineProperty(navigator, 'platform', { value: 'Linux x86_64' });
+    // Exercise the legacy probe on a platform without bundled Latin faces.
+    Object.defineProperty(navigator, 'platform', { value: 'FreeBSD' });
     const BrowserFontFace = window.FontFace;
     window.FontFace = class extends BrowserFontFace {
       constructor(family: string, source: string | BufferSource, options?: FontFaceDescriptors) {
