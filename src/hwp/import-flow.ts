@@ -432,6 +432,9 @@ function measuredTopSpacers(blocks: HTMLElement[], boxes: (HwpFlowBox | undefine
   const first = boxes[start], prior = boxes[start - 1];
   if (!first || !prior || prior.page + 1 !== first.page || Math.abs(first.y - first.top) > .15 ||
       Math.abs(prior.body - first.body) > .2 || !(prior.height > 0)) return false;
+  // A blank line at the bottom has its own, stricter fit test. Without
+  // measured ink or a block here the two empty lines cannot prove a cut.
+  if (!prior.lines && !prior.width && blocks[start - 1].tagName === 'P') return false;
   let y = first.top;
   for (let i = start; i < blocks.length; ++i) {
     const p = blocks[i], box = boxes[i];
