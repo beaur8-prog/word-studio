@@ -14,6 +14,7 @@ import { layoutHwpRelatedTables } from './hwp-related-table-print';
 import { layoutHwpContainerTerminal } from './hwp-container-terminal';
 import { printedHwpContainerHeight, reserveHwpInlineStrokes } from './hwp-row-reserve';
 import { authoredMergedCuts, measuredMergedCut, visibleMergedCut } from './hwp-merged-overhang';
+import { measuredRowStarts } from './hwp-flow-starts';
 import { activeHwpTableOverhang, firstTableOverhang, matchesHwpTableFragment, nativeOverhangOriginAttribute, parseHwpTableContinuation, visibleHwpTableOverhang } from './hwp-table-continuation';
 import { hwpKeptTablePage, hwpTableTopGap } from './table-anchor-data';
 import { layoutHwpRepeatedHeaderEdge, layoutHwpCenteredTableBorders, tableBorderFits } from './hwp-centered-table-borders';
@@ -564,12 +565,19 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
     const cellFlow = !firstFragment && table.querySelector(':scope > colgroup > col')
       ? (fixedGrid ? 'reopened-grid' : 'split-row-end') : undefined;
     table.remove();
+    const rawGrid = table.dataset.hwpFlowGrid;
     wordLayout.captureHwpTable?.(table);
     const rows = Array.from(table.rows);
     const rowIndices = firstFragment?.rows === rows.length ? new WeakMap(rows.map((row, index) => [row, index])) : undefined;
     let nextFragment = false, finishedFirstFragment = false;
     const headers: HTMLTableRowElement[] = [];
     while (rows.length && rows[0].cells.length > 0 && [...rows[0].cells].every(cell => cell.tagName === 'TH')) headers.push(rows.shift()!);
+    const starts = rawGrid && authoredContinuation ? measuredRowStarts(rawGrid, authoredContinuation,
+      rows.length + headers.length, headers.length, content.clientWidth, content.clientHeight) : undefined;
+    // Only original rows can start a measured page. The mutable rows array
+    // can grow as one source row is broken into several fragments.
+    const startsByRow = starts && new WeakMap([...starts].map(([row, page]) => [rows[row - headers.length], page]));
+    let firstTablePage = pageNumber;
     if (!headers.length && table.dataset.hwpTableTopGap) {
       delete table.dataset.hwpTableTopGap;
       table.style.removeProperty('margin-top');
@@ -649,7 +657,8 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
       // The preceding complete row group has settled. Never suspend the
       // probing, rollback or continuation of a protected merge halfway.
       if (wordLayout.interactive) yield;
-      if (protectedStarts.has(rows[i])) openContinuation(i);
+      if (protectedStarts.has(rows[i]) ||
+          (bodyRows && startsByRow?.get(rows[i]) === pageNumber + 1 - firstTablePage)) openContinuation(i);
       let end = i + 1;
       for (let j = i; j < end; j++) for (const cell of rows[j].cells) end = Math.min(rows.length, Math.max(end, j + cell.rowSpan));
       const originals = rows.slice(i, end);
@@ -795,6 +804,7 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
         if (!groupFits) { split(); groupFits = fits(); }
       }
       if (!groupFits) scaleOversized(part.table);
+      if (!i) firstTablePage = pageNumber;
       bodyRows += group.length; i = end;
     }
   }

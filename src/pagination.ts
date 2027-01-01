@@ -1,3 +1,5 @@
+import { measuredRowStarts } from './hwp-flow-starts';
+import { parseHwpTableContinuation } from './hwp-table-continuation';
 import { dispatchLayoutDecorations } from './editor-layout-decorations';
 import { alignHwpMeasuredGrid } from './hwp-measured-grid';
 import { layoutWordAutoFitTables } from './word-table-autofit';
@@ -28,7 +30,7 @@ import { canHideEmptyPageLine, hiddenEmptyLineClass } from './page-empty-lines';
 
 const key = new PluginKey('studioPagination');
 type RepeatingHeader = { table: HTMLTableElement; rows: HTMLTableRowElement[]; height: number; topGap: number };
-type Piece = { pos: number; end: number; top: number; height: number; columns?: number; columnFlow?: boolean; cellRow?: HTMLTableRowElement; listItem?: PMNode; mergedRows?: HTMLTableRowElement[]; explicit?: 'pageBreak' | 'sectionBreak'; breakType?: string; empty?: boolean; references?: { id: string; offset: number }[]; header?: RepeatingHeader; protectedHeader?: RepeatingHeader; protectedRows?: boolean; tableTop?: number };
+type Piece = { pos: number; end: number; top: number; height: number; columns?: number; columnFlow?: boolean; cellRow?: HTMLTableRowElement; listItem?: PMNode; mergedRows?: HTMLTableRowElement[]; explicit?: 'pageBreak' | 'sectionBreak'; breakType?: string; empty?: boolean; references?: { id: string; offset: number }[]; header?: RepeatingHeader; protectedHeader?: RepeatingHeader; protectedRows?: boolean; tableTop?: number; tableStart?: number };
 
 /** Printed continuations have a new table edge. Measuring only the original
  * header rows omits its collapsed half border and can admit an extra line. */
@@ -134,6 +136,13 @@ function pieces(view: EditorView, usableHeight: number, scale: number, removed: 
       height: rect(rows[headerEnd - 1].dom).top + rect(rows[headerEnd - 1].dom).height - rect(rows[0].dom).top,
       topGap: hwpTableTopGap(table?.dataset.hwpTableTopGap) ?? 0,
     } : undefined;
+    let starts: ReadonlyMap<number, number> | undefined;
+    if (header && node.attrs.hwpFlowGrid && node.attrs.hwpTableContinuation) {
+      const css = getComputedStyle(domRoot);
+      const width = domRoot.clientWidth - (parseFloat(css.paddingLeft) || 0) - (parseFloat(css.paddingRight) || 0);
+      starts = measuredRowStarts(node.attrs.hwpFlowGrid, parseHwpTableContinuation(node.attrs.hwpTableContinuation),
+        rows.length, headerEnd, width, usableHeight);
+    }
     const headerHeights = new Map<string, number>();
     const headerFor = (row: HTMLTableRowElement) => {
       if (!header) return undefined;
@@ -187,7 +196,7 @@ function pieces(view: EditorView, usableHeight: number, scale: number, removed: 
         const protectedHeader = i === 0 && header && protectedRows ? headerFor(rows[headerEnd].dom as HTMLTableRowElement) : undefined;
         result.push({ pos: row.pos, end: rows[end - 1].pos + rows[end - 1].node.nodeSize, top: first.top, height, columns, cellRow,
           header: i >= headerEnd ? headerFor(row.dom as HTMLTableRowElement) : undefined,
-          protectedHeader, protectedRows, tableTop: rect(rows[0].dom).top, mergedRows });
+          protectedHeader, protectedRows, tableTop: rect(rows[0].dom).top, tableStart: starts?.get(i), mergedRows });
       }
       i = end;
     }
@@ -317,6 +326,24 @@ export const Pagination = Extension.create({
                 }
                 return header.height + header.topGap;
               };
+              const insertGap = (piece: Piece, measured: number, tableEdge = 0) => {
+                // At large page offsets the transformed DOM rectangles can
+                // alternate by one CSS layout unit after each redraw. Reuse
+                // only an unchanged document's gap, including it in extra so
+                // rounding at one boundary cannot drift into later pages.
+                const previous = lastDocument === view.state.doc ? previousGaps.get(piece.pos) : undefined;
+                const gap = previous !== undefined && Math.abs(previous - measured) <= 1 / 64 ? previous : measured;
+                gaps.set(piece.pos, gap);
+                if (piece.explicit) dec.push(Decoration.node(piece.pos, piece.end, { style: `height:${gap}px` }));
+                else dec.push(Decoration.widget(piece.pos, () => {
+                  const el = document.createElement(piece.columns ? 'tr' : 'div');
+                  el.className = `pagination-gap${piece.columns ? ' pagination-row-gap' : ''}`;
+                  el.style.height = `${gap + tableEdge}px`; el.contentEditable = 'false'; el.setAttribute('aria-hidden', 'true');
+                  if (piece.columns) { const cell = document.createElement('td'); cell.colSpan = piece.columns; cell.style.height = `${gap + tableEdge}px`; el.append(cell); }
+                  return el;
+                }, { side: -1, key: `gap-${piece.pos}-${gap}-${tableEdge}` }));
+                extra += gap; signatures.push(`${piece.pos}:${gap.toFixed(3)}`);
+              };
               const uniformTableBody = context.sheet.dataset.uniformTablePageBody === 'true';
               const paper = { width: context.sheet.clientWidth, height: h, top, bottom };
               const canPlaceTable = (table: HTMLTableElement) => uniformTableBody && canPlaceProtectedTable(table, paper);
@@ -390,9 +417,21 @@ export const Pagination = Extension.create({
                     extra += gap; signatures.push(`float-start-page:${piece.pos}:${gap}`);
                   }
                 }
-                const y = piece.top + extra, page = Math.max(0, Math.floor((y - top + .5) / stride));
+                let y = piece.top + extra, page = Math.max(0, Math.floor((y - top + .5) / stride));
                 if (piece.header && !tablePages.has(piece.header.table)) tablePages.set(piece.header.table,
                   Math.max(0, Math.floor(((piece.tableTop ?? piece.top) + extra - top + .5) / stride)));
+                // As in print layout, only advance a still-intact row one
+                // sheet, and only when the current body already has content.
+                // Split a tall row using the ordinary live measurements below.
+                if (piece.header && piece.columns && piece.tableStart !== undefined &&
+                    piece.tableStart === page + 1 - tablePages.get(piece.header.table)! &&
+                    y > page * stride + top + piece.header.height + piece.header.topGap + .5 &&
+                    !piece.references?.length) {
+                  const gap = Math.ceil(((page + 1) * stride + top + repeat(piece.header, page + 1) - y) * 64) / 64;
+                  insertGap(piece, gap);
+                  y = piece.top + extra;
+                  page++;
+                }
                 const trialPages = new Set<number>();
                 const measureRepeatAt = (page: number) => !piece.header || page <= (tablePages.get(piece.header.table) ?? page) ? 0
                   : piece.header.height + piece.header.topGap;
@@ -532,22 +571,7 @@ export const Pagination = Extension.create({
                     editorLineTopGap(view.nodeDOM(piece.pos), totalCount + destination + 1, top, scale);
                   const measured = Math.max(0, Math.ceil((destination * stride + top + repeat(piece.header, destination) -
                     y + tableEdge + tableTopGap + space) * 64) / 64);
-                  // At large page offsets the transformed DOM rectangles can
-                  // alternate by one CSS layout unit after each redraw. Reuse
-                  // only an unchanged document's gap, including it in extra so
-                  // rounding at one boundary cannot drift into later pages.
-                  const previous = lastDocument === view.state.doc ? previousGaps.get(piece.pos) : undefined;
-                  const gap = previous !== undefined && Math.abs(previous - measured) <= 1 / 64 ? previous : measured;
-                  gaps.set(piece.pos, gap);
-                  if (piece.explicit) dec.push(Decoration.node(piece.pos, piece.end, { style: `height:${gap}px` }));
-                  else dec.push(Decoration.widget(piece.pos, () => {
-                    const el = document.createElement(piece.columns ? 'tr' : 'div');
-                    el.className = `pagination-gap${piece.columns ? ' pagination-row-gap' : ''}`;
-                    el.style.height = `${gap + tableEdge}px`; el.contentEditable = 'false'; el.setAttribute('aria-hidden', 'true');
-                    if (piece.columns) { const cell = document.createElement('td'); cell.colSpan = piece.columns; cell.style.height = `${gap + tableEdge}px`; el.append(cell); }
-                    return el;
-                  }, { side: -1, key: `gap-${piece.pos}-${gap}-${tableEdge}` }));
-                  extra += gap; signatures.push(`${piece.pos}:${gap.toFixed(3)}`); refs = candidate();
+                  insertGap(piece, measured, tableEdge); refs = candidate();
                 }
                 assignNotes(refs);
                 if (piece.explicit === 'sectionBreak') sectionJustStarted = true;
