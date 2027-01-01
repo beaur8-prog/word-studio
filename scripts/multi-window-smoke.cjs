@@ -68,8 +68,26 @@ async function run() {
     await expect.poll(async()=> (await windows()).find(x=>x.title==='A')?.format).toBe('docx');
     await expect(w.locator('.toast')).toHaveCount(0);
     await body(w).fill('A unsaved');
+    // A changed character can leave the XML well formed. The hidden file
+    // window must reject it, free its ticket and leave A untouched.
+    const originalB = read('B.docx');
+    const damaged = await (await require('jszip').loadAsync(originalB)).generateAsync({
+      type: 'nodebuffer', compression: 'STORE',
+    });
+    const offset = damaged.indexOf('B original');
+    assert(offset >= 0);
+    damaged[offset] = 'D'.charCodeAt(0);
+    fs.writeFileSync(file('B.docx'), damaged);
+    await open(w, file('B.docx'));
+    await expect(w.locator('.toast')).toContainText('파일 형식이나 손상 여부', { timeout: 15000 });
+    await expect.poll(() => app.windows().length).toBe(1);
+    await expect(body(w)).toHaveText('A unsaved');
+    assert.equal(await app.evaluate(() => global.closes.length), 0);
+    assert.deepEqual(read('B.docx'), damaged);
+    fs.writeFileSync(file('B.docx'), originalB);
     const b=await child(()=>open(w,file('B.docx')));
     await expect(body(b)).toHaveText('B original');
+    console.log('PASS corrupt DOCX leaves the active edits intact and the corrected file opens on retry');
     await expect(body(w)).toHaveText('A unsaved');
     await body(b).fill('B edited');
     await expect.poll(async()=> (await windows()).filter(x=>x.dirty).length).toBe(2);

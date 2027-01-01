@@ -3,6 +3,7 @@ import type { Transaction } from '@tiptap/pm/state';
 import type { Slice } from '@tiptap/pm/model';
 import { TableMap } from '@tiptap/pm/tables';
 import { sanitizeImportedHtml } from './document-html';
+import { synchronizeTextSelection } from './selection-navigation';
 
 const MAX_TABLE_HTML_BYTES = 10 * 1024 * 1024;
 const MAX_TABLE_CELLS = 100000;
@@ -81,9 +82,12 @@ export function clipboardHtml(source: string): string {
   return html;
 }
 
+const pendingReads = new WeakMap<Editor, AbortController>();
+
 /** Home and cell-menu paste use the same clipboard snapshot and editor guard. */
 export async function pasteClipboard(editor: Editor, notify: (message: string) => void) {
-  if (editor.isDestroyed || !editor.isEditable) return;
+  if (editor.isDestroyed || !editor.isEditable || editor.view.composing) return;
+  synchronizeTextSelection(editor);
   editor.view.focus();
   const shortcut = /Mac/i.test(navigator.platform) ? '⌘V' : 'Ctrl+V';
   if (window.wordDesktop?.paste) {
@@ -93,13 +97,30 @@ export async function pasteClipboard(editor: Editor, notify: (message: string) =
   }
 
   const { doc, selection } = editor.state;
-  let cancelled = false;
+  const root = editor.view.dom;
+  pendingReads.get(editor)?.abort();
+  const request = new AbortController();
+  pendingReads.set(editor, request);
+  const cancel = () => request.abort();
   const changed = ({ transaction }: { transaction: Transaction }) => {
-    if (transaction.docChanged || transaction.selectionSet) cancelled = true;
+    if (transaction.docChanged || transaction.selectionSet) cancel();
   };
-  const blurred = () => { cancelled = true; };
   editor.on('transaction', changed);
-  editor.on('blur', blurred);
+  editor.on('blur', cancel);
+  editor.on('destroy', cancel);
+  request.signal.addEventListener('abort', () => {
+    editor.off('transaction', changed);
+    editor.off('blur', cancel);
+    editor.off('destroy', cancel);
+  }, { once: true });
+  // Two arrow keys can move the native caret away and back before the
+  // browser delivers even one selectionchange to ProseMirror.
+  const guard = { capture: true, signal: request.signal };
+  root.addEventListener('keydown', event => {
+    if (!['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'NumLock'].includes(event.key)) cancel();
+  }, guard);
+  for (const event of ['pointerdown', 'compositionstart', 'beforeinput'])
+    root.addEventListener(event, cancel, guard);
   try {
     let html = '', text = '';
     if (navigator.clipboard.read) {
@@ -111,8 +132,10 @@ export async function pasteClipboard(editor: Editor, notify: (message: string) =
       if (!html && item?.types.includes('text/plain')) text = await (await item.getType('text/plain')).text();
     } else text = await navigator.clipboard.readText();
 
-    if (editor.isDestroyed) return;
-    if (cancelled || !editor.isEditable || editor.state.doc !== doc || !editor.state.selection.eq(selection)) {
+    if (editor.isDestroyed || pendingReads.get(editor) !== request) return;
+    if (!request.signal.aborted) synchronizeTextSelection(editor);
+    if (request.signal.aborted || !editor.isEditable || editor.view.composing ||
+        editor.state.doc !== doc || !editor.state.selection.eq(selection)) {
       notify('삽입 위치나 편집 상태가 바뀌었습니다. 다시 붙여넣으세요.');
       return;
     }
@@ -120,10 +143,10 @@ export async function pasteClipboard(editor: Editor, notify: (message: string) =
     else if (text) editor.view.pasteText(text);
     else notify('클립보드에 붙여넣을 글이나 표가 없습니다.');
   } catch (error) {
-    if (!editor.isDestroyed) notify(error instanceof Error &&
+    if (!editor.isDestroyed && pendingReads.get(editor) === request) notify(error instanceof Error &&
       error.message.startsWith('붙여넣을 표') ? error.message : `문서에서 ${shortcut}로 붙여넣으세요.`);
   } finally {
-    editor.off('transaction', changed);
-    editor.off('blur', blurred);
+    if (pendingReads.get(editor) === request) pendingReads.delete(editor);
+    cancel();
   }
 }

@@ -300,7 +300,7 @@ function installIPC() {
     const window = requireTrustedSender(event);
     const copy = pendingCopies.get(window);
     if (!copy || copy.file) throw new Error('잘못된 편집 창입니다.');
-    copy.finish(success === true);
+    copy.finish(success === true ? 'ready' : 'declined');
   });
   ipcMain.handle('word-studio:take-requested-file', (event, ...args) => {
     const window = requireTrustedSender(event);
@@ -498,13 +498,13 @@ async function createWindow(file, sender) {
   // The initiating document stays open until the new renderer has accepted
   // its own copy. Never put the transfer in the shared shell-open queue.
   const ready = file && new Promise(resolve => {
-    const finish = success => {
+    const finish = outcome => {
       if (!pendingCopies.delete(win)) return;
       clearTimeout(timer);
       contents.removeListener('render-process-gone', failed);
-      resolve(success);
+      resolve(outcome);
     };
-    const failed = () => finish(false);
+    const failed = () => finish('failed');
     const timer = setTimeout(failed, 120000);
     pendingCopies.set(win, { file, finish });
     contents.once('render-process-gone', failed);
@@ -542,7 +542,7 @@ async function createWindow(file, sender) {
   win.on('closed', () => {
     documents.clear(win);
     editors.delete(contents);
-    pendingCopies.get(win)?.finish(false);
+    pendingCopies.get(win)?.finish('failed');
     if (mainWindow === win) {
       mainWindow = [...editors.values()].find(other => !pendingCopies.has(other)) ?? null;
       notifyFileOpenRequests();
@@ -553,7 +553,12 @@ async function createWindow(file, sender) {
     if (IS_DEV) await win.loadURL(DEV_URL);
     else await win.loadFile(INDEX_PATH);
     if (file) {
-      if (!await ready || win.isDestroyed()) throw new Error('새 편집 창을 열지 못했습니다.');
+      const outcome = await ready;
+      // The hidden renderer can start normally and still reject a broken
+      // file. Its own notice disappears when we close it, so notify the owner.
+      if (outcome === 'declined' && file.child)
+        throw new Error('문서를 열지 못했습니다. 파일 형식이나 손상 여부를 확인하세요.');
+      if (outcome !== 'ready' || win.isDestroyed()) throw new Error('문서를 열 수 없습니다. 다시 시도하세요.');
       win.show();
       win.focus();
     }

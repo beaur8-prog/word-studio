@@ -102,6 +102,44 @@ for (const change of ['focus', 'selection', 'document'] as const) {
   });
 }
 
+for (const action of ['arrows', 'native range', 'pointer', 'composition', 'newer paste'] as const) {
+  test(`a pending clipboard read is retired before selectionchange — ${action}`, async ({ page }) => {
+    await page.goto('/');
+    const outcome = await page.locator('.document-stack .tiptap').evaluate(async (node, action) => {
+      const { pasteClipboard } = await import('/src/clipboard.ts');
+      const editor = (node as HTMLElement & { editor: import('@tiptap/core').Editor }).editor;
+      editor.commands.setContent('<p>원래 문서</p>');
+      editor.commands.setTextSelection(6);
+      editor.view.focus();
+      const notices: string[] = [];
+      const reads: ((text: string) => void)[] = [];
+      Object.defineProperty(navigator.clipboard, 'read', { configurable: true, value: () =>
+        new Promise(resolve => reads.push(text => resolve([{
+          types: ['text/plain'], getType: async () => ({ text: async () => text }),
+        }]))) });
+      const paste = () => pasteClipboard(editor, note => notices.push(note));
+      const first = paste();
+      // No frame, selectionchange event or editor transaction between the
+      // interaction and the resolved clipboard promise.
+      if (action === 'arrows') for (const key of ['ArrowLeft', 'ArrowRight'])
+        node.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+      if (action === 'native range') document.getSelection()!.selectAllChildren(node.querySelector('p')!);
+      if (action === 'pointer') node.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+      if (action === 'composition') node.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+      const later = action === 'newer paste' ? paste() : undefined;
+      reads[0]('먼저');
+      await first;
+      const original = editor.getText();
+      if (action === 'composition') node.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+      if (later) { reads[1]('나중'); await later; }
+      return { original, text: editor.getText(), notices };
+    }, action);
+    expect(outcome.original).toBe('원래 문서');
+    expect(outcome.text).toBe(action === 'newer paste' ? '원래 문서나중' : '원래 문서');
+    if (action !== 'newer paste') expect(outcome.notices.join(' ')).toContain('다시 붙여넣으세요');
+  });
+}
+
 test('clipboard table limits count UTF-8 bytes and reject overlapping or excessive grids', async ({ page }) => {
   await page.goto('/');
   const result = await page.evaluate(async () => {
