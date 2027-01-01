@@ -1,3 +1,4 @@
+import { picturePosition, inlinePositionAttribute } from './inline-picture-position';
 import { extractWordContents, parseReference, referenceAttribute, tocAttribute } from './reference-data';
 import { controlText, deletedControlAttribute, inlineWordRevisions, deletedTextAttribute, deletionAttribute, insertionAttribute, deletionPieces } from './revision-data';
 import { activeHwpWordSpace, hwpWordSpace, hwpWordSpaceAttribute, hwpWordSpaceNamespace, quarterEmSpaceFace } from './hwp-word-space';
@@ -159,7 +160,7 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
   let sequence = 900000;
   const numbering = new WeakMap<Element, ReturnType<typeof format.numbering>>();
   for (const p of all(body, 'p')) numbering.set(p, format.numbering(p));
-  const markers = new Map<string, { kind: string; revision?: {encoded:string; deleted:boolean}; id?: string; parts?: string[]; paragraph?: Element; cell?: Element; style?: string; eastAsianStyle?: string; page?: PageSettings; nextPage?: PageSettings; boundaryCarrier?: boolean; width?: number; height?: number; alt?: string; floating?: string; reflection?: string; reflectionEnd?: string; wordSpace?: string; latinFont?: string }>();
+  const markers = new Map<string, { kind: string; revision?: {encoded:string; deleted:boolean}; id?: string; parts?: string[]; paragraph?: Element; cell?: Element; style?: string; eastAsianStyle?: string; page?: PageSettings; nextPage?: PageSettings; boundaryCarrier?: boolean; width?: number; height?: number; alt?: string; inlinePosition?: number | null; floating?: string; reflection?: string; reflectionEnd?: string; wordSpace?: string; latinFont?: string }>();
   const bookmark = (name: string) => {
     const fragment = body.createDocumentFragment();
     const id = String(++sequence);
@@ -220,7 +221,10 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
     const alt = properties?.getAttribute('descr')?.trim() || properties?.getAttribute('title') || '';
     if (properties) properties.setAttribute('descr', name);
     const floating = drawingFloating(drawing);
-    markers.set(name, { kind: 'image', alt, ...(floating ? { floating: JSON.stringify(floating) } : {}), ...(width > 0 && height > 0 && width <= 10000 && height <= 10000 ? { width, height } : {}) });
+    const inline = drawing.getElementsByTagNameNS('http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing','inline')[0];
+    const inlinePosition = !floating && inline && drawing.parentElement?.localName==='r'
+      ? picturePosition(val(child(child(drawing.parentElement,'rPr'),'position'))) : null;
+    markers.set(name, { kind: 'image', alt, inlinePosition, ...(floating ? { floating: JSON.stringify(floating) } : {}), ...(width > 0 && height > 0 && width <= 10000 && height <= 10000 ? { width, height } : {}) });
     drawing.before(bookmark(name));
   }
   for (const sym of all(body, 'sym')) {
@@ -319,6 +323,7 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
         const name = el.getAttribute('alt') || '', marker = markers.get(name);
         if (marker?.kind !== 'image') continue;
         const anchor = [...template.content.querySelectorAll('[data-ws-marker]')].find(a => a.getAttribute('data-ws-marker') === name);
+        if (marker.inlinePosition) el.setAttribute(inlinePositionAttribute, String(marker.inlinePosition));
         el.setAttribute('data-inline-image', 'true'); el.setAttribute('alt', marker.alt || '');
         if (marker.floating) el.setAttribute('data-image-floating', marker.floating);
         if (marker.width && marker.height) { el.setAttribute('width', String(marker.width)); el.setAttribute('height', String(marker.height)); }

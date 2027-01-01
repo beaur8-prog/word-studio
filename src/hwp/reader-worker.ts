@@ -1,6 +1,7 @@
 import init, { HwpDocument } from '@rhwp/core';
 import wasmUrl from '@rhwp/core/rhwp_bg.wasm?url';
 import { readDocumentArchive } from '../document-archive';
+import { nativeGlyphBaselines, type NativeBodyRun, type NativePaintedControl } from './export-binary-pages';
 import { checkHwpxParts } from './package-check';
 import { editableHwp, serializeHwp, hwpHtmlBytes } from './conversion';
 import documentLimits from '../../electron/document-limits.json';
@@ -75,11 +76,19 @@ scope.onmessage = async ({ data }) => {
         if (!Number.isInteger(page) || page < 0 || page >= document.pageCount()) throw new Error('쪽 번호가 올바르지 않습니다.');
         const layout = JSON.parse(document.getPageTextLayout(page));
         if(action==='geometry') {
-          const runs = (layout.runs ?? []).filter((run: {headerFooter?:boolean;paraIdx:number})=>!run.headerFooter && run.paraIdx!==0xffffffff)
-            .map((run: Record<string,unknown>)=>({text:run.text,secIdx:run.secIdx,paraIdx:run.parentParaIdx??run.paraIdx,
-              cellPath:run.cellPath,charStart:run.charStart,charX:run.charX,x:run.x,y:run.y,h:run.h,w:run.w}));
-          const tables=(JSON.parse(document.getPageControlLayout(page)).controls ?? [])
-            .filter((item:{type:string;headerFooter?:boolean})=>item.type==='table' && !item.headerFooter);
+          const controls:NativePaintedControl[]=JSON.parse(document.getPageControlLayout(page)).controls ?? [];
+          const tables=controls.filter(item=>item.type==='table' && !item.headerFooter);
+          const images=controls.filter(item=>item.type==='image' && !item.headerFooter && !item.cellPath?.length);
+          const source:NativeBodyRun[]=(layout.runs ?? []).filter((run:NativeBodyRun)=>!run.headerFooter && run.paraIdx!==0xffffffff);
+          // The reported top of a run sharing a line with a tall inline
+          // picture is the top of the *image*. Read the real SVG baseline.
+          const mixed=new Set(!images.length ? [] : source.filter(run=>!run.cellPath?.length && run.fontSize>0 &&
+            run.h>run.fontSize*1.5 && images.some(img=>img.secIdx===run.secIdx && img.paraIdx===run.paraIdx &&
+              Math.abs(img.y-run.y)<.5 && Math.abs(img.h-run.h)<.5)));
+          const baseline=mixed.size ? nativeGlyphBaselines(document.renderPageSvg(page)) : null;
+          const runs=source.map(run=>({text:run.text,secIdx:run.secIdx,paraIdx:run.parentParaIdx??run.paraIdx,
+            cellPath:run.cellPath,charStart:run.charStart,charX:run.charX,x:run.x,y:run.y,h:run.h,w:run.w,
+            imageBaseline:baseline && mixed.has(run) ? baseline(run) : undefined}));
           result={runs,tables};
         } else if (action === 'pageText') result = (layout.runs ?? []).map((run: { text: string }) => run.text).join('\n');
         else {

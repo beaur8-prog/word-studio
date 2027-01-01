@@ -1,3 +1,4 @@
+import { sourcePicturePosition, inlinePositionAttribute } from '../inline-picture-position';
 import { parseReference } from '../reference-data';
 import { sourceTabbedColumnTail } from '../hwp-tabbed-column-tail';
 import { clippedShadowGroup, restoreTextFrame } from './inline-group-bounds';
@@ -2814,7 +2815,14 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
     let props: any;
     try { props = JSON.parse(doc.getPictureProperties(section, para, control.controlIndex)); } catch { return; }
     if (props.treatAsChar) {
-      const raw = fragment(doc.exportControlHtml(section, para, '[]', control.controlIndex));
+      let raw = fragment(doc.exportControlHtml(section, para, '[]', control.controlIndex));
+      const position=sourcePicturePosition(doc,section,para,props.height/75,
+        ()=>controlPosition(section,para,control.controlIndex));
+      if (position) raw=raw.replace(/<img\b[^>]*>/, tag => {
+        const h=Number(tag.match(/\sheight="([\d.]+)"/)?.[1]);
+        if (Math.abs(h-props.height/75)<1) tag=tag.replace(/\sheight="[\d.]+"/,' height="'+props.height/75+'"');
+        return tag.replace(/^<img\b/,'<img '+inlinePositionAttribute+'="'+position+'"');
+      });
       return croppedPicture(!props.description ? raw : raw.replace(/<img\b[^>]*>/, tag =>
         tag.replace(/\salt="[^"]*"/g, '').replace(/^<img\b/, () => '<img alt="' + escape(props.description) + '"')), props);
     }

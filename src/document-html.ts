@@ -105,7 +105,7 @@ export function sanitizeImportedHtml(source: string): {
       "data-column-break",
       "data-section-page",
       "data-comment-ids",
-      "data-inline-image",
+      "data-inline-image", "data-inline-picture-position",
       "data-image-floating", "data-drawing-group-anchor",
       "data-document-textbox", "data-textbox-content",
       "data-table-anchor", "data-hwp-table-top-gap", "data-hwp-header-edge", hwpNestedTableLayoutAttribute, hwpRelatedTableLayoutAttribute, "data-hwp-centered-borders", "data-cell-table-position",

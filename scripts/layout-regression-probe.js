@@ -75,7 +75,7 @@ async function hancom(file,signal) {
         const lines=entry(groups,key,path.length>0,page,!run.charStart);
         const mid=run.y+run.h/2, last=lines.at(-1);
         if(last && Math.abs(last.mid-mid)<Math.max(2,Math.min(last.h,run.h)*.45))last.text+=text;
-        else lines.push({x:visibleRunX(run),y:run.y,h:run.h,mid,page,text});
+        else lines.push({x:visibleRunX(run),y:run.y,h:run.h,mid,page,text,imageBaseline:run.imageBaseline});
       }
       const keys=pageTableKeys(grids,page);
       for(const t of grids){
@@ -130,7 +130,20 @@ function lineFragments(p,origin,page) {
     }
     offset+=raw.length;
   }
-  return lines.filter(Boolean);
+  const visible=lines.filter(Boolean);
+  if (visible.length===1 && !p.closest('td,th')) {
+    const images=p.querySelectorAll('img[data-inline-image]:not([data-image-floating])');
+    if (images.length===1) {
+      const style=getComputedStyle(images[0]);
+      const vertical=style.verticalAlign;
+      const shift=vertical==='baseline' ? 0 : vertical.endsWith('px') ? parseFloat(vertical) : NaN;
+      const box=images[0].getBoundingClientRect();
+      if (Number.isFinite(shift) && box.height>parseFloat(style.fontSize)*1.5 &&
+          visible[0].y!=null && visible[0].y>=box.top-origin.top-1 && visible[0].y<=box.bottom-origin.top+1)
+        visible[0].imageBaseline=box.bottom-origin.top+shift+(parseFloat(style.marginBottom)||0);
+    }
+  }
+  return visible;
 }
 async function studio(doc) {
   const root=document.createElement('div');

@@ -73,11 +73,15 @@ function compareParagraphs(before,after) {
     }
     if(entry.samePages)pages++;
     if(entry.sameWrap)wraps++;
-    const x=delta(p.lines[0].x,other.lines[0].x),y=delta(p.lines[0].y,other.lines[0].y);
+    const mixed=p.lines.length===1 && other.lines.length===1 &&
+      Number.isFinite(p.lines[0].imageBaseline) && Number.isFinite(other.lines[0].imageBaseline);
+    if (mixed) entry.verticalMetric='inline-image-baseline';
+    const x=delta(p.lines[0].x,other.lines[0].x);
+    const y=mixed ? delta(p.lines[0].imageBaseline,other.lines[0].imageBaseline) : delta(p.lines[0].y,other.lines[0].y);
     if(entry.sourcePages[0]===entry.outputPages[0] && x!=null && y!=null){
       dx.push(x);dy.push(y);offsets.push(Math.hypot(x,y));
       entry.shiftMm=mm(Math.hypot(x,y));
-      entry.deltaMm=[mm(other.lines[0].x-p.lines[0].x),mm(other.lines[0].y-p.lines[0].y)];
+      entry.deltaMm=[mm(other.lines[0].x-p.lines[0].x),mm(mixed ? other.lines[0].imageBaseline-p.lines[0].imageBaseline : other.lines[0].y-p.lines[0].y)];
     }
   }
   return {source:before.length,output:after.length,textPresent,matched,sourceDuplicates,outputDuplicates,missing,changedCell,

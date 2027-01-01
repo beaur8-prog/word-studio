@@ -1,3 +1,4 @@
+import { picturePosition, inlinePositionAttribute } from './inline-picture-position';
 import type { Editor } from '@tiptap/core';
 import { NodeSelection } from '@tiptap/pm/state';
 import Image from '@tiptap/extension-image';
@@ -12,7 +13,13 @@ export const InlineImage = Image.extend({
   name: 'inlineImage',
   addCommands: () => ({}),
   addInputRules: () => [],
-  addAttributes() { return { ...this.parent?.(), floating: { default: null, parseHTML: el => imageFloating(el.getAttribute('data-image-floating')) ? el.getAttribute('data-image-floating') : null,
+  addAttributes() { return { ...this.parent?.(), inlinePosition: {
+    default: null,
+    parseHTML: el => el.hasAttribute('data-image-floating') ? null : picturePosition(el.getAttribute(inlinePositionAttribute)),
+    renderHTML: attrs => !attrs.floating && picturePosition(attrs.inlinePosition)
+      ? { [inlinePositionAttribute]: attrs.inlinePosition, style: 'vertical-align:' + picturePosition(attrs.inlinePosition)! / 2 + 'pt' }
+      : {},
+  }, floating: { default: null, parseHTML: el => imageFloating(el.getAttribute('data-image-floating')) ? el.getAttribute('data-image-floating') : null,
     renderHTML: attrs => attrs.floating ? { 'data-image-floating': attrs.floating } : {} } }; },
   parseHTML: () => [{ tag: 'img[data-inline-image][src]' }],
   renderHTML({ HTMLAttributes }) {
@@ -56,7 +63,7 @@ export function applyPictureFlow(editor: Editor, mode: typeof pictureFlows[numbe
     wrap: type === 1 ? { type, side: mode === 'square' ? 'bothSides' : mode } : { type },
     hwpRasterPictureBrightness: previous?.hwpRasterPictureBrightness,
   });
-  const attrs = { ...node.attrs, width, height, floating };
+  const attrs = { ...node.attrs, width, height, floating, inlinePosition: floating ? null : node.attrs.inlinePosition };
   if (node.isInline) {
     tr.setNodeMarkup(from, undefined, attrs, node.marks);
   } else {

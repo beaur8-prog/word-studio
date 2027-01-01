@@ -1,4 +1,5 @@
 import { parseReference, parseTocInstruction, tocInfo } from './reference-data';
+import { picturePosition } from './inline-picture-position';
 import { wordRevisionBlocks, readParagraphSnapshot } from './revision-paragraphs';
 import { controlText, readRevision, type RevisionInfo } from './revision-data';
 import { appendStoryRule } from './docx-story-rule';
@@ -456,6 +457,8 @@ export function validateDocument(input: unknown): StudioDocument {
     }
     if ((type === "image" || type === "inlineImage") && !validImage(attrs?.src))
       fail("문서 그림은 PNG, JPG, GIF, BMP 또는 WebP 데이터여야 합니다.");
+    if (attrs?.inlinePosition!=null && (type!=='inlineImage' || attrs.floating ||
+        picturePosition(attrs.inlinePosition)!==attrs.inlinePosition)) fail('글자처럼 배치한 그림의 기준선 위치가 올바르지 않습니다.');
     if ((type === 'image' || type === 'inlineImage') && attrs?.floating != null && !imageFloating(attrs.floating)) fail('그림 둘러싸기 설정이 올바르지 않습니다.');
     if (
       type === "heading" &&
@@ -1377,13 +1380,17 @@ async function imageRun(
   // Floating figures have explicit anchor geometry and may span a whole
   // paper or cross cell edges. Only inline pictures fit the text container.
   const scale = floating ? 1 : Math.min(1, availablePixels / width, 950 / height);
-  width = Math.max(1, floating ? width : Math.round(width * scale));
-  height = Math.max(1, floating ? height : Math.round(height * scale));
+  const position=!floating && picturePosition(node.attrs?.inlinePosition);
+  const exactSize = !!floating || !!position && scale === 1;
+  width = Math.max(1, exactSize ? width : Math.round(width * scale));
+  height = Math.max(1, exactSize ? height : Math.round(height * scale));
   const name = String(node.attrs?.title || '그림');
   const geometryId = floating?.behindHeight !== undefined || floating?.zIndex || floating?.polygon || floating?.drawingGroup || floating?.hwpBodyFlow || floating?.hwpPaperDrawing ||
     floating?.hwpCellRasterFill || floating?.hwpRasterPictureBrightness ? `wsFloat_${crypto.randomUUID()}` : undefined;
   if (geometryId) geometries.set(geometryId, { name, geometry: floating! });
   return new ImageRun({
+    // docx serializes this string verbatim, including the OOXML integer form.
+    ...(position ? {run:{position:String(position) as IRunOptions['position']}} : {}),
     type: type as "png" | "jpg" | "gif" | "bmp",
     data,
     transformation: { width, height },

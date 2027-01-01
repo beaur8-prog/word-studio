@@ -110,3 +110,17 @@ test('unique text in a nested table anchors only that table and never an overlap
   actual.tables.push(grid('float',72,40));
   assert.equal(compareLayouts(source,actual).tables.matchedTables,0);
 });
+
+test('a mixed picture line compares two physical baselines and reports the same signed distance', async () => {
+  const { compareLayouts } = await tools;
+  const a = paragraph('a', 1, ['by picture']), b = paragraph('b', 1, ['by picture']);
+  Object.assign(a.lines[0], { y: 132, imageBaseline: 304 });
+  Object.assign(b.lines[0], { y: 294, imageBaseline: 301 });
+  const result = () => compareLayouts(page(a), page(b)).paragraphs.checks[0];
+  assert.equal(result().verticalMetric, 'inline-image-baseline');
+  assert.deepEqual(result().deltaMm, [0, -0.794]);
+  assert.equal(result().shiftMm, 0.794);
+  delete b.lines[0].imageBaseline;
+  assert.equal(result().verticalMetric, undefined);
+  assert.deepEqual(result().deltaMm, [0, 42.863]);
+});
