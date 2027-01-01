@@ -435,6 +435,11 @@ function measuredTopSpacers(blocks: HTMLElement[], boxes: (HwpFlowBox | undefine
   // A blank line at the bottom has its own, stricter fit test. Without
   // measured ink or a block here the two empty lines cannot prove a cut.
   if (!prior.lines && !prior.width && blocks[start - 1].tagName === 'P') return false;
+  // If even the two ink boxes cannot fit, this is natural overflow.
+  // A hard break here would leave an extra node after the preceding text
+  // is shortened, preventing the blank lines from flowing back up.
+  if (blocks[start - 1].tagName === 'P' && prior.lines === 1 && prior.bottom > prior.y &&
+      prior.y + prior.height + first.height > prior.bottom + .2) return false;
   let y = first.top;
   for (let i = start; i < blocks.length; ++i) {
     const p = blocks[i], box = boxes[i];
