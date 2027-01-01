@@ -432,9 +432,23 @@ function measuredTopSpacers(blocks: HTMLElement[], boxes: (HwpFlowBox | undefine
   const first = boxes[start], prior = boxes[start - 1];
   if (!first || !prior || prior.page + 1 !== first.page || Math.abs(first.y - first.top) > .15 ||
       Math.abs(prior.body - first.body) > .2 || !(prior.height > 0)) return false;
-  // A blank line at the bottom has its own, stricter fit test. Without
-  // measured ink or a block here the two empty lines cannot prove a cut.
-  if (!prior.lines && !prior.width && blocks[start - 1].tagName === 'P') return false;
+  // With blanks on both sides there is no ink to identify the cut. A
+  // run with a measured advance on *each* sheet can still prove it if
+  // the preceding spacer fits but another identical one would not.
+  if (!prior.lines && !prior.width && blocks[start - 1].tagName === 'P') {
+    const pitch = parseFloat(blocks[start - 1].style.lineHeight);
+    const sameBlank = (i: number, page: number, y: number) => {
+      const p = blocks[i], b = boxes[i];
+      return b && b.page === page && !b.lines && !b.width && Math.abs(b.body - first.body) <= .2 &&
+        Math.abs(b.height - first.height) <= .2 && Math.abs(b.y - y) <= .2 && p.matches('p:empty') &&
+        p.style.lineHeight.endsWith('px') && Math.abs(parseFloat(p.style.lineHeight) - pitch) <= .1 &&
+        !parseFloat(p.style.marginTop) && !parseFloat(p.style.marginBottom);
+    };
+    if (!(pitch >= prior.height - .15 && prior.y + prior.height <= prior.bottom + .2 &&
+        prior.y + pitch + first.height > prior.bottom + .2) ||
+        !sameBlank(start - 2, prior.page, prior.y - pitch) || !sameBlank(start - 1, prior.page, prior.y) ||
+        !sameBlank(start, first.page, first.y) || !sameBlank(start + 1, first.page, first.y + pitch)) return false;
+  }
   // If even the two ink boxes cannot fit, this is natural overflow.
   // A hard break here would leave an extra node after the preceding text
   // is shortened, preventing the blank lines from flowing back up.

@@ -1207,3 +1207,32 @@ test('a merged title does not force equal column widths in a nested full-sheet f
   expect(results[0]!.slice(1)).toEqual([[40, 540, 40], '용지 규격']);
   expect(results.slice(2)).toEqual([null, null, null]);
 });
+
+test('a spacer run crossing sheets needs matching pitch on both sides and a full last line', async ({ page }) => {
+  await page.goto('/');
+  const starts = await page.evaluate(async () => {
+    const { applyHwpFlow } = await import('/src/hwp/import-flow');
+    return ['plain', 'windows', 'space', 'ink', 'text', 'line', 'pitch', 'width', 'sheet', 'short', 'gap', 'margin'].map(mode => {
+      const t = document.createElement('template');
+      t.innerHTML = '<p data-hwp-guide="0 886 16 0 0 40 600" style="line-height:26px"></p>' +
+        '<p data-hwp-guide="0 912 16 0 0 40 600" data-hwp-body-bottom="940" style="line-height:26px"></p>' +
+        '<p data-hwp-guide="1 40 16 0 0 40 600" style="line-height:26px"></p>' +
+        '<p data-hwp-guide="1 66 16 0 0 40 600" style="line-height:26px"></p>' +
+        '<p data-hwp-guide="1 92 16 440 1 40 600" style="line-height:32px">다음 쪽 제목</p>';
+      const [previous, last, spacer, next, title] = [...t.content.children] as HTMLElement[];
+      if (mode === 'space') last.dataset.hwpBodyBottom = '954';
+      if (mode === 'ink') last.dataset.hwpBodyBottom = '926';
+      if (mode === 'text') previous.textContent = '변경';
+      if (mode === 'line') next.append(document.createElement('br'));
+      if (mode === 'pitch') spacer.style.lineHeight = '25px';
+      if (mode === 'width') last.dataset.hwpGuide = '0 912 16 0 0 40 500';
+      if (mode === 'sheet') title.dataset.hwpGuide = '2 92 16 440 1 40 600';
+      if (mode === 'short') previous.remove();
+      if (mode === 'gap') title.dataset.hwpGuide = '1 94 16 440 1 40 600';
+      if (mode === 'margin') last.style.marginBottom = '3px';
+      applyHwpFlow(t.content, mode === 'windows');
+      return spacer.previousElementSibling?.hasAttribute('data-page-break') ?? false;
+    });
+  });
+  expect(starts).toEqual([true, true, ...Array(10).fill(false)]);
+});
