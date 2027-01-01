@@ -138,6 +138,42 @@ test('a damaged temporary recovery index cannot replace either generation or blo
   assert.equal(record.previous, doc('second'));
 });
 
+test('silent damage to a new snapshot cannot rotate out either good generation', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'word-recovery-snapshot-'));
+  t.after(async () => {
+    for (const name of await fs.readdir(dir)) await fs.unlink(path.join(dir, name));
+    await fs.rmdir(dir);
+  });
+  // An existing version 2 manifest exercises the large document storage path.
+  const file = path.join(dir, 'sample.json');
+  const doc = title => JSON.stringify({ id: 'sample', format: 'word-studio', title });
+  const currentFile = 'sample.00000000-0000-4000-8000-000000000000.snapshot';
+  await fs.writeFile(path.join(dir, currentFile), doc('first'));
+  await fs.writeFile(file, JSON.stringify({ version: 2, currentFile }));
+  const store = createRecoveryStore(dir);
+  await store.save(doc('second'));
+  const originalFiles = await fs.readdir(dir);
+  const originalRecord = await fs.readFile(file, 'utf8');
+  const open = fs.open;
+  const io = t.mock.method(fs, 'open', async (...args) => {
+    const handle = await open(...args);
+    if (args[0].endsWith('.snapshot')) {
+      const write = handle.writeFile.bind(handle);
+      handle.writeFile = bytes => write(Buffer.from(bytes.toString().replace('3400', '9400')));
+    }
+    return handle;
+  });
+  await assert.rejects(store.save(doc('3400')), /일치하지/);
+  io.mock.restore();
+  assert.equal(await fs.readFile(file, 'utf8'), originalRecord);
+  assert.deepEqual(await fs.readdir(dir), originalFiles);
+  const [record] = await createRecoveryStore(dir).list();
+  assert.equal(record.current, doc('second'));
+  assert.equal(record.previous, doc('first'));
+  await store.save(doc('retry'));
+  assert.equal((await store.list())[0].current, doc('retry'));
+});
+
 test('expanded picture documents above 40 MiB retain current and previous native recovery data', async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'word-studio-large-recovery-'));
   const store = createRecoveryStore(directory);

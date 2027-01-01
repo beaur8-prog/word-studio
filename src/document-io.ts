@@ -44,6 +44,7 @@ import { parseHwpCellRasterFill } from './hwp-cell-raster-fill';
 export { sanitizeImportedHtml } from "./document-html";
 import type { JSONContent } from "@tiptap/react";
 import JSZip from "jszip";
+import { readDocumentArchive } from './document-archive';
 import mammoth from "mammoth";
 import {
   AlignmentType,
@@ -141,7 +142,6 @@ export interface ImportResult {
   protectOriginal?: boolean;
 }
 const MAX_FILE_BYTES = documentLimits.documentFileBytes;
-const MAX_INFLATED_BYTES = documentLimits.documentInflatedBytes;
 export function documentFileLimit(extension: string | undefined): number {
   return extension === 'wordstudio' ? documentLimits.studioDocumentBytes : extension === 'html' || extension === 'htm' ? documentLimits.hwpEditableHtmlBytes : MAX_FILE_BYTES;
 }
@@ -861,30 +861,9 @@ export async function importFile(file: File): Promise<ImportResult> {
     fail(
       "DOCX, Word Studio, HTML 또는 TXT 파일을 선택해 주세요. 구형 DOC 파일은 DOCX로 변환해야 합니다.",
     );
-  const buffer = await file.arrayBuffer();
-  let zip: JSZip;
-  try {
-    zip = await JSZip.loadAsync(buffer);
-  } catch {
-    fail(
-      "DOCX 파일을 읽을 수 없습니다. 암호화 또는 손상된 파일인지 확인해 주세요.",
-    );
-  }
+  const zip = await readDocumentArchive(await file.arrayBuffer(), 'DOCX');
   const entries = Object.values(zip.files);
-  if (entries.length > 10000) fail("DOCX에 내부 파일이 너무 많습니다.");
-  // JSZip exposes central-directory size metadata before inflating file contents.
-  const inflatedSize = entries.reduce(
-    (sum, entry) =>
-      sum +
-      ((entry as unknown as { _data?: { uncompressedSize?: number } })._data
-        ?.uncompressedSize ?? 0),
-    0,
-  );
-  if (inflatedSize > MAX_INFLATED_BYTES)
-    fail(`압축을 푼 DOCX 크기가 ${MAX_INFLATED_BYTES / 1024 / 1024} MiB를 초과합니다.`);
-  const documentXml = zip.file("word/document.xml");
-  if (!documentXml || !zip.file("[Content_Types].xml"))
-    fail("유효한 DOCX 문서가 아닙니다.");
+  const documentXml = zip.file("word/document.xml")!;
   const body = xml(await documentXml.async("string"));
   const warnings = [
     "DOCX는 편집 가능한 본문으로 변환됩니다. 원본의 세밀한 글꼴·배치·페이지 나눔은 달라질 수 있습니다.",

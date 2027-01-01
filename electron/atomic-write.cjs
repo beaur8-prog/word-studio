@@ -18,15 +18,26 @@ async function verifyContents(handle, expected) {
   }
 }
 
-async function atomicWrite(filename, buffer, beforeReplace) {
-  const temporary = path.join(path.dirname(filename), `.word-studio-${randomUUID()}.tmp`);
-  const handle = await fs.open(temporary, 'wx+', 0o600);
+// Recovery snapshots have their own unique name. They need the same check
+// before their index can reference them, without an extra rename or backup.
+async function writeVerifiedFile(filename, buffer) {
+  const handle = await fs.open(filename, 'wx+', 0o600);
   try {
     try {
       await handle.writeFile(buffer);
       await handle.sync();
       await verifyContents(handle, buffer);
     } finally { await handle.close(); }
+  } catch (error) {
+    await fs.rm(filename, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+async function atomicWrite(filename, buffer, beforeReplace) {
+  const temporary = path.join(path.dirname(filename), `.word-studio-${randomUUID()}.tmp`);
+  await writeVerifiedFile(temporary, buffer);
+  try {
     // Check the destination *after* read-back so a concurrent edit wins.
     await beforeReplace?.();
     await fs.rename(temporary, filename);
@@ -36,4 +47,4 @@ async function atomicWrite(filename, buffer, beforeReplace) {
   }
 }
 
-module.exports = { atomicWrite };
+module.exports = { atomicWrite, writeVerifiedFile };

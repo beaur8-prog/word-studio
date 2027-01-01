@@ -1,6 +1,6 @@
 import init, { HwpDocument } from '@rhwp/core';
 import wasmUrl from '@rhwp/core/rhwp_bg.wasm?url';
-import JSZip from 'jszip';
+import { readDocumentArchive } from '../document-archive';
 import { editableHwp, serializeHwp, hwpHtmlBytes } from './conversion';
 import documentLimits from '../../electron/document-limits.json';
 import type { HwpProgressReporter } from './progress';
@@ -32,11 +32,7 @@ scope.onmessage = async ({ data }) => {
       const bytes = new Uint8Array(data.bytes);
       if (!bytes.length || bytes.length > documentLimits.documentFileBytes) throw new Error(`${documentLimits.documentFileBytes / 1024 / 1024} MiB 이하의 HWP/HWPX 문서를 선택하세요.`);
       if (data.extension === 'hwpx') {
-        const zip = await JSZip.loadAsync(bytes);
-        const entries = Object.values(zip.files);
-        const size = entries.reduce((sum, entry) => sum + ((entry as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize ?? 0), 0);
-        if (entries.length > 10000 || size > documentLimits.documentInflatedBytes) throw new Error(`압축을 푼 HWPX가 ${documentLimits.documentInflatedBytes / 1024 / 1024} MiB 또는 내부 파일 10,000개를 넘습니다.`);
-        if (!zip.file('Contents/content.hpf') || !zip.file('Contents/header.xml')) throw new Error('유효한 HWPX 문서가 아닙니다.');
+        await readDocumentArchive(bytes, 'HWPX');
       } else if (![0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1].every((value, i) => bytes[i] === value)) {
         throw new Error('HWP 5.x 문서가 아닙니다. 구형 HWP 3.x는 한글에서 HWP 5.x 또는 HWPX로 변환하세요.');
       }

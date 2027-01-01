@@ -2,7 +2,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
-const { atomicWrite } = require('./atomic-write.cjs');
+const { atomicWrite, writeVerifiedFile } = require('./atomic-write.cjs');
 const MAX = require('./document-limits.json').studioDocumentBytes;
 const ID = /^[a-zA-Z0-9_-]{1,128}$/;
 const INLINE_MAX = 64 * 1024 * 1024;
@@ -57,11 +57,7 @@ function createRecoveryStore(directory) {
   }
   async function writeSnapshot(id, serialized) {
     const name = id + '.' + randomUUID() + '.snapshot', filename = path.join(directory, name);
-    const handle = await fs.open(filename, 'wx', 0o600);
-    let failure;
-    try { await handle.writeFile(serialized); await handle.sync(); } catch (error) { failure = error; }
-    try { await handle.close(); } catch (error) { failure ||= error; }
-    if (failure) { await fs.rm(filename, { force: true }).catch(() => {}); throw failure; }
+    await writeVerifiedFile(filename, Buffer.from(serialized));
     return name;
   }
   async function readList() {
