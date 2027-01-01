@@ -102,7 +102,7 @@ function inkContext() {
 }
 
 export function horizontalInkFits(paragraph: HTMLElement, range: Range, bounds: Pick<DOMRect, 'left' | 'right'>,
-  scale = 1, band?: Pick<DOMRect, 'top' | 'bottom'>): boolean {
+  scale = 1, band?: Pick<DOMRect, 'top' | 'bottom'>, retainedStart?: DOMRect): boolean {
   const canvas = inkContext();
   if (!canvas || scale === 1 && getComputedStyle(paragraph).transform !== 'none') return false;
   const walker = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
@@ -129,7 +129,13 @@ export function horizontalInkFits(paragraph: HTMLElement, range: Range, bounds: 
       const ink = canvas.measureText(segment);
       const left = box.left - scale * (ink.actualBoundingBoxLeft + 1) / detail;
       const right = box.left + scale * (ink.actualBoundingBoxRight + 1) / detail;
-      if (!(left >= bounds.left && right <= bounds.right)) return false;
+      // At 16x detail the safety pixel plus a quarter-pixel bearing can
+      // extend one layout unit beyond the unpadded edge (e.g. Menlo A).
+      // Keep only the identical, already painted first glyph in that case.
+      const unchangedStart = retainedStart && !index && box.left === retainedStart.left &&
+        box.top === retainedStart.top && box.bottom === retainedStart.bottom && box.width === retainedStart.width &&
+        box.left >= bounds.left && left >= bounds.left - scale * (1 / detail + 1 / 64);
+      if (!((left >= bounds.left || unchangedStart) && right <= bounds.right)) return false;
     }
   }
   return true;
@@ -1781,6 +1787,15 @@ function restoreFittedCellLineEnds(paragraph: HTMLParagraphElement, reference: H
     paragraph.replaceChildren(...original);
     if (terminal) paragraph.style.cssText = originalStyle;
   };
+  let retainedStart: DOMRect | undefined;
+  if (reference.fixedCell && !terminal && scale === 1) {
+    const first = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT).nextNode() as Text | null;
+    if (first && /^[A-Za-z]/.test(first.data)) {
+      range.setStart(first, 0);
+      range.setEnd(first, 1);
+      retainedStart = range.getBoundingClientRect();
+    }
+  }
   const flow = lineOpportunities(input, cuts, range);
   // Body-line paragraphs use their own run heights. A new inline box
   // inheriting the DOCX paragraph mark can raise a shorter run.
@@ -1797,7 +1812,8 @@ function restoreFittedCellLineEnds(paragraph: HTMLParagraphElement, reference: H
   const bands = retainedTextBands(paragraph, range, bounds);
   if (!bands || bands.size !== priorBands.size || [...bands].some(band => !priorBands.has(band)) ||
       elements.some((element, i) => geometry(element) !== sizes[i]) || paragraph.textContent !== text ||
-      !matchesStoredWrap(paragraph, text, reference.ends) || !horizontalInkFits(paragraph, range, bounds, scale)) {
+      !matchesStoredWrap(paragraph, text, reference.ends) ||
+      !horizontalInkFits(paragraph, range, bounds, scale, undefined, retainedStart)) {
     restore();
     return;
   }
