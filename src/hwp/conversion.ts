@@ -91,6 +91,7 @@ import { elementRanges, topLevelHwpPasteBlocks } from './markup-ranges';
 import { stageHwpCharacterStyles } from './export-character-width';
 import { planHwpGridRows } from './export-grid-rows';
 import { repairBinaryExtraPage } from './export-binary-pages';
+import { restoreSplitTableGaps } from './export-table-gap';
 import { restoreNativeTableLead, type NativePrintPlan } from './export-table-lead';
 
 export interface EditableHwp {
@@ -4811,6 +4812,8 @@ export function serializeHwp(Core: typeof HwpDocument, html: string, page: PageS
     if (withGrid !== doc) { doc.free(); doc = withGrid; }
     const withTextboxPaint = restoreNativeBoxPaint(Core, doc, textboxPaint);
     if (withTextboxPaint !== doc) { doc.free(); doc = withTextboxPaint; }
+    const withSplitGaps = restoreSplitTableGaps(Core, doc, nativePrint?.splitGaps, nativePrint?.pages);
+    if (withSplitGaps !== doc) { doc.free(); doc = withSplitGaps; }
     const withTableLead = restoreNativeTableLead(Core,doc,nativePrint,format);
     if (withTableLead !== doc) { doc.free(); doc = withTableLead; }
     const withContinuationPlacement = restoreNativeContinuationPlacement(Core, doc, nativePrint?.continuations, nativePrint?.pages ?? 0);
