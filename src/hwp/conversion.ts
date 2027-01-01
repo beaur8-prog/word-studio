@@ -135,7 +135,29 @@ const px = (value: number) => Math.round(value / 75 * 100) / 100;
 const cssStyle = (tag: string, css: string) => /\sstyle="/.test(tag) ? tag.replace(/(?<=\s)style="([^"]*)"/, (_, old) => `style="${old};${css}"`) : tag.replace(/>$/, ` style="${css}">`);
 
 
-function tableGeometry(doc: HwpDocument, section: number, para: number, control: number, paragraphControls: Control[], html: string, pitches: Map<string, number>, splitCellLines: Map<string, HwpPaintedLine[]>, nextPageBreak: boolean, whiteFills: ReadonlySet<number>, tabs?: (cell: number, paragraph: number) => string, hwpxFontSpace?: readonly boolean[], rasterFills?: Readonly<Record<number, HwpCellRasterPicture>>, fixedSpaces?: (cell: number, p: number) => readonly number[] | undefined, paired = false, windowsMetrics = false, measureFlow = false): string {
+type LeadingReader = (shape: number) => string | undefined;
+function absoluteLine(tag: string, props: Record<string, any>, shape?: LeadingReader): string {
+  const fixed = props?.lineSpacingType === 'Fixed';
+  if ((!fixed && props?.lineSpacingType !== 'Minimum') || !(props.lineSpacing > 0)) return tag;
+  if (fixed && /data-hwp-(?:body-line|cell-line)=/.test(tag)) return tag;
+  // The query API rounds to 0.1px. Recover the authored spacing in
+  // twips from the matching live paragraph shape to avoid 1-twip drift.
+  const xml = shape?.(props.paraShapeId) ?? '';
+  // Binary-origin HWPX has a compatibility switch. The default
+  // element uses twice the units of the preceding case.
+  const definition = [...xml.matchAll(/<hh:lineSpacing\b[^>]*>/g)].at(-1)?.[0];
+  if (!definition?.includes(fixed ? 'type="FIXED"' : 'type="AT_LEAST"')) return tag;
+  const declared = Number(/\bvalue="(\d+)"/.exec(definition ?? '')?.[1]);
+  const value = Math.round(Math.abs(declared / 150 - props.lineSpacing) < .051 ?
+    declared / 10 : props.lineSpacing * 15);
+  if (!(value > 0 && value <= 30000) || tag.includes('data-word-line-rule=')) return tag;
+  // A last-line ink pitch is for painting. It must never replace the
+  // editable minimum, even when one run is taller than the floor.
+  return cssStyle(tag, 'line-height:' + value / 20 + 'pt;').replace(/>$/,
+    ' data-word-line-rule="' + (fixed ? 'exact' : 'atLeast') + '" data-word-line="' + value / 20 + 'pt">');
+}
+
+function tableGeometry(doc: HwpDocument, section: number, para: number, control: number, paragraphControls: Control[], html: string, pitches: Map<string, number>, splitCellLines: Map<string, HwpPaintedLine[]>, nextPageBreak: boolean, whiteFills: ReadonlySet<number>, tabs?: (cell: number, paragraph: number) => string, hwpxFontSpace?: readonly boolean[], rasterFills?: Readonly<Record<number, HwpCellRasterPicture>>, fixedSpaces?: (cell: number, p: number) => readonly number[] | undefined, paired = false, windowsMetrics = false, measureFlow = false, readShape?: LeadingReader): string {
   const dims = JSON.parse(doc.getTableDimensions(section, para, control));
   if (dims.cellCount > 50000 || dims.colCount > 1000 || dims.rowCount > 10000) throw new Error('편집할 표의 셀 수가 너무 많습니다.');
   const tableProperties = JSON.parse(doc.getTableProperties(section, para, control));
@@ -2477,7 +2499,7 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
           !c.textDirection && cellParagraph >= 2 && !entities(text.replace(/<[^>]*>/g, '')).trim()
           ? finalGridGap(doc, section, para, control, index, cellParagraph - 1, px(c.width)) : undefined;
         const leading = gap ? 'margin-top:' + gap + 'px;' : '';
-        return paragraphAutoSpace(cssStyle(tag, paragraphCssValue + leading + (tableSpaces ? 'line-height:0.1pt;' : mixed)), properties);
+        return absoluteLine(paragraphAutoSpace(cssStyle(tag, paragraphCssValue + leading + (tableSpaces ? 'line-height:0.1pt;' : mixed)), properties), properties, readShape);
       } catch { return tag; }
     }
     if (tag === '</td>') {
@@ -2485,7 +2507,7 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
       // leading is on the table; DOCX supplies the required terminal carrier.
       // An actual empty source paragraph is handled by the paragraph path.
       const occupied = cellParagraph || hasOnlyInlineTable(html.slice(cellStart, offset).trim());
-      return `${occupied ? '' : paragraphAutoSpace(`<p style="${paragraphStyle}">`, paragraphProperties) + '</p>'}</${header ? 'th' : 'td'}>`;
+      return `${occupied ? '' : absoluteLine(paragraphAutoSpace(`<p style="${paragraphStyle}">`, paragraphProperties), paragraphProperties, readShape) + '</p>'}</${header ? 'th' : 'td'}>`;
     }
     if (/^<tr\b/.test(tag)) {
       if (continuationRows.has(row)) tag = tag.replace(/>$/, ' data-row-split="allow">');
@@ -4066,7 +4088,8 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
             metadata?.paragraphs[`${section}:${para + 1}`]?.pageBreak === true;
           controlHtml = tableGeometry(doc, section, para, c.controlIndex, paragraphControls, controlHtml, pitches, splitCellLines, hasNextPageBreak, whiteFills,
             (cell, p) => hwpTabAttribute(equationMetadata().get(`${section}:${para}/t${ordinal}/c${cell}/p${p}`)?.tabStops), metadata?.hwpxCellFontSpace, metadata?.hwpxCellRasterFills,
-            (cell, p) => equationMetadata().get(`${section}:${para}/t${ordinal}/c${cell}/p${p}`)?.fixedSpaces, !!sideBySideAnchor, windowsMetrics, measureFlow && !hasColumns && !noteStory);
+            (cell, p) => equationMetadata().get(`${section}:${para}/t${ordinal}/c${cell}/p${p}`)?.fixedSpaces, !!sideBySideAnchor, windowsMetrics, measureFlow && !hasColumns && !noteStory,
+            id => layout?.(section, para)?.definitions.get(id));
           if (relatedTableLayout && c === paragraphControls[0])
             controlHtml = controlHtml.replace(/^<table\b/, `<table ${hwpRelatedTableLayoutAttribute}="${escape(relatedTableLayout)}"`);
           if (sideBySideAnchor && c === pair[0])
@@ -4595,6 +4618,7 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
               ' data-hwp-prior-picture="true"');
           } else if (pos) open = open.replace(/^<p\b/, '<p' + guide(pos.page, pos.y, pos.h, pos.w, -1));
         }
+        open = absoluteLine(open, properties, id => layout?.(section, para)?.definitions.get(id));
         append(styledParagraph(section, para, open, content, properties), before);
       }
       onProgress?.({ label: '본문·표·그림을 변환하는 중…', completed: globalPara + 1, total, unit: '문단' });

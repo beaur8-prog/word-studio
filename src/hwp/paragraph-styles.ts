@@ -1,5 +1,6 @@
 import type { HwpDocument } from '@rhwp/core';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
+import { editSpacings } from './native-flow-grid';
 import { entities } from './cell-content';
 import { xmlText } from './hyperlinks';
 import documentLimits from '../../electron/document-limits.json';
@@ -14,16 +15,24 @@ const headingLevel = (name: string) => Number(/^(?:Heading|제목)\s*([1-6])$/i.
 export function stageParagraphStyles(html: string) {
   const prefix = 'WORDSTUDIO-STYLE-' + crypto.randomUUID() + '-';
   const names = new Map<string, NamedStyle>();
-  const markers = new Map<string, NamedStyle>();
-  const staged = html.replace(/<p\b([^>]*\bdata-export-key="([^"]+)"[^>]*)>([\s\S]*?)<\/p>/g,
-    (whole, attrs: string, key: string, body: string) => {
+  const markers = new Map<string, { style?: NamedStyle; leading?: { type: 'AT_LEAST' | 'FIXED'; twips: number } }>();
+  const staged = html.replace(/<p\b([^>]*\bdata-export-(?:leading|key)="[^"]+"[^>]*)>([\s\S]*?)<\/p>/g,
+    (whole, attrs: string, body: string) => {
+      if (!body.replace(/<[^>]*>/g, '').trim()) return whole;
+      const key = /\bdata-export-key="([^"]+)"/.exec(attrs)?.[1] ?? '';
       const id = entities(key), name = entities(/\bdata-export-name="([^"]+)"/.exec(attrs)?.[1] || key);
-      if (!valid(id) || !valid(name) || !body.replace(/<[^>]*>/g, '').trim()) return whole;
-      const style = names.get(id) ?? { id, name };
-      names.set(id, style);
+      const style = valid(id) && valid(name) ? names.get(id) ?? { id, name } : undefined;
+      if (style) names.set(id, style);
+      const spacing = /\bdata-export-leading="(atLeast|exact) (\d{1,5})"/.exec(attrs);
+      if (!style && !spacing) return whole;
       const marker = prefix + markers.size + '-END';
-      markers.set(marker, style);
-      return '<p' + attrs + '>' + body + marker + '</p>';
+      markers.set(marker, { style, leading: spacing ?
+        { type: spacing[1] === 'atLeast' ? 'AT_LEAST' : 'FIXED', twips: Number(spacing[2]) } : undefined });
+      // A trailing unstyled token can replace the only character
+      // shape of an empty cell. Stay in its existing outer span.
+      const content = body.startsWith('<span') && body.endsWith('</span>') ?
+        body.slice(0, -7) + marker + '</span>' : body + marker;
+      return '<p' + attrs + '>' + content + '</p>';
     });
   return { html: staged, restore(Core: typeof HwpDocument, doc: HwpDocument, warnings: string[]) {
     if (!markers.size) return doc;
@@ -35,6 +44,8 @@ export function stageParagraphStyles(html: string) {
     const header = strFromU8(files['Contents/header.xml']);
     const original = Number(/<hh:styles\b[^>]*\bitemCnt="(\d+)"/.exec(header)?.[1]);
     if (!Number.isInteger(original) || original < 1) throw Error('한글 문단 스타일 목록을 읽을 수 없습니다.');
+    const shapes = html.includes('data-export-leading="') ? editSpacings(header) : undefined;
+    let leadingMisses = 0;
     const allocated = new Map<NamedStyle, number>();
     const styles: string[] = [];
     let overflow = 0;
@@ -53,9 +64,16 @@ export function stageParagraphStyles(html: string) {
         const p = stack.at(-1);
         if (!p) continue;
         if (tag.startsWith('<hp:run')) { p.character ??= /\bcharPrIDRef="(\d+)"/.exec(tag)?.[1]; continue; }
-        const style = markers.get(tag);
-        if (!style) throw Error('한글 스타일의 문단 연결을 확인할 수 없습니다.');
+        const marker = markers.get(tag);
+        if (!marker) throw Error('한글 스타일의 문단 연결을 확인할 수 없습니다.');
         markers.delete(tag);
+        const { style, leading } = marker;
+        if (leading) {
+          const adjusted = shapes?.absolute(p.open, leading.type, leading.twips);
+          if (adjusted) { p.open = adjusted; changed.set(p.start, adjusted); }
+          else leadingMisses++;
+        }
+        if (!style) continue;
         let index = allocated.get(style);
         if (index === undefined) {
           index = original + styles.length;
@@ -74,7 +92,8 @@ export function stageParagraphStyles(html: string) {
     }
     if (markers.size) throw Error('일부 문단 스타일의 저장 위치를 찾지 못했습니다.');
     if (overflow) warnings.push('한글 스타일 개수 한도를 넘은 문단 ' + overflow + '개는 직접 서식으로 저장했습니다.');
-    files['Contents/header.xml'] = strToU8(header.replace(/(<hh:styles\b[^>]*\bitemCnt=")\d+"/, (_, start) => start + (original + styles.length) + '"')
+    if (leadingMisses) warnings.push('문단 ' + leadingMisses + '개의 절대 줄 간격을 일반 줄 간격으로 저장했습니다.');
+    files['Contents/header.xml'] = strToU8((shapes?.finish() ?? header).replace(/(<hh:styles\b[^>]*\bitemCnt=")\d+"/, (_, start) => start + (original + styles.length) + '"')
       .replace('</hh:styles>', () => styles.join('') + '</hh:styles>'));
     return new Core(zipSync(files, { level: 1 }));
   } };

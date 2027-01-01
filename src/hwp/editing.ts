@@ -29,7 +29,7 @@ import { measuredPicturePosition } from './picture-placement';
 import { imageFloating, imageOutsidePaper } from '../image-floating';
 import { layoutTabs, parseTabStops } from '../document-tabs';
 import { paintHwpProgress, type HwpProgressReporter } from './progress';
-import { hwpCellAdvance, parseHwpCellLine } from '../hwp-cell-line';
+import { cssPixels, hwpCellAdvance, parseHwpCellLine } from '../hwp-cell-line';
 import { unwrapHwpCellPrefixes } from '../hwp-cell-terminal';
 import { encodeHwpBodyLine, parseHwpBodyLine } from '../hwp-body-line';
 import { questionPairTypography } from '../hwp-question-pair';
@@ -65,6 +65,10 @@ async function renderedBody(root: HTMLElement, doc: StudioDocument, checkpoint?:
       .map(span => ({ span, color: getComputedStyle(span).color }));
     const emptyText = 'WORDSTUDIO-EMPTY-PARAGRAPH-' + crypto.randomUUID();
     const literal = root.textContent ?? '';
+    // Fixed line boxes emitted by the Hancom pagination bridge can
+    // describe painted ink, with a different authored em or pitch.
+    // The native restoration passes already replay those measurements.
+    const projected = !!root.querySelector('[data-hwp-flow-line],[data-hwp-body-line],[data-hwp-flow-grid],[data-hwp-column-lines],[data-hwp-source-wrap]');
     const emptyCellText = ['\u2060', '\u200b', '\ue000', '\ue001', '\ue002'].find(text => !literal.includes(text));
     let emptyCount = 0, emptyCells = 0;
     // Read the same rendered source before changing any of its paragraphs.
@@ -85,6 +89,14 @@ async function renderedBody(root: HTMLElement, doc: StudioDocument, checkpoint?:
       if (bodyLine) paragraph.style.lineHeight = `${bodyLine.percent}%`;
       else if (line > 0 && font > 0) paragraph.style.lineHeight = `${Math.round(line / font * 100)}%`;
       for (const property of ['font-family', 'font-size', 'font-weight', 'font-style', 'color']) span.style.setProperty(property, computed.getPropertyValue(property));
+      // Word's minimum is the authored floor, not the temporary height
+      // used to paint a larger run, formula or picture in the editor.
+      const rule = element.dataset.wordLineRule;
+      if (!projected && !policy && (rule === 'atLeast' || rule === 'exact')) {
+        const authored = cssPixels(element.dataset.wordLine) ?? cssPixels(element.style.lineHeight);
+        if (authored && authored >= 1 / 15 && authored <= 2000)
+          paragraph.dataset.exportLeading = rule + ' ' + Math.round(authored * 15);
+      }
       const heading = /^H([1-6])$/.exec(element.tagName)?.[1];
       const id = element.dataset.wordParagraphStyle;
       if (heading || id && id !== 'Normal') {
@@ -116,6 +128,10 @@ async function renderedBody(root: HTMLElement, doc: StudioDocument, checkpoint?:
             const style = getComputedStyle(neighbor);
             return font < parseFloat(style.fontSize) && line < parseFloat(style.lineHeight);
           });
+        // A spacer between matching native continuation runs is measured
+        // relative to its own em. A second carrier outside that run would
+        // assign the default character shape to the empty paragraph.
+        if (compactCellLine) delete paragraph.dataset.exportLeading;
         // The native HTML parser drops empty spans. Carry the authored
         // character style without broadening a table's automatic cell width.
         if (parent === root) {
@@ -125,7 +141,7 @@ async function renderedBody(root: HTMLElement, doc: StudioDocument, checkpoint?:
             // An empty cell or spacer has no run for the native paste to
             // style. Without this marker a 3 pt rule becomes a 10 pt line
             // on the next import. Leave unstyled defaults on their fast path.
-            parent?.matches('td,th') && Math.round(font*75) < 1000 ||
+            parent?.matches('td,th') && (Math.round(font*75) < 1000 || !!paragraph.dataset.exportLeading) ||
             // Empty lines above or between nested grids still reserve their
             // own em. Defaulting to 10pt can hide the final row of the cell.
             parent?.matches('td,th') && parent.querySelector(':scope > table'))) {
@@ -497,11 +513,18 @@ export function fitMeasuredHwpLines(root: HTMLElement) {
           }));
           continue;
         }
+        // A self-contained title with absolute Word leading may have a
+        // different measured ink width with a fallback font. If both ink
+        // boxes fit, folding that font delta into the authored tracking
+        // would apply it anew every time the document is reopened.
+        const inset = (parseFloat(p.style.marginLeft) || 0) + (parseFloat(p.style.marginRight) || 0) +
+          (parseFloat(p.style.textIndent) || 0);
+        if ((p.dataset.wordLineRule === 'atLeast' || p.dataset.wordLineRule === 'exact') &&
+            Math.max(actual, ink) + Math.max(0, inset) + 1 < width &&
+            !/ {3,}|\t/.test(p.textContent ?? '') && !p.closest('td,th')) continue;
         const heading = p.style.textAlign === 'center' && parseFloat(getComputedStyle(copy).fontSize) >= 20 && gap > 0;
         if (Math.abs(gap) <= (heading ? 4 : 2.5) &&
             Math.abs(ink - actual) <= actual * (heading ? .25 : .18) && Math.abs(gap) > .02) {
-          const inset = (parseFloat(p.style.marginLeft) || 0) + (parseFloat(p.style.marginRight) || 0) +
-            (parseFloat(p.style.textIndent) || 0);
           const tight = heading && inset > 0 && Math.abs(width - inset - ink) < 1;
           for (const run of runs) {
             const spacing = (parseFloat(run.style.letterSpacing) || 0) + gap;

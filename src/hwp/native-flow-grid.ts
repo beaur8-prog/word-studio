@@ -348,6 +348,29 @@ export function editSpacings(header: string) {
     if (!Number.isSafeInteger(id) || id < 0 || id >= definitions.size || !shape)
       throw Error('문단 서식 번호를 확인할 수 없습니다.');
   return {
+    absolute(open: string, type: 'AT_LEAST' | 'FIXED', twips: number) {
+      const id = integer(open, 'paraPrIDRef');
+      const original = definitions.get(id);
+      if (!original || !Number.isSafeInteger(twips) || twips < 1 || twips > 30000) return;
+      const key = type + ':' + id + ':' + twips;
+      let output = known.get(key);
+      if (output === undefined) {
+        output = definitions.size + add.length;
+        if (output > 65534 || add.length >= 4096 || !original.includes('<hh:lineSpacing ')) return;
+        // Heading and body can share a shape. Clone just the edited
+        // property; do not mutate every paragraph that happens to use it.
+        const split = original.includes('<hp:default>');
+        let line = 0;
+        const updated = original
+          .replace(/<hh:paraPr\b[^>]*>/, (tag) => attributes(tag, { id: output! }))
+          .replace(/<hh:lineSpacing\b[^>]*>/g, (tag) =>
+            attributes(tag, { type, value: twips * (split && !line++ ? 5 : 10) }),
+          );
+        add.push(updated);
+        known.set(key, output);
+      }
+      return attributes(open, { paraPrIDRef: output });
+    },
     hard(owner: Owner) {
       const shape = definitions.get(integer(owner.open, 'paraPrIDRef')) ?? '';
       return owner.open.includes(' pageBreak="1"') || /<hh:breakSetting\b[^>]*\bpageBreakBefore="1"/.test(shape);
