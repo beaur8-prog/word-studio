@@ -131,11 +131,11 @@ function rightLabelPadding(p: HTMLElement) {
   const value = p.textContent ?? '';
   const padding = p.dataset.hwpSourceSpaces === 'true' && /^\S+(?: \S+)* +$/u.test(value) &&
     /^ +$/.test(p.lastElementChild?.textContent ?? '');
-  // At fractional Windows scaling, break-spaces can wrap only the
+  // For narrow decimal cells and Windows thousands, break-spaces can wrap only the
   // trailing pad of a compressed number. Discard its advance, keeping
   // the source character. Digits must still wrap in an edited cell.
   if (!padding) {
-    if (!/^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)? $/.test(value) || !useWindowsHwpMetrics()) return false;
+    if (!/^[+-]?\d+\.\d+ $/.test(value) && (!/^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)? $/.test(value) || !useWindowsHwpMetrics())) return false;
     const run = p.firstElementChild as HTMLElement | null;
     const scale = Number(run?.style.getPropertyValue('--word-character-scale'));
     if (!(scale > 0 && scale < 100) || run?.textContent !== value) return false;

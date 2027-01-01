@@ -2206,6 +2206,20 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
             }
           }
         }
+        // A small centred label can have an unscaled separator between
+        // two compressed runs. Preserve the witness for just this line.
+        if (outer && outer <= 256 && c.rowSpan === 1 && c.colSpan === 1 && cellParagraph === 1 && final &&
+            fitCount === 1 && paintedCount === 1 && !pitches.has('cross-page:' + key) &&
+            !tag.includes(hwpSourceWrapAttribute) && !c.textDirection && properties.alignment === 'center' &&
+            !properties.indent && !properties.marginLeft && !properties.marginRight && text.includes(characterScaleProperty)) {
+          const label = hwpRunText(text);
+          const width = outer - px(c.paddingLeft + c.paddingRight);
+          if (width > 8 && label.length <= 24 && /^[가-힣]+[·ㆍ][가-힣]+$/u.test(label)) {
+            const shape = { fingerprint: hwpWrapFingerprint(label), ends: [normalizeHwpWrapText(label).length],
+              cellWidth: { outer, text: Math.round(width * 1000) / 1000 } };
+            tag = tag.replace(/>$/, ` ${hwpSourceWrapAttribute}="${escape(JSON.stringify(shape))}">`);
+          }
+        }
         const expression = c.rowSpan === 2 && properties.alignment === 'center' && paintedCount === 1 &&
           !properties.spacingAfter && !properties.spacingBefore && !/<(?:img|svg|table|br|sup|sub|a)\b/i.test(text) &&
           hwpShortCellExpression(hwpRunText(text));

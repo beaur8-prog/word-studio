@@ -298,7 +298,7 @@ export function nestedTableGeometry(doc: HwpDocument, section: number, paragraph
       // Project it onto the actual rounded grid used by the nested table.
       // Keep it separate from top-level and floating-cell measurements.
       if (path.length === 2 && simple && !c.textDirection && !cellPosition && !c.diagonalSlash && !c.diagonalBackSlash &&
-          (char.fontFamily === '돋움체' || char.fontFamily === '맑은 고딕' && properties.indent < 0 ||
+          (char.fontFamily === '돋움체' || (char.fontFamily === '휴먼명조' || char.fontFamily === '맑은 고딕') && properties.indent < 0 ||
             char.fontFamily === '돋움' && /<br\b/i.test(text)) &&
           properties.koreanBreakUnit === 1 && properties.indent <= 0 &&
           !/<(?:a|sup|sub)\b|\t/i.test(text) && !text.includes(characterScaleProperty)) {

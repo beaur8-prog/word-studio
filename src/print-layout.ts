@@ -36,7 +36,7 @@ import { layoutWordContextualSpacing } from './word-contextual-spacing';
 import { layoutWordListLabels } from './word-list-labels';
 import { layoutHwpCellLines, matchHwpCellStruts, type HwpPrintCellCache } from './hwp-cell-line-metrics';
 import { layoutHwpAuthoredCellTerminals } from './hwp-authored-cell-terminal';
-import { layoutCellCharacterScale } from './cell-character-scale';
+import { layoutCellCharacterScale, releaseCentredScale } from './cell-character-scale';
 import { layoutHwpInlineTextBoxLines } from './hwp-inline-textbox-print';
 import { hwpFloatingBoxFontFallback, hwpFloatingBoxProofSelector, layoutHwpFloatingTextBoxLines } from './hwp-floating-textbox-print';
 import { layoutNestedHwpHangingScale } from './hwp-nested-hanging-layout';
@@ -486,6 +486,7 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
     layoutWordAutoFitTables(content, true);
     layoutHwpCenteredTableBorders(table, wordLayout.paintHwpCellLines !== false);
     alignHwpMeasuredGrid(table);
+    releaseCentredScale(table);
     layoutShortHwpCellWidths(table);
     layoutMixedHwpCellRuns(table);
     layoutJustifiedCellRuns(table);

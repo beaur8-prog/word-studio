@@ -4,9 +4,9 @@ import { hwpSourceAdvanceRun, matchesStoredWrap, type HwpSourceAdvancePlan } fro
 import { sourceLineBoundaries } from './hwp-source-cell-lines';
 import { paragraphTextWalker } from './paragraph-fragments';
 
-// Reference advances for U+0020 in the three recorded Korean faces.
+// Reference advances for U+0020 in the recorded Korean faces.
 // Keep the fallback's outlines and strut. Only recover its missing advance.
-const faces = new Map([['돋움체', .5], ['돋움', 342 / 1024], ['malgun gothic', 360 / 1024]]);
+const faces = new Map([['휴먼명조', .25], ['돋움체', .5], ['돋움', 342 / 1024], ['malgun gothic', 360 / 1024]]);
 
 function exactText(p: HTMLElement) {
   if (!p.querySelector('br')) return p.textContent || '';
@@ -33,6 +33,8 @@ export function missingFixedCellCandidate(p: HTMLElement, scale = 1) {
       text.length > 2048 || !/[가-힣]/.test(text) || /[\r\t]/.test(text) ||
       hwpWrapFingerprint(text) !== proof.fingerprint || normalizeHwpWrapText(text).length !== proof.ends.at(-1)) return false;
   const style = getComputedStyle(p), c = getComputedStyle(cell);
+  if (familyName(style.fontFamily) === '휴먼명조' &&
+      (!proof.nestedMeasure || parseFloat(style.textIndent) >= 0 || p.querySelector('[style*="--word-character-scale"]'))) return false;
   if (!faces.has(familyName(style.fontFamily)) || style.writingMode !== 'horizontal-tb' || style.direction !== 'ltr' ||
       style.transform !== 'none' || !['justify', 'left', 'start', 'center'].includes(style.textAlign)) return false;
   const outer = cell.getBoundingClientRect().width / scale;
@@ -90,7 +92,14 @@ export function projectFixedCell(p: HTMLElement): HwpSourceAdvancePlan | undefin
     if (!leaf.length) continue;
     const css = getComputedStyle(leaf.parentElement!);
     const base = parseFloat(css.letterSpacing) || 0, size = parseFloat(css.fontSize);
-    if (familyName(css.fontFamily) !== face || !(size >= 6 && size <= 100) ||
+    // The HWP serif often switches face for the list bullet and for
+    // Western numbers. Measure each actual run in its own fallback.
+    const runFace = familyName(css.fontFamily);
+    const companion = face === '휴먼명조' && (
+      runFace === '한양신명조' && !/[가-힣a-z0-9]/iu.test(leaf.data) ||
+      (runFace === 'palatino linotype' || runFace === 'times new roman') && /^[\u0020-\u007e\u00a0]+$/.test(leaf.data)
+    );
+    if ((!companion && runFace !== face) || !(size >= 6 && size <= 100) ||
         css.fontStyle !== 'normal' || css.transform !== 'none' || parseFloat(css.wordSpacing)) return;
     ctx.font = css.fontWeight + ' ' + css.fontSize + ' ' + css.fontFamily;
     const gap = space * size - ctx.measureText(' ').width;

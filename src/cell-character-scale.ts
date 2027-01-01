@@ -88,6 +88,53 @@ function measuredBreakScale(value: unknown, text: string, width: number, indent:
   return { scale, hanging: indent };
 }
 
+// Whitespace inset in the source is physical, never stretched with the
+// glyphs. Only consume a measured centre label in its original fixed column.
+type CentreRun = { text: string; scale: number | null };
+function measuredCentre(value: unknown, literal: string, outer: number, left: number, right: number, runs: CentreRun[]) {
+  const proof = parseHwpSourceWrap(value);
+  if (!proof?.cellWidth || !Number.isFinite(outer) || Math.abs(proof.cellWidth.outer - outer) > .75 ||
+      proof.ends.length > 8 || Object.keys(proof).some(k => !['fingerprint','ends','cellWidth'].includes(k)) ||
+      proof.fingerprint !== hwpWrapFingerprint(literal) || normalizeHwpWrapText(literal).length !== proof.ends.at(-1) ||
+      !runs.length || runs.map(r => r.text).join('') !== literal || excludedCharacter.test(literal)) return;
+  const scale = runs[0].scale;
+  if (!scale || scale < 75 || scale >= 100) return;
+  const separator = runs.length === 3 && !left && !right && proof.ends.length === 1 &&
+    /^[가-힣]+[·ㆍ][가-힣]+$/u.test(literal) && /^[·ㆍ]$/u.test(runs[1].text) &&
+    (runs[1].scale ?? 100) === 100 && runs[2].scale === scale;
+  const inset = left + right;
+  if (!separator && !(proof.ends.length >= 2 && left > 0 && right > 0 && Math.abs(left - right) < .1 &&
+      inset < outer - 8 && runs.every(r => r.scale === scale))) return;
+  const factor = scale / 100;
+  const width = inset ? 'calc(' + 100 / factor + '% - ' + inset / factor + 'px)' : 100 / factor + '%';
+  return { style: 'width:' + width + ';transform:scaleX(' + factor + ');transform-origin:left center',
+    lines: proof.ends.length };
+}
+
+function centreOnPaper(p: HTMLParagraphElement, cell: HTMLTableCellElement) {
+  if (p.style.textAlign !== 'center' || !p.dataset.hwpSourceWrap || parseFloat(p.style.textIndent) ||
+      p.querySelector(':not(span),span span') || p.style.transform || p.style.width ||
+      p.matches('[data-paragraph-border-box],[data-word-paragraph-reflection]')) return;
+  const measured = measuredCentre(p.dataset.hwpSourceWrap, p.textContent || '', Number(cell.getAttribute('colwidth')),
+    parseFloat(p.style.marginLeft) || 0, parseFloat(p.style.marginRight) || 0,
+    [...p.children].map(r => ({ text: r.textContent || '', scale: parseCharacterScale((r as HTMLElement).style.getPropertyValue(characterScaleProperty)) })));
+  if (!measured) return;
+  p.style.cssText += ';' + measured.style;
+  if (measured.lines > 1) p.dataset.hwpCentredLines = String(measured.lines);
+}
+
+export function releaseCentredScale(table: HTMLTableElement) {
+  for (const p of table.querySelectorAll<HTMLElement>('p[data-hwp-centred-lines]')) {
+    const count = paintedLineCount(p);
+    if (count > 0 && count < Number(p.dataset.hwpCentredLines)) {
+      p.style.removeProperty('width');
+      p.style.removeProperty('transform');
+      p.style.removeProperty('transform-origin');
+    }
+    delete p.dataset.hwpCentredLines;
+  }
+}
+
 function hasExplicitGrid(table: HTMLTableElement) {
   const columns = [...table.querySelectorAll<HTMLTableColElement>(':scope > colgroup > col')];
   return columns.length > 0 && columns.every(column =>
@@ -125,6 +172,7 @@ export function layoutCellCharacterScale(root: HTMLElement) {
       if (measured) first.style.cssText += ';' + cellCharacterScaleDimensions(measured.scale, measured.hanging);
     }
     if (cell.rowSpan !== 1) continue;
+    if (!owner) for (const p of paragraphs) centreOnPaper(p, cell);
     if (!owner && paragraphs.length > 1) {
       paragraphs.forEach((p, i) => {
         if (!/"(?:scaledCellLine|authoredCellRuns)"/.test(p.dataset.hwpSourceWrap ?? '')) return;
@@ -215,6 +263,18 @@ function cellDecorations(doc: ProseMirrorNode) {
         if (measured) decorations.push(scaleDecoration(position + offset + 2, first, measured.scale, measured.hanging));
       }
       if (cell.attrs.rowspan !== 1) return;
+      if (!nested) cell.forEach((p, innerOffset) => {
+        if (p.attrs.textAlign !== 'center' || !p.attrs.hwpSourceWrap || parseFloat(p.attrs.firstLineIndent) ||
+            p.attrs.paragraphBorderBox || p.attrs.wordParagraphReflection ||
+            !p.content.content.every(r => r.isText && r.marks.every(m => m.type.name === 'textStyle'))) return;
+        const measured = measuredCentre(p.attrs.hwpSourceWrap, p.textContent, Number(cell.attrs.colwidth?.[0]),
+          Number(p.attrs.indent) || 0, parseFloat(p.attrs.rightIndent) || 0,
+          p.content.content.map(r => ({ text: r.text || '', scale: parseCharacterScale(r.marks[0]?.attrs.characterScale) })));
+        if (measured) {
+          const from = position + offset + innerOffset + 2;
+          decorations.push(Decoration.node(from, from + p.nodeSize, { style: measured.style }, { sourceLines: measured.lines }));
+        }
+      });
       // A nested cell can mix normal paragraphs and a paragraph with
       // its own measured scale. Apply only that paragraph's transform
       // while its width, text, hanging indent and runs still agree.
