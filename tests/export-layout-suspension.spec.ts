@@ -64,10 +64,13 @@ test('two HWP table DOCX exports complete with the same live editor present and 
   await expect.poll(async () => Number(await page.locator('.document-stack').getAttribute('data-pages'))).toBeGreaterThan(1);
 });
 
-test('only Word and PDF are offered for output', async ({ page }) => {
+test('Word and PDF stay first and Hancom copies and local folder conversion are separate', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: '내보내기', exact: true }).click();
-  await expect(page.locator('.format-cards strong')).toHaveText(['Word 문서 (.docx)', 'PDF 문서 (.pdf)']);
+  const cards = page.locator('.format-cards');
+  await expect(cards).toHaveCount(2);
+  await expect(cards.first().locator('strong')).toHaveText(['Word 문서 (.docx)', 'PDF 문서 (.pdf)']);
+  await expect(cards.last().locator('strong')).toHaveText(['한글 표준 문서 (.hwpx)', '한글 문서 (.hwp)', '폴더 일괄 변환']);
   await expect(page.locator('.backstage-nav')).not.toContainText(/wordstudio|HWP|HTML|텍스트로 내보내기/);
 });
 

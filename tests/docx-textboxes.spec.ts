@@ -1,3 +1,4 @@
+import { waitForLayout } from './helpers/layout-ready';
 import { writeFile } from 'node:fs/promises';
 import { test, expect, type Page } from '@playwright/test';
 import JSZip from 'jszip';
@@ -45,7 +46,9 @@ test('textbox stories and ordinary body have the same colors and coordinates in 
  await page.goto('/');await page.locator('input[type=file]').first().setInputFiles({name:'box.docx',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',buffer:await fixture('modern')});
  const editor=page.locator('.tiptap');await expect(editor.locator('.document-textbox-content')).toBeVisible();
  const measure=async(selector:string)=>page.locator(selector).evaluate(el=>{const p=el.closest('.print-page,.document-stack')!.getBoundingClientRect(),r=el.getBoundingClientRect();return{x:r.left-p.left,y:r.top-p.top,width:r.width,height:r.height,fill:getComputedStyle(el).backgroundColor};});
- await expect.poll(async()=>Math.round((await measure('.tiptap .document-textbox-content')).x)).toBe(116);const before=await measure('.tiptap .document-textbox-content');
+ await expect.poll(async()=>Math.round((await measure('.tiptap .document-textbox-content')).x)).toBe(116);
+ await waitForLayout(page,'.tiptap .document-textbox-content');
+ const before=await measure('.tiptap .document-textbox-content');
  await page.getByRole('button',{name:'보기',exact:true}).click();await page.getByRole('button',{name:'인쇄 미리보기',exact:true}).click();await expect(page.locator('.print-content .document-textbox-content')).toBeVisible();const after=await measure('.print-content .document-textbox-content');
  for(const key of ['x','y','width','height'] as const)expect(after[key]).toBeCloseTo(before[key],0);expect(after.fill).toBe(before.fill);
 });

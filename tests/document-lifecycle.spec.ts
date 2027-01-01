@@ -48,8 +48,8 @@ test('opening another document resets undo and redo, while saving retains undo',
   await expect(saved(page)).toBeVisible();
   await openText(page, 'B.txt', 'SECOND DOCUMENT');
   await expect(editor(page)).toHaveText('SECOND DOCUMENT');
-  const undo = page.getByRole('button', { name: '실행 취소 (Ctrl+Z)', exact: true });
-  const redo = page.getByRole('button', { name: '다시 실행 (Ctrl+Y)', exact: true });
+  const undo = page.getByRole('button', { name: process.platform === 'darwin' ? '실행 취소 (⌘Z)' : '실행 취소 (Ctrl+Z)', exact: true });
+  const redo = page.getByRole('button', { name: process.platform === 'darwin' ? '다시 실행 (⌘⇧Z)' : '다시 실행 (Ctrl+Y)', exact: true });
   await expect(undo).toBeDisabled(); await expect(redo).toBeDisabled();
   await editor(page).fill('EDITED SECOND DOCUMENT');
   const download = page.waitForEvent('download');

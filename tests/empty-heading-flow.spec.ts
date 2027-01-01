@@ -1,3 +1,4 @@
+import { waitForLayout } from './helpers/layout-ready';
 import { test, expect } from '@playwright/test';
 import { Bookmark, Document, HeadingLevel, HorizontalPositionRelativeFrom, ImageRun, LineRuleType, Packer, Paragraph, TextRun, TextWrappingType, VerticalPositionRelativeFrom } from 'docx';
 import { writeFile } from 'node:fs/promises';
@@ -26,6 +27,7 @@ for (const level of [1, 2, 3, 4, 5, 6]) for (const kind of ['empty', 'bookmark',
     await page.locator('input[type=file]').first().setInputFiles({ name: 'empty-heading.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: Buffer.from(input) });
     const editor = page.getByRole('textbox', { name: '문서 편집 영역', exact: true });
     await expect(editor).toContainText('FOLLOW MARKER'); await page.evaluate(() => document.fonts.ready);
+    await waitForLayout(page, '.tiptap h' + level);
     const before = await editor.evaluate((root: any) => root.editor.getJSON());
     const measured = await editor.evaluate((root, level) => {
       const h = root.querySelector('h' + level)!; const next = [...root.querySelectorAll('p')].find(p => p.textContent === 'FOLLOW MARKER')!;
