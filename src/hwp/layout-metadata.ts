@@ -96,7 +96,7 @@ async function inflateBounded(bytes: Uint8Array): Promise<Uint8Array> {
   return output;
 }
 
-async function hwpxLayoutParts(zip: JSZip) {
+export async function hwpxLayoutParts(zip: JSZip) {
   // Match the native reader's OPF order and path resolution. ZIP entry order
   // and numeric basenames need not be the document's section order.
   const manifest = zip.file('Contents/content.hpf');
@@ -256,12 +256,12 @@ function readHwpFontMetadata(bytes: Uint8Array) {
   return { fontSpace: result, latinFaces };
 }
 
-export async function readHwpLayoutMetadata(bytes: Uint8Array, hwpx = false): Promise<HwpLayoutMetadata> {
+export async function readHwpLayoutMetadata(bytes: Uint8Array, hwpx = false,
+  verified?: Awaited<ReturnType<typeof hwpxLayoutParts>>): Promise<HwpLayoutMetadata> {
   const output: HwpLayoutMetadata = { paragraphs: {}, warnings: [] };
   try {
     if (hwpx) {
-      const zip = await JSZip.loadAsync(bytes);
-      const layout = await hwpxLayoutParts(zip);
+      const layout = verified ?? await hwpxLayoutParts(await JSZip.loadAsync(bytes));
       const { sections, header } = layout;
       let crops: HwpxPictureCrops | undefined = new Map();
       for (const [section, file] of sections.entries()) {

@@ -29,7 +29,7 @@ export default defineConfig(({ mode }) => {
     base: "./",
     // The HWP module is first imported from a Worker. Discover it before serving
     // pages so Vite cannot reload the open document during the first HWP import.
-    optimizeDeps: { include: ['@rhwp/core'] },
+    optimizeDeps: { include: ['@rhwp/core', 'sax', 'crc-32'] },
     server: {
       host: "127.0.0.1", port: 5191, strictPort: true,
       // A long Playwright run can create thousands of trace files. Watching

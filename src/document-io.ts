@@ -875,6 +875,10 @@ export async function importFile(file: File): Promise<ImportResult> {
   const entries = Object.values(zip.files);
   const documentXml = zip.file("word/document.xml")!;
   const body = xml(await documentXml.async("string"));
+  const root = body.documentElement;
+  if (root.localName !== 'document' ||
+      Array.from(root.children).filter(child => child.localName === 'body' && child.namespaceURI === root.namespaceURI).length !== 1)
+    fail("DOCX 본문이 없거나 문서 구조가 손상되었습니다.");
   const warnings = [
     "DOCX는 편집 가능한 본문으로 변환됩니다. 원본의 세밀한 글꼴·배치·페이지 나눔은 달라질 수 있습니다.",
   ];

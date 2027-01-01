@@ -122,6 +122,10 @@ try{
         return url.origin===origin || ['data:','blob:'].includes(url.protocol)?route.continue():route.abort();
       });
       const page=await context.newPage();
+      let lostFont=false;
+      page.on('response',response=>{
+        if(response.request().resourceType()==='font' && response.status()>=400)lostFont=true;
+      });
       const execute=async()=>{
         await page.goto(origin+'/');
         await page.evaluate(()=>{
@@ -138,6 +142,7 @@ try{
       Object.assign(result,await Promise.race([execute(),new Promise((_,reject)=>{
         timer=setTimeout(()=>reject(Error('문서 측정 시간 제한을 초과했습니다.')),timeout);
       })]));
+      if(lostFont)throw Error('로컬 글꼴을 읽지 못해 비교할 수 없습니다.');
       if(file && (result.sha256!==initialHash || result.sha256!==await sha256(file)))throw Error('측정 중 원본이 바뀌었습니다.');
       const key=baselineKey(result);
       const old=previous.get(key);
