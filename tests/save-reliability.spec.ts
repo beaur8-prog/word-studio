@@ -84,7 +84,7 @@ test('continuous typing and a pause create separate reversible edits above the s
   await expect.poll(() => dirty(page)).toBe(false);
   await doc.evaluate(el => {
     const ed = (el as any).editor;
-    ed.commands.setTextSelection('end');
+    ed.commands.setTextSelection(ed.state.doc.content.size - 1);
     // Use transaction time so a busy test host cannot split a typing burst.
     const start = Date.now();
     for (const [elapsed, text] of [[0, ' 첫'], [80, '째'], [850, ' 둘'], [930, '째']] as const) {
