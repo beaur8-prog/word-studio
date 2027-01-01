@@ -746,7 +746,14 @@ function planFloatingLayoutPass(root: HTMLElement, pageFlow: PageFlow | undefine
     textIndent: "0",
   });
   measure.className = "flow-text-measure";
-  host.append(measure);
+  // Descendant font rules (in particular the installed/bundled Gothic
+  // fallback) must match the paragraph even after a DOCX round trip puts
+  // the font on each run. A boxless parent preserves max-content sizing.
+  const fontScope = document.createElement("div");
+  fontScope.className = "tiptap";
+  fontScope.style.display = "contents";
+  fontScope.append(measure);
+  host.append(fontScope);
   try {
     const ps = paragraphs(copy),
       images = floatingImages(copy);
