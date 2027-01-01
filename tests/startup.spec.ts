@@ -92,6 +92,69 @@ test('a damaged browser record cannot hide other documents or replace the last v
   expect(versions[1]).toContain('KEEP PREVIOUS WORK');
 });
 
+test('browser recovery reconnects after an abnormal IndexedDB close', async ({ page }) => {
+  await page.addInitScript(() => {
+    const open = IDBFactory.prototype.open;
+    IDBFactory.prototype.open = function (name, version) {
+      const request = open.call(this, name, version);
+      if (name === 'word-studio-recovery') request.addEventListener('success', () => {
+        (window as any).disconnectRecovery = () => {
+          request.result.close();
+          request.result.dispatchEvent(new Event('close'));
+        };
+      });
+      return request;
+    };
+  });
+  await page.goto('/');
+  await editor(page).fill('첫 번째 복구 기록');
+  await expect(page.locator('.save-indicator')).toContainText('이 PC에 저장됨');
+  await page.evaluate(() => (window as any).disconnectRecovery());
+  await editor(page).fill('다시 연결한 후의 기록');
+  await expect(page.locator('.save-indicator')).toContainText('이 PC에 저장됨');
+  await page.reload();
+  await page.getByRole('button', { name: '파일', exact: true }).click();
+  await page.locator('.recent-document').click();
+  await expect(editor(page)).toHaveText('다시 연결한 후의 기록');
+});
+
+test('a valid JSON recovery with a changed number falls back and preserves its predecessor on the next edit', async ({ page }) => {
+  await page.goto('/');
+  for (const text of ['유효한 이전 기록', '수량 3400']) {
+    await editor(page).fill(text);
+    await expect(page.locator('.save-indicator')).toContainText('이 PC에 저장됨');
+  }
+  const versions = (alter: boolean) => page.evaluate(alter => new Promise<string[]>((resolve, reject) => {
+    const req = indexedDB.open('word-studio-recovery');
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const tx = req.result.transaction('documents', 'readwrite');
+      const cursor = tx.objectStore('documents').openCursor();
+      let result: string[] = [];
+      cursor.onsuccess = () => {
+        const entry = cursor.result!;
+        const record = entry.value;
+        result = [record.current, record.previous];
+        if (alter) entry.update({ ...record, current: record.current.replace('3400', '9400') });
+      };
+      tx.oncomplete = () => { req.result.close(); resolve(result); };
+      tx.onabort = () => reject(tx.error);
+    };
+  }), alter);
+  const original = await versions(true);
+  expect(original[0]).toContain('3400');
+  expect(original[1]).toContain('유효한 이전 기록');
+  await page.reload();
+  await page.getByRole('button', { name: '파일', exact: true }).click();
+  await page.locator('.recent-document').click();
+  await expect(editor(page)).toHaveText('유효한 이전 기록');
+  await editor(page).fill('다시 시작한 작업');
+  await expect(page.locator('.save-indicator')).toContainText('이 PC에 저장됨');
+  const result = await versions(false);
+  expect(result[0]).toContain('다시 시작한 작업');
+  expect(result[1]).toBe(original[1]);
+});
+
 test('native recovery falls back to the previous valid version without replacing the blank startup', async ({ page }) => {
   await page.addInitScript(doc => {
     (window as any).wordDesktop = { platform: 'test', setTheme() {}, onMenu: () => () => {},

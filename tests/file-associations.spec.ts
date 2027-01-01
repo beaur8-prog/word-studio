@@ -77,6 +77,14 @@ for (const [id, xml] of [
   ['footer', '<w:sdt><w:sdtContent><w:r><w:t>바닥글 양식</w:t></w:r></w:sdtContent></w:sdt>'],
   ['footnotes', '<w:ins w:id="4" w:author="QA"><w:r><w:t>각주 기록</w:t></w:r></w:ins>'],
   ['embedding', ''],
+  ['renamedHeader', '<w:del w:id="5" w:author="QA"><w:r><w:delText>주소 변경</w:delText></w:r></w:del>'],
+  ['dynamicDate', '<w:fldSimple w:instr="DATE"><w:r><w:t>2027-01-01</w:t></w:r></w:fldSimple>'],
+  ['mergeField', '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> MERGE</w:instrText></w:r><w:r><w:instrText>FIELD name </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>이름</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>'],
+  ['commentReply', ''],
+  ['signature', ''],
+  ['restricted', ''],
+  ['unrestricted', ''],
+  ['pageNumbers', '<w:fldSimple w:instr="PAGE"><w:r><w:t>1</w:t></w:r></w:fldSimple><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> NUMPAGES </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>'],
   ['ordinary', ''],
 ]) test(`DOCX open ticket selects the correct source protection for ${id}`, async ({ page }) => {
   const original = await Packer.toBuffer(new Document({ sections: [{
@@ -85,16 +93,31 @@ for (const [id, xml] of [
     children: [new Paragraph('본문')],
   }] }));
   const zip = await JSZip.loadAsync(original);
-  const part = id === 'header' ? 'word/header1.xml' : id === 'footer' ? 'word/footer1.xml' :
+  const part = id === 'header' || id === 'renamedHeader' ? 'word/header1.xml' : id === 'footer' ? 'word/footer1.xml' :
     id === 'footnotes' ? 'word/footnotes.xml' : 'word/document.xml';
   const text = await zip.file(part)!.async('string');
   expect(text).toContain('</w:p>');
   zip.file(part, text.replace('</w:p>', xml + '</w:p>'));
   if (id === 'embedding') zip.file('word/embeddings/oleObject1.bin', 'embedded');
+  if (id === 'renamedHeader') {
+    zip.file('word/letterhead.xml', await zip.file(part)!.async('string'));
+    zip.remove(part);
+    for (const path of ['word/_rels/document.xml.rels', '[Content_Types].xml']) {
+      zip.file(path, (await zip.file(path)!.async('string')).replaceAll('header1.xml', 'letterhead.xml'));
+    }
+  }
+  if (id === 'signature') zip.file('_xmlsignatures/sig1.xml', '<Signature/>');
+  if (id === 'commentReply') zip.file('word/commentsExtended.xml',
+    '<w15:commentsEx xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"><w15:commentEx w15:paraId="00000002" w15:paraIdParent="00000001"/></w15:commentsEx>');
+  if (id === 'restricted' || id === 'unrestricted') {
+    const settings = await zip.file('word/settings.xml')!.async('string');
+    zip.file('word/settings.xml', settings.replace('</w:settings>',
+      '<w:documentProtection w:edit="readOnly" w:enforcement="' + (id === 'restricted' ? 1 : 0) + '"/></w:settings>'));
+  }
   await desktop(page, [{ openId: id, name: id + '.docx', data: [...await zip.generateAsync({ type: 'nodebuffer' })] }]);
   await expect(editor(page)).toContainText('본문');
   await expect.poll(() => page.evaluate(() => (window as any).osFiles.resolutions))
-    .toEqual([id + (id === 'ordinary' ? '/accept' : '/protect')]);
+    .toEqual([id + (['ordinary', 'pageNumbers', 'unrestricted'].includes(id) ? '/accept' : '/protect')]);
 });
 
 test('several OS requests open in order and each previous document is preserved in recovery', async ({ page }) => {

@@ -122,7 +122,8 @@ async function run() {
     await expect(w.getByText(/원본 파일이 변경/)).toBeVisible();
     assert.equal(await docText('A.docx'),'C original');
     await app.evaluate((_,p)=>{global.out=p;},file('A-copy.docx'));
-    await w.keyboard.press('ControlOrMeta+Shift+s');
+    // A detected external change turns even a plain Save into Save As.
+    await w.keyboard.press('ControlOrMeta+s');
     await expect.poll(()=>fs.existsSync(file('A-copy.docx'))).toBe(true);
     await body(w).fill('A copy edit');
     await save(w);
@@ -189,6 +190,61 @@ async function run() {
       if ((await page.title()).startsWith('shell-')) await expect(page.locator('.toast')).toHaveCount(0);
     }
     console.log('PASS two OS requests and a duplicate with five open windows');
+
+    // Fail only the next Word temporary file in the disposable test folder.
+    // This exercises the real Save and Close reply, including the IPC error
+    // mapping, without changing disk permissions or exhausting the drive.
+    const original = read('B.docx');
+    for (const fault of ['short', 'changed', 'full', 'read', 'rename']) {
+      const local = '저장 중 오류 ' + fault + ' 한글 🌿';
+      await body(b).fill(local);
+      await b.getByRole('button', { name: '알림 닫기' }).evaluateAll(buttons => buttons.forEach(button => button.click()));
+      await app.evaluate(({ app }, { dir, profile, fault }) => {
+        if (app.getPath('userData') !== profile) throw Error('Expected the test profile');
+        const io = process.getBuiltinModule('node:fs/promises');
+        const paths = process.getBuiltinModule('node:path');
+        const target = name => typeof name === 'string' && paths.dirname(name) === dir &&
+          paths.basename(name).startsWith('.word-studio-') && paths.extname(name) === '.tmp';
+        const { open, rename } = io;
+        global.injected = null;
+        if (fault === 'rename') {
+          io.rename = async (name, ...args) => {
+            if (!target(name)) return rename(name, ...args);
+            io.rename = rename; global.injected = fault;
+            throw Error('EBUSY');
+          };
+        } else {
+          io.open = async (name, ...args) => {
+            const handle = await open(name, ...args);
+            if (!target(name)) return handle;
+            io.open = open; global.injected = fault;
+            const write = handle.writeFile.bind(handle);
+            if (fault === 'short') handle.writeFile = bytes => write(bytes.subarray(0, bytes.length - 1));
+            if (fault === 'changed') handle.writeFile = bytes => {
+              const copy = Buffer.from(bytes);
+              copy[copy.length - 1] ^= 1;
+              return write(copy);
+            };
+            if (fault === 'read') handle.read = async () => { throw Error('EIO'); };
+            if (fault === 'full') handle.sync = async () => { throw Error('ENOSPC'); };
+            return handle;
+          };
+        }
+      }, { dir: fs.realpathSync(dir), profile, fault });
+      await requestClose(b, 0);
+      await expect(b.locator('.toast')).toContainText('저장 실패', { timeout: 12000 });
+      assert.equal(await app.evaluate(() => global.injected), fault);
+      await expect(body(b)).toHaveText(local);
+      await expect(b.locator('.save-indicator')).toContainText('수정됨');
+      assert.deepEqual(read('B.docx'), original);
+      assert.deepEqual(fs.readdirSync(dir).filter(name => name.endsWith('.tmp')), []);
+    }
+    await body(b).fill('재시도 완료 😃');
+    await save(b);
+    await expect.poll(() => docText('B.docx')).toBe('재시도 완료 😃');
+    await expect(body(w)).toHaveText('A again');
+    assert.deepEqual(errors, []);
+    console.log('PASS five failed Save and Close operations preserve the original and edits, retry succeeds');
   } catch(error) {
     console.log('failed',dir,await Promise.all(app.windows().map(async p=>[await p.title(),(await p.locator('body').innerText({timeout:1000})).slice(-225)])));
     throw error;

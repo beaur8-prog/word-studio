@@ -3,7 +3,7 @@
 const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, screen, session, shell, Notification, systemPreferences } = require('electron');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { randomUUID } = require('node:crypto');
+const { atomicWrite } = require('./atomic-write.cjs');
 const { fileURLToPath } = require('node:url');
 const { editorBounds, fitEditor } = require('./window-bounds.cjs');
 const { createRecoveryStore } = require('./recovery.cjs');
@@ -120,15 +120,6 @@ function showEditorForFileOpen() {
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show(); mainWindow.focus();
   notifyFileOpenRequests();
-}
-
-async function atomicWrite(filename, buffer, beforeReplace) {
-  const temporary = path.join(path.dirname(filename), `.word-studio-${randomUUID()}.tmp`);
-  try {
-    await fs.writeFile(temporary, buffer, { flag: 'wx', mode: 0o600, flush: true });
-    await beforeReplace?.();
-    await fs.rename(temporary, filename);
-  } finally { await fs.rm(temporary, { force: true }).catch(() => {}); }
 }
 
 function sendMenuAction(action) {

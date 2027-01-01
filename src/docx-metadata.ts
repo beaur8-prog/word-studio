@@ -132,9 +132,11 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
   const idMap = new Map<string, string>();
   const commentFile = zip.file('word/comments.xml');
   const resolved = new Set<string>();
+  let hasCommentReplies = false;
   const extended = zip.file('word/commentsExtended.xml');
   if (extended) for (const el of Array.from(parse(await extended.async('string')).getElementsByTagName('*'))) {
     const attrs = Array.from(el.attributes);
+    hasCommentReplies ||= attrs.some(a => a.localName === 'paraIdParent' && !!a.value);
     if (attrs.some(a => a.localName === 'done' && a.value === '1')) {
       const para = attrs.find(a => a.localName === 'paraId')?.value;
       if (para) resolved.add(para);
@@ -277,7 +279,7 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
   zip.file('word/document.xml', new XMLSerializer().serializeToString(body));
   await encodeDocxXmlParts(zip);
   return {
-    buffer: await zip.generateAsync({ type: 'arraybuffer' }), comments, wordDefaultLanguage: format.wordDefaultLanguage,
+    buffer: await zip.generateAsync({ type: 'arraybuffer' }), comments, hasCommentReplies, wordDefaultLanguage: format.wordDefaultLanguage,
     decorate(html: string) {
       // Anchor markers nested inside hyperlinks make the HTML parser close the
       // outer link. Convert markers before parsing, not after damage is done.

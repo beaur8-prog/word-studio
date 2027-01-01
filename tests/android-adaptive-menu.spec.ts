@@ -5,7 +5,7 @@ test.use({
   userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36',
 });
 
-async function blank(page: Page, tablet: boolean) {
+async function blank(page: Page, tablet: boolean, text = 'KEEP') {
   await page.setViewportSize({ width: tablet ? 768 : 390, height: 900 });
   await page.addInitScript(tablet => { (window as any).__studioHostConfig = { studio: 'word', tablet }; }, tablet);
   await page.goto('/');
@@ -13,7 +13,7 @@ async function blank(page: Page, tablet: boolean) {
   const editor = page.getByLabel(tablet ? '문서 편집 영역' : 'Android 문서 편집 영역', { exact: true });
   await expect(editor).toBeVisible();
   await editor.tap();
-  await page.keyboard.type('KEEP');
+  if (text) await page.keyboard.type(text);
   return editor;
 }
 
@@ -130,6 +130,36 @@ test('tablet table picker stays tappable over a save notice and after a resize',
 });
 
 for (const tablet of [true, false]) {
+  for (const duringComposition of [false, true]) {
+    test(`${tablet ? 'tablet' : 'phone'} protects ${duringComposition ? 'Korean composition' : 'the very first change'} when another file arrives`, async ({ page }) => {
+      await page.addInitScript(() => {
+        (window as any).wordAndroid = { onOpenFile: (callback: unknown) => {
+          (window as any).receiveTestFile = callback;
+          return () => {};
+        } };
+      });
+      const editor = await blank(page, tablet, '');
+      if (duringComposition) await editor.dispatchEvent('compositionstart', { data: '한' });
+      await editor.evaluate(el => {
+        (el as any).editor.commands.insertContent('한글 첫 입력');
+        (window as any).receiveTestFile({ name: '별도.txt', data: new TextEncoder().encode('새 파일 본문') });
+      });
+      const leave = page.getByRole('dialog', { name: '변경 내용 보관' });
+      if (duringComposition) {
+        await expect(leave).toHaveCount(0);
+        await editor.dispatchEvent('compositionend', { data: '한글' });
+      }
+      await expect(leave).toBeVisible();
+      await expect(editor).toContainText('한글 첫 입력');
+      await leave.getByRole('button', { name: '복구본 보관 후 계속' }).tap();
+      await expect(page.locator('.android-paper-layer')).toContainText('새 파일 본문');
+      await page.reload();
+      await page.getByRole('button', { name: '최근 문서·복구본', exact: true }).tap();
+      await page.getByRole('button', { name: /^문서1 ·/ }).tap();
+      await expect(page.locator('.android-paper-layer')).toContainText('한글 첫 입력');
+    });
+  }
+
   test(`${tablet ? 'tablet' : 'phone'} only leaves after an acknowledged save, keeping edits on cancellation`, async ({ page }) => {
     await page.addInitScript(() => {
       let n = 0;

@@ -46,6 +46,10 @@ test('a same-length edit, deletion or failed write keeps the existing binding an
   await fs.writeFile(file, 'extern');
   await assert.rejects(docs.write(win, docx, undefined, true, write), /원본 파일/);
   assert.equal(await fs.readFile(file, 'utf8'), 'extern');
+  assert.equal(docs.binding(win).protectOriginal, true);
+  await fs.writeFile(file, 'before');
+  await assert.rejects(docs.write(win, docx, undefined, true, write), /다른 이름/);
+  assert.equal(await fs.readFile(file, 'utf8'), 'before');
   await fs.unlink(file);
   await assert.rejects(docs.write(win, docx, file, true, write), /원본 파일/);
   await assert.rejects(docs.write(win, docx, copy, true, async () => { throw Error('ENOSPC'); }), /ENOSPC/);

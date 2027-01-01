@@ -126,11 +126,19 @@ function createDocumentWindows() {
       if (other && other !== win) throw new Error('다른 창에서 열려 있는 파일입니다. 다른 이름을 선택하세요.');
       const same = previous && key(previous.filename) === key(filename);
       if (same && previous.protectOriginal)
-        throw new Error('원본을 보존하려면 다른 이름으로 저장해 주세요.');
+        throw new Error('원본 파일을 보존하려면 다른 이름으로 저장해 주세요.');
       if (same && previous.extension !== file.extension) throw new Error('원본과 같은 형식으로 저장하세요.');
       if (!directFormats.has(file.extension) || path.extname(filename).slice(1).toLowerCase() !== file.extension)
         throw new Error('선택한 형식에 맞는 확장자로 저장하세요.');
-      const beforeReplace = same ? () => checkVersion(filename, previous) : await guardDestination(filename);
+      const beforeReplace = same ? async () => {
+        try { await checkVersion(filename, previous); }
+        catch (error) {
+          // After a conflict Ctrl+S must offer a copy, never keep retrying
+          // a stale path or replace a file that reappears there later.
+          if (bindings.get(win) === previous) previous.protectOriginal = true;
+          throw error;
+        }
+      } : await guardDestination(filename);
       const update = bind || same;
       const hash = update && digest(file.data);
       await atomicWrite(filename, file.data, beforeReplace);

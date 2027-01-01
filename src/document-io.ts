@@ -20,7 +20,7 @@ import { W } from './docx-format';
 import { parseCharacterScale } from './character-scale';
 import { wordDefaultHangingSpacesProperty } from './word-trailing-spaces';
 import { sameSectionFrameSettings } from './section-frame-settings';
-import { encodeDocxXmlParts } from './docx-package-text';
+import { checkWordText, encodeDocxXmlParts, wordInputText } from './docx-package-text';
 import { paragraphTextAlignment } from './paragraph-text-alignment';
 import { exportedRowCantSplit } from './row-split-policy';
 import {parseDrawingGroup} from './drawing-group';
@@ -97,7 +97,7 @@ import { prepareDocxMetadata, TABLE_GAP_STYLE, TABLE_ANCHOR_STYLE, TABLE_OFFSET_
 import { emptyLineDocxProperty, emptyLineCompatibilityWarning } from './page-empty-lines';
 import { normalizeDocxTables } from './docx-table-grid';
 import { parseTabStops, parseWordNumberingTabs } from './document-tabs';
-import { overlapParts } from './word-overlap';
+import { overlapInstruction, overlapParts } from './word-overlap';
 import { rowHeight, MAX_ROW_HEIGHT } from './table-row-resize';
 import { hwpRowReserve } from './hwp-row-reserve';
 import { matchingHwpSplitRow, parseHwpSplitRowMinimum } from './hwp-split-row-minimum';
@@ -767,11 +767,33 @@ async function readDocxPage(
   return page;
 }
 
+// Only these codes have matching editable nodes and an export path. A cached
+// result (for example a date or a mail-merge name) is not the field itself.
+function hasUnsupportedField(doc: Document) {
+  const supported = (code: string) => /^(?:PAGE|NUMPAGES)$/i.test(code.trim()) || overlapInstruction(code).length > 0;
+  if (elements(doc, 'fldSimple').some(el => !supported(attr(el, 'instr') ?? ''))) return true;
+  // Word can split a complex instruction across several runs.
+  let code: string | undefined;
+  for (const el of doc.querySelectorAll('*|fldChar, *|instrText')) {
+    if (el.localName === 'instrText') {
+      if (code === undefined) return true;
+      code += el.textContent ?? '';
+    } else if (attr(el, 'fldCharType') === 'begin') {
+      if (code !== undefined) return true; // nested field
+      code = '';
+    } else if (attr(el, 'fldCharType') === 'end') {
+      if (code === undefined || !supported(code)) return true;
+      code = undefined;
+    }
+  }
+  return code !== undefined;
+}
+
 // Revisions, embedded objects and form controls may live outside the main
 // story. Inspect the same parts as checkbox detection, before import flattens
 // the markup. A plain header or page number still permits a direct save.
 async function inspectDocxStories(zip: JSZip, body: Document) {
-  let revisions = false, controls = false, checkboxCount = 0;
+  let revisions = false, controls = false, fields = false, checkboxCount = 0;
   let objects = Object.values(zip.files).some(entry => !entry.dir &&
     /^word\/(?:embeddings\/|charts\/|diagrams\/|activeX\/|vbaProject\.bin$)/i.test(entry.name));
   function inspect(doc: Document) {
@@ -780,12 +802,24 @@ async function inspectDocxStories(zip: JSZip, body: Document) {
       'trPrChange', 'tcPrChange', 'sectPrChange', 'cellIns', 'cellDel', 'cellMerge');
     objects ||= has('oMath', 'object', 'pict', 'altChunk', 'control');
     controls ||= has('sdt', 'ffData');
+    fields ||= hasUnsupportedField(doc);
     checkboxCount += countDocxCheckboxes(doc);
   }
   inspect(body);
-  for (const part of zip.file(/^word\/(?:header\d*|footer\d*|footnotes|endnotes|comments)\.xml$/i))
-    inspect(xml(await part.async('string')));
-  return { revisions, objects, controls, checkboxCount };
+  const stories = new Set(zip.file(/^word\/(?:header\d*|footer\d*|footnotes|endnotes|comments)\.xml$/i));
+  // A relationship can point to letterhead.xml instead of header1.xml.
+  // Inspect only local package parts and count each linked story once.
+  const rels = zip.file('word/_rels/document.xml.rels');
+  if (rels) for (const rel of elements(xml(await rels.async('string')), 'Relationship')) {
+    if (!/\/(?:header|footer|footnotes|endnotes|comments)$/.test(rel.getAttribute('Type') ?? '') ||
+        rel.getAttribute('TargetMode') === 'External') continue;
+    const target = rel.getAttribute('Target');
+    if (!target || target.includes('..') || /[\\:]/.test(target)) continue;
+    const part = zip.file(target.startsWith('/') ? target.slice(1) : 'word/' + target);
+    if (part) stories.add(part);
+  }
+  for (const part of stories) inspect(xml(await part.async('string')));
+  return { revisions, objects, controls, fields, checkboxCount };
 }
 
 export async function importFile(file: File): Promise<ImportResult> {
@@ -804,7 +838,8 @@ export async function importFile(file: File): Promise<ImportResult> {
     return { document: validateDocument(parsed), warnings: [] };
   }
   if (extension === "txt") {
-    const text = (await file.text()).replace(/^\uFEFF/, "");
+    const warnings: string[] = [];
+    const text = wordInputText((await file.text()).replace(/^\uFEFF/, ""), note => warnings.push(note));
     return {
       document: makeDocument(file.name, {
         type: "doc",
@@ -815,7 +850,7 @@ export async function importFile(file: File): Promise<ImportResult> {
             ...(line ? { content: [{ type: "text", text: line }] } : {}),
           })),
       }),
-      warnings: [],
+      warnings,
     };
   }
   if (extension === "html" || extension === "htm") {
@@ -856,7 +891,8 @@ export async function importFile(file: File): Promise<ImportResult> {
   ];
   if (elements(body, "drawing").some((n) => elements(n, "anchor").length))
     warnings.push("떠 있는 그림의 위치·양쪽 텍스트 흐름·원본 다각형 윤곽을 가져옵니다.");
-  const { revisions, objects, controls, checkboxCount } = await inspectDocxStories(zip, body);
+  const { revisions, objects, controls, fields, checkboxCount } = await inspectDocxStories(zip, body);
+  const signed = entries.some(entry => !entry.dir && /^_xmlsignatures\//i.test(entry.name));
   if (objects) warnings.push('수식, 첨부 개체 또는 도형은 완전히 변환되지 않을 수 있습니다.');
   const doc = makeDocument(file.name);
   const repairedTables = normalizeDocxTables(body);
@@ -903,7 +939,7 @@ export async function importFile(file: File): Promise<ImportResult> {
   const settingsPart = zip.file('word/settings.xml');
   const settings = settingsPart ? xml(await settingsPart.async('string')) : undefined;
   const settingsRoot = settings?.documentElement;
-  let trackingEnabled = false;
+  let trackingEnabled = false, protectedSettings = false;
   if (settingsRoot?.namespaceURI === W && settingsRoot.localName === 'settings') {
     const wordChild = (parent: Element | undefined, name: string) => parent && Array.from(parent.children)
       .find(el => el.namespaceURI === W && el.localName === name);
@@ -914,6 +950,9 @@ export async function importFile(file: File): Promise<ImportResult> {
       if (value === 'false' || value === '0' || value === 'off') return false;
     };
     trackingEnabled = !!readOption(wordChild(settingsRoot, 'trackRevisions'));
+    const enforcement = attr(wordChild(settingsRoot, 'documentProtection'), 'enforcement');
+    protectedSettings = /^(?:1|true|on)$/i.test(enforcement ?? '') ||
+      !!wordChild(settingsRoot, 'writeProtection') || !!wordChild(settingsRoot, 'mailMerge');
     const autoHyphenation = readOption(wordChild(settingsRoot, 'autoHyphenation'));
     if (autoHyphenation !== undefined) doc.wordAutoHyphenation = autoHyphenation;
     const compat = wordChild(settingsRoot, 'compat');
@@ -966,7 +1005,11 @@ export async function importFile(file: File): Promise<ImportResult> {
   );
   const notes = await documentNotes(zip, doc.page);
   const sanitized = sanitizeImportedHtml(structureDocxSections(attachDocumentNotes(textboxes.decorate(metadata.decorate(result.value)), notes), pages));
-  const protectOriginal = revisions || trackingEnabled || objects || controls || checkboxCount > 0 || sanitized.warnings.length > 0;
+  const protectOriginal = revisions || trackingEnabled || objects || controls || checkboxCount > 0 ||
+    fields || signed || protectedSettings || metadata.hasCommentReplies || sanitized.warnings.length > 0;
+  if (fields) warnings.push('편집본에서 일부 자동 필드의 계산이나 갱신 기능이 유지되지 않습니다.');
+  if (signed || protectedSettings) warnings.push('원본의 전자 서명이나 보호·병합 설정은 편집본에 포함되지 않습니다.');
+  if (metadata.hasCommentReplies) warnings.push('편집본에는 메모의 답글 연결이 유지되지 않습니다.');
   if (controls && !checkboxCount) warnings.push('원본의 양식 컨트롤은 편집 가능한 내용으로만 가져옵니다.');
   return {
     document: doc,
@@ -1357,6 +1400,7 @@ function rebaseHeaderFields(page: PageSettings): PageSettings {
 
 export async function exportDocx(document: StudioDocument, { interactive = false }: { interactive?: boolean } = {}): Promise<Blob> {
   validateDocument(document);
+  checkWordText(document);
   const { heights: cellLineHeights, positionedPairs, rasterCells, runTracking, questionPairs } = await measureHwpExportLayout(document, interactive);
   const page = document.page;
   const geometries = new Map<string, ImageGeometryRecord>();

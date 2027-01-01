@@ -282,3 +282,68 @@ test('a negative recovery acknowledgement prevents a silent document switch', as
   await page.locator('.save-failure-dialog').getByRole('button', { name: '취소' }).click();
   await expect(editor(page)).toHaveText('자동 보관 실패 중');
 });
+
+test('pasted controls and broken surrogates are visible before saving and survive DOCX reopening', async ({ page }) => {
+  await page.goto('/');
+  const doc = editor(page);
+  await doc.click();
+  await doc.evaluate(el => {
+    (el as any).editor.view.pasteText('첫😃\u0000\u0001\u000b\u001e\uffff\ud834\ufffe끝👨‍👩‍👦');
+  });
+  const expected = '첫😃[U+0000][U+0001][U+000B][U+001E][U+FFFF][U+D834][U+FFFE]끝👨‍👩‍👦';
+  await expect(doc).toHaveText(expected);
+  await expect(page.locator('.toast')).toContainText('문자 코드');
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(doc).toHaveText('');
+  await page.keyboard.press('ControlOrMeta+Shift+z');
+  await expect(doc).toHaveText(expected);
+  const saved = page.waitForEvent('download');
+  await page.keyboard.press('ControlOrMeta+s');
+  const output = test.info().outputPath('문자-재열기.docx');
+  await (await saved).saveAs(output);
+  await page.locator('input[type=file]').first().setInputFiles(output);
+  await expect(page.getByLabel('문서 제목', { exact: true })).toHaveValue('문자-재열기');
+  await expect(doc).toHaveText(expected);
+});
+
+test('text files and HTML with controls yield readable Word text while ordinary whitespace is unchanged', async ({ page }) => {
+  await page.goto('/');
+  const [plain, rich, valid] = await page.evaluate(async () => {
+    const { importFile, exportDocx } = await import('/src/document-io.ts');
+    const { parseDocumentHtml } = await import('/src/extensions.ts');
+    const { wordInputText } = await import('/src/docx-package-text.ts');
+    const results = [];
+    for (const [name, source] of [['표.txt', '계약\u000b서 😃'], ['표.html', '<p><strong>계약&#11;서 😃</strong></p>']]) {
+      const loaded = await importFile(new File([source], name));
+      if (loaded.html) loaded.document.content = parseDocumentHtml(loaded.html);
+      const data = await exportDocx(loaded.document);
+      results.push((await importFile(new File([data], '왕복.docx'))).html);
+    }
+    return [...results, wordInputText('  \t\r\n한글，😃 \u200d')];
+  });
+  expect(plain).toContain('계약[U+000B]서 😃');
+  expect(rich).toContain('계약[U+000B]서 😃');
+  expect(valid).toBe('  \t\r\n한글，😃 \u200d');
+});
+
+test('a control in existing content cannot replace the saved file or allow a premature close', async ({ page }) => {
+  await desktop(page);
+  const doc = editor(page);
+  await doc.fill('원문');
+  await page.keyboard.press('ControlOrMeta+s');
+  await expect.poll(() => count(page)).toBe(1);
+  await expect.poll(() => dirty(page)).toBe(false);
+  await doc.evaluate(el => {
+    (el as any).editor.commands.insertContent('내용\u0001끝');
+    (window as any).testIO.close();
+  });
+  await expect(page.locator('.toast')).toContainText('U+0001');
+  expect(await dirty(page)).toBe(true);
+  expect(await count(page)).toBe(1);
+  expect(await savedXml(page, 0)).toContain('원문');
+  await doc.fill('수정한 원문');
+  await page.keyboard.press('ControlOrMeta+s');
+  await expect.poll(() => count(page)).toBe(2);
+  await expect.poll(() => dirty(page)).toBe(false);
+  expect(await savedXml(page, 1)).toContain('수정한 원문');
+});

@@ -7,7 +7,7 @@ export function documentContents(doc: StudioDocument) {
 }
 
 type StoredSnapshot = string | Blob;
-type Record = { current: StoredSnapshot; previous?: StoredSnapshot; savedAt: string };
+type Record = { current: StoredSnapshot; previous?: StoredSnapshot; savedAt: string; currentHash?: string; previousHash?: string };
 let history: StudioDocument[] = [];
 let previousVersions: StudioDocument[] = [];
 // If only the previous generation opened, keep it when editing resumes.
@@ -25,10 +25,28 @@ function parse(raw?: string) {
     return { ...doc, id: doc.id || crypto.randomUUID() };
   } catch { return undefined; }
 }
-async function readSnapshot(value?: StoredSnapshot) {
+// Bound Web Crypto's temporary input on phones with large picture documents.
+// Hash independent blocks in order, keeping a surrogate pair in one block.
+async function browserChecksum(raw: string) {
+  const utf8 = new TextEncoder();
+  let hashes = '';
+  for (let start = 0; start < raw.length;) {
+    let end = Math.min(raw.length, start + 1024 * 1024);
+    if (end < raw.length && /[\uD800-\uDBFF]/.test(raw[end - 1])) end++;
+    const hash = await crypto.subtle.digest('SHA-256', utf8.encode(raw.slice(start, end)));
+    hashes += Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
+    start = end;
+  }
+  return hashes;
+}
+async function readSnapshot(value?: StoredSnapshot, expected?: string) {
   // Older browser records and the desktop recovery bridge use JSON strings.
   // Read each generation independently so a broken blob can fall back to its predecessor.
-  try { return parse(value instanceof Blob ? await value.text() : value); }
+  try {
+    const raw = value instanceof Blob ? await value.text() : value;
+    if (!raw || (expected !== undefined && await browserChecksum(raw) !== expected)) return;
+    return parse(raw);
+  }
   catch { return undefined; }
 }
 async function database() {
@@ -36,7 +54,13 @@ async function database() {
   db = await new Promise<IDBDatabase>((resolve, reject) => {
     const req = indexedDB.open('word-studio-recovery', 1);
     req.onupgradeneeded = () => req.result.createObjectStore('documents');
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const connection = req.result;
+      const disconnect = () => { if (db === connection) db = undefined; };
+      connection.onclose = disconnect;
+      connection.onversionchange = () => { disconnect(); connection.close(); };
+      resolve(connection);
+    };
     req.onerror = () => reject(req.error);
   });
   return db;
@@ -56,14 +80,16 @@ export async function initializeRecovery() {
   catch { recoveryNotice = '복구 저장소를 읽지 못했습니다. 파일로 저장해 주세요.'; }
   for (const record of records) {
     if (!record) continue;
-    const current = await readSnapshot(record.current), previous = await readSnapshot(record.previous);
+    const current = await readSnapshot(record.current, record.currentHash);
+    const previous = await readSnapshot(record.previous, record.previousHash);
     if (previous) previousVersions.push(previous);
     if (current) history.push(current);
     else if (previous) {
       history.push(previous);
       if (!window.wordDesktop && previous.id) damagedGenerations.set(previous.id, record.savedAt);
       recoveryNotice = '최근 복구본을 읽지 못했습니다. 파일 메뉴의 최근 작업한 문서에서 이전 정상 버전을 열 수 있습니다.';
-    }
+    } else if (!recoveryNotice) recoveryNotice = '손상된 복구본을 읽을 수 없습니다. 원본 파일을 확인해 주세요.';
+    if (history.length >= 20) break;
   }
   // One-time migration keeps old local documents available without changing their content.
   try {
@@ -104,6 +130,7 @@ export async function saveRecovery(doc: StudioDocument): Promise<void> {
       // Chromium's IndexedDB message limit in a single structured clone.
       // Store large payloads out of line, keeping the same atomic update.
       const current = snapshot.length >= 16 * 1024 * 1024 ? new Blob([snapshot], { type: 'application/json' }) : snapshot;
+      const currentHash = await browserChecksum(snapshot);
       const databaseHandle = await database();
       const id = doc.id!;
       await new Promise<void>((resolve, reject) => {
@@ -113,7 +140,8 @@ export async function saveRecovery(doc: StudioDocument): Promise<void> {
         req.onsuccess = () => {
           const fallback = damagedGenerations.has(id) && damagedGenerations.get(id) === req.result?.savedAt;
           const previous = fallback ? req.result?.previous : req.result?.current;
-          store.put({ current, previous, savedAt: new Date().toISOString() }, id);
+          const previousHash = fallback ? req.result?.previousHash : req.result?.currentHash;
+          store.put({ current, previous, currentHash, previousHash, savedAt: new Date().toISOString() }, id);
         };
         tx.oncomplete = () => resolve();
         tx.onerror = event => reject((event.target as IDBRequest)?.error ?? tx.error ?? new Error('복구 저장에 실패했습니다.'));

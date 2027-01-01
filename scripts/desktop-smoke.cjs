@@ -127,7 +127,9 @@ async function run() {
     await window.keyboard.press('ControlOrMeta+Shift+s');
     await expect.poll(() => fsSync.existsSync(editingCopy)).toBe(true);
     const editingOptions = await app.evaluate(() => globalThis.formatSaveOptions);
-    assert.equal(editingOptions.defaultPath, path.join(directory, 'reopened.docx'));
+    // After a conflict even explicit Save As should suggest a different path.
+    assert.equal(editingOptions.title, '원본 보존 · 편집본 저장');
+    assert.equal(editingOptions.defaultPath, path.join(directory, 'reopened - 편집본.docx'));
     assert.deepEqual(editingOptions.filters, docxOptions.filters);
     assert.equal((await require('mammoth').extractRawText({ path: editingCopy })).value.trim(), local);
     assert.deepEqual(await fs.readFile(reopened), external);

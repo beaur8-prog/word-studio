@@ -1,19 +1,26 @@
 'use strict';
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
+const { atomicWrite } = require('./atomic-write.cjs');
 const MAX = require('./document-limits.json').studioDocumentBytes;
 const ID = /^[a-zA-Z0-9_-]{1,128}$/;
 const INLINE_MAX = 64 * 1024 * 1024;
 
-// A truncated generation can still be a readable file. Rotating it over the
-// known-good predecessor would remove the only fallback on the next save.
-function readableGeneration(id, raw) {
-  if (typeof raw !== 'string') return false;
-  try {
-    const doc = JSON.parse(raw);
-    return doc?.format === 'word-studio' && doc.id === id;
-  } catch { return false; }
+const checksum = (id, raw) => createHash('sha256').update(id).update('\0').update(raw).digest('hex');
+
+// A damaged string can still be valid JSON. Check each generation separately
+// on both read and rotation. Older files have no checksum until the next save.
+function verifiedGeneration(id, raw, expected) {
+  if (typeof raw !== 'string') return;
+  if (expected === undefined) {
+    try {
+      const doc = JSON.parse(raw);
+      if (doc?.format !== 'word-studio' || doc.id !== id) return;
+    } catch { return; }
+  }
+  const hash = checksum(id, raw);
+  if (expected === undefined || hash === expected) return { raw, hash };
 }
 
 function createRecoveryStore(directory) {
@@ -22,8 +29,20 @@ function createRecoveryStore(directory) {
   async function readSnapshot(id, name) {
     if (!snapshotName(id, name)) throw new Error('잘못된 복구 파일 경로입니다.');
     const file = path.join(directory, name);
-    if ((await fs.stat(file)).size > MAX) throw new Error('복구 파일이 너무 큽니다.');
+    if ((await fs.stat(file)).size > MAX) return;
     return fs.readFile(file, 'utf8');
+  }
+  async function generation(id, record, slot) {
+    if (!record) return;
+    let raw = record[slot];
+    if (record.version === 2) {
+      const name = record[slot + 'File'];
+      if (!snapshotName(id, name)) return;
+      raw = await readSnapshot(id, name).catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+      });
+    }
+    return verifiedGeneration(id, raw, record[slot + 'Hash']);
   }
   async function readRecord(filename) {
     // Legacy records contain two escaped JSON strings; all new large records
@@ -31,14 +50,10 @@ function createRecoveryStore(directory) {
     if ((await fs.stat(filename)).size > 512 * 1024 * 1024 - 4096) throw new Error('복구 기록이 너무 큽니다.');
     return JSON.parse(await fs.readFile(filename, 'utf8'));
   }
-  async function atomicRecord(filename, record) {
-    const temporary = path.join(directory, '.' + randomUUID() + '.tmp');
-    try {
-      const handle = await fs.open(temporary, 'wx', 0o600);
-      try { await handle.writeFile(JSON.stringify(record)); await handle.sync(); }
-      finally { await handle.close(); }
-      await fs.rename(temporary, filename);
-    } finally { await fs.rm(temporary, { force: true }).catch(() => {}); }
+  function atomicRecord(filename, record) {
+    // A single JSON file holds or locates BOTH generations. Check its bytes
+    // before replacing the only index, even when the snapshots are separate.
+    return atomicWrite(filename, Buffer.from(JSON.stringify(record)));
   }
   async function writeSnapshot(id, serialized) {
     const name = id + '.' + randomUUID() + '.snapshot', filename = path.join(directory, name);
@@ -63,9 +78,8 @@ function createRecoveryStore(directory) {
       } catch { /* Keep the damaged file; other recovery documents remain available. */ }
     }
     for (const { id, record } of candidates) {
-      if (record.version !== 2) { records.push(record); continue; }
-      const current = await readSnapshot(id, record.currentFile).catch(() => '');
-      const previous = await readSnapshot(id, record.previousFile).catch(() => undefined);
+      const current = (await generation(id, record, 'current').catch(() => undefined))?.raw ?? '';
+      const previous = (await generation(id, record, 'previous').catch(() => undefined))?.raw;
       if (current || previous) records.push({ current, previous, savedAt: record.savedAt });
     }
     return records;
@@ -80,35 +94,31 @@ function createRecoveryStore(directory) {
     const task = pending.then(async () => {
       if (typeof serialized !== 'string' || Buffer.byteLength(serialized) > MAX) throw new Error(`복구 문서가 ${MAX / 1024 / 1024} MiB를 초과합니다.`);
       const doc = JSON.parse(serialized);
-      if (doc.format !== 'word-studio' || !ID.test(doc.id || '')) throw new Error('복구 문서 ID가 올바르지 않습니다.');
+      if (doc?.format !== 'word-studio' || typeof doc.id !== 'string' || !ID.test(doc.id)) throw new Error('복구 문서 ID가 올바르지 않습니다.');
       await fs.mkdir(directory, { recursive: true });
       const filename = path.join(directory, doc.id + '.json');
       let prior;
       try { prior = await readRecord(filename); }
       catch (error) { if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error; }
-      const priorText = prior?.version === 2 ? undefined :
-        [prior?.current, prior?.previous].find(value => readableGeneration(doc.id, value));
+      const latest = await generation(doc.id, prior, 'current');
+      const previous = latest ?? await generation(doc.id, prior, 'previous');
+      const metadata = { currentHash: checksum(doc.id, serialized), previousHash: previous?.hash,
+        savedAt: new Date().toISOString() };
       if (prior?.version !== 2 && Buffer.byteLength(serialized) <= INLINE_MAX &&
-          (!priorText || Buffer.byteLength(priorText) <= INLINE_MAX)) {
-        await atomicRecord(filename, { current: serialized, previous: priorText, savedAt: new Date().toISOString() });
+          (!previous || Buffer.byteLength(previous.raw) <= INLINE_MAX)) {
+        await atomicRecord(filename, { current: serialized, previous: previous?.raw, ...metadata });
         return true;
       }
       const created = []; let committed = false;
       try {
         let previousFile;
-        if (prior?.version === 2) {
-          for (const name of [prior.currentFile, prior.previousFile]) {
-            if (!snapshotName(doc.id, name)) continue;
-            const raw = await readSnapshot(doc.id, name).catch(error => {
-              if (error.code !== 'ENOENT') throw error;
-            });
-            if (readableGeneration(doc.id, raw)) { previousFile = name; break; }
-          }
-        } else if (priorText && Buffer.byteLength(priorText) <= MAX) {
-          previousFile = await writeSnapshot(doc.id, priorText); created.push(previousFile);
+        if (previous && prior.version === 2) {
+          previousFile = latest ? prior.currentFile : prior.previousFile;
+        } else if (previous && Buffer.byteLength(previous.raw) <= MAX) {
+          previousFile = await writeSnapshot(doc.id, previous.raw); created.push(previousFile);
         }
         const currentFile = await writeSnapshot(doc.id, serialized); created.push(currentFile);
-        await atomicRecord(filename, { version: 2, currentFile, previousFile, savedAt: new Date().toISOString() }); committed = true;
+        await atomicRecord(filename, { version: 2, currentFile, previousFile, ...metadata }); committed = true;
         // Only obsolete snapshots belonging to this document can be removed.
         if (prior?.version === 2) for (const name of [prior.currentFile, prior.previousFile]) {
           if (snapshotName(doc.id, name) && name !== currentFile && name !== previousFile) await fs.rm(path.join(directory, name), { force: true }).catch(() => {});

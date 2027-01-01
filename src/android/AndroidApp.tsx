@@ -14,8 +14,9 @@ import { importFile, exportDocx, validateDocument, sanitizeImportedHtml, documen
 import { defaultPage, type StudioDocument } from '../types';
 import { createPrintLayout, type PrintLayoutProgress } from '../print-layout';
 import { withoutEditorReflow } from '../editor-layout-task';
-import { readHistory, saveRecovery, documentContents } from '../recovery';
+import { readHistory, saveRecovery, documentContents, recoveryNotice } from '../recovery';
 import { useRecoveryTimer } from '../recovery-timer';
+import { wordInputText } from '../docx-package-text';
 import { importEditableHwp } from '../hwp/editing';
 import { HwpReader } from '../hwp/HwpReader';
 import type { EditableHwp } from '../hwp/conversion';
@@ -60,7 +61,7 @@ export default function AndroidApp() {
   const [zoom, setZoom] = useState(100), [fit, setFit] = useState(true), [width, setWidth] = useState(0);
   const [page, setPage] = useState(0), [navigation, setNavigation] = useState({ page: 0, id: 0 });
   const [query, setQuery] = useState(''), [match, setMatch] = useState(0);
-  const [message, setMessage] = useState(''), [status, setStatus] = useState(''), [revision, setRevision] = useState(0), [contentRevision, setContentRevision] = useState(0);
+  const [message, setMessage] = useState(recoveryNotice), [status, setStatus] = useState(''), [revision, setRevision] = useState(0), [contentRevision, setContentRevision] = useState(0);
   const [operation, setOperation] = useState<{ label: string; controller: AbortController; cancellable: boolean } | null>(null);
   const pickerPending = useRef(false);
   const pendingIncoming = useRef<AndroidFile | null>(null);
@@ -69,6 +70,7 @@ export default function AndroidApp() {
   const [sharing, setSharing] = useState(false);
   const sharePending = useRef(false);
   const [composing, setComposing] = useState(false);
+  const composingNow = useRef(false);
   const input = useRef<HTMLInputElement>(null), focusOnEdit = useRef(false);
   const running = useRef<AbortController | null>(null), layout = useRef<PaperDocument | null>(null);
   const state = useRef({ documentState, dirty, opened, original, editing, panel, hwp, presentation }); state.current = { documentState, dirty, opened, original, editing, panel, hwp, presentation };
@@ -86,11 +88,13 @@ export default function AndroidApp() {
   };
   const editor = useEditor({ extensions: [...androidEditorExtensions, DocumentHistory], content: documentState.content, editable: false,
     editorProps: { attributes: { 'aria-label': 'Android 문서 편집 영역', spellcheck: 'false' },
+      transformPastedText: text => wordInputText(text, setMessage),
       transformPastedHTML: html => sanitizeImportedHtml(html).html },
     onUpdate({ transaction }) { if (installed.current && state.current.editing && transaction.docChanged) { state.current.dirty = true; setDirty(true); scheduleRecovery(); setContentRevision(value => value + 1); setRevision(value => value + 1); } },
     onSelectionUpdate() { setRevision(value => value + 1); },
   });
   const snapshot = () => validateDocument(tabletAPI.current?.getDocument() ?? { ...state.current.documentState, content: editor?.getJSON() ?? state.current.documentState.content, updatedAt: new Date().toISOString() });
+  const hasEdits = () => state.current.dirty || tabletAPI.current?.hasPendingEdits();
   useEffect(() => { editor?.setEditable(editing && !operation && !tabletSource, false); }, [editor, editing, operation, tabletSource]);
   useEffect(() => {
     if (!editor || !editing || operation || tabletSource || !focusOnEdit.current) return;
@@ -150,26 +154,37 @@ export default function AndroidApp() {
     scheduleRecovery();
   }, [contentRevision, dirty, opened, documentState, editor, tabletSource, recoveryTimer]);
   useEffect(() => {
-    const before = (event: BeforeUnloadEvent) => { if (state.current.dirty) { event.preventDefault(); event.returnValue = ''; void saveRecovery(snapshot()).catch(() => {}); } };
+    const before = (event: BeforeUnloadEvent) => { if (hasEdits()) { event.preventDefault(); event.returnValue = ''; void saveRecovery(snapshot()).catch(() => {}); } };
     window.addEventListener('beforeunload', before);
     return () => window.removeEventListener('beforeunload', before);
   }, [editor]);
+  const resumeIncoming = () => {
+    const incoming = pendingIncoming.current;
+    if (!incoming || composingNow.current || running.current || sharePending.current || tabletFileBusy.current) return;
+    pendingIncoming.current = null;
+    // The final input event can follow compositionend in this same task.
+    setTimeout(() => callbacks.current.incoming(incoming), 0);
+  };
+  const compositionChanged = (value: boolean) => {
+    composingNow.current = value;
+    setComposing(value);
+    if (!value) resumeIncoming();
+  };
   const run = async (label: string, work: (signal: AbortSignal) => Promise<void>, cancellable = true) => {
     if (running.current || sharePending.current || tabletFileBusy.current) return;
     const controller = new AbortController(); running.current = controller; setOperation({ label, controller, cancellable }); setMessage('');
     try { await new Promise(resolve => setTimeout(resolve, 0)); controller.signal.throwIfAborted(); await work(controller.signal); }
     catch (error) { if (!controller.signal.aborted) setMessage(error instanceof Error ? error.message : String(error)); }
     finally { if (running.current === controller) { running.current = null; setOperation(null);
-      const incoming = pendingIncoming.current; pendingIncoming.current = null;
-      if (incoming) setTimeout(() => callbacks.current.incoming(incoming), 0);
+      resumeIncoming();
     } }
   };
   const cancel = () => { running.current?.abort(); running.current = null; setOperation(null); setMessage('작업을 취소했습니다');
-    const incoming = pendingIncoming.current; pendingIncoming.current = null; if (incoming) setTimeout(() => callbacks.current.incoming(incoming), 0);
+    resumeIncoming();
   };
   const protect = (next: () => void) => {
-    if (running.current || sharePending.current || tabletFileBusy.current || composing) return;
-    if (state.current.dirty) { continuation.current = next; setPanel('leave'); }
+    if (running.current || sharePending.current || tabletFileBusy.current || composingNow.current) return;
+    if (hasEdits()) { continuation.current = next; setPanel('leave'); }
     else { setPanel(null); next(); }
   };
   const reportLayout = (signal: AbortSignal) => (progress: PrintLayoutProgress) => {
@@ -257,7 +272,7 @@ export default function AndroidApp() {
   const editHwp = async (source: EditableHwp, signal?: AbortSignal) => {
     const file = state.current.hwp; if (!file || !editor) return;
     const ownSignal = signal ?? new AbortController().signal;
-    if (state.current.dirty) await saveRecovery(snapshot());
+    if (hasEdits()) await saveRecovery(snapshot());
     ownSignal.throwIfAborted();
     await install(validateDocument(importEditableHwp(source, file.name)), file, ownSignal, true);
     setMessage('Word 편집본입니다. 사본으로 저장하며 한글 원본은 유지됩니다.');
@@ -331,7 +346,7 @@ export default function AndroidApp() {
     try { const result = await shareAndroidFile(file); setMessage(result === 'completed' ? '공유창에 파일을 전달했습니다' : '공유를 취소했습니다'); }
     catch (error) { setMessage(error instanceof Error ? error.message : String(error)); }
     finally { sharePending.current = false; setSharing(false);
-      const incoming = pendingIncoming.current; pendingIncoming.current = null; if (incoming) setTimeout(() => callbacks.current.incoming(incoming), 0);
+      resumeIncoming();
     }
   };
   const nativePrint = useRef(print); nativePrint.current = print;
@@ -373,7 +388,7 @@ export default function AndroidApp() {
   }, []);
   const callbacks = useRef({ back, incoming: (file: AndroidFile) => protect(() => void readFile(new File([new Uint8Array(file.data)], file.name, { type: file.type }))) });
   callbacks.current = { back, incoming: file => {
-    if (running.current || sharePending.current || tabletFileBusy.current) {
+    if (running.current || sharePending.current || tabletFileBusy.current || composingNow.current) {
       if (pendingIncoming.current) setMessage('이미 열기 대기 중인 파일이 있습니다. 다음 파일은 메뉴에서 다시 열어 주세요.');
       else pendingIncoming.current = file;
       return;
@@ -431,13 +446,13 @@ export default function AndroidApp() {
     {opened && editing && !tabletSource && <>
       <EditorRibbon shortWindow={shortWindow} editor={editor} disabled={!!operation || composing || sharing} onChange={() => setRevision(value => value + 1)} onSave={() => void save()}
         onTable={() => { if (touchedCell.current?.isConnected) selectContextCell(editor, touchedCell.current); setPanel('table'); }} />
-      <EditorCanvas key={documentState.id} settings={documentState.page} initialPage={page} onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}>
+      <EditorCanvas key={documentState.id} settings={documentState.page} initialPage={page} onCompositionStart={() => compositionChanged(true)} onCompositionEnd={() => compositionChanged(false)}>
         <div onPointerDownCapture={event => {
           touchedCell.current = (event.target as Element).closest<HTMLElement>('td,th');
         }}><EditorContent editor={editor} /></div>
       </EditorCanvas>
     </>}
-    {tabletSource && <div className="android-tablet-editor" data-active={editing && !presentation && !hwp} inert={!editing || presentation || !!hwp}>
+    {tabletSource && <div className="android-tablet-editor" data-active={editing && !presentation && !hwp} inert={!editing || presentation || !!hwp || !!operation}>
       <Suspense fallback={<div role="status">PC 편집 화면을 준비하는 중…</div>}><TabletEditor key={tabletSource.id} androidSession={{
         shortWindow,
         initial: tabletSource, active: editing && !presentation && !hwp && !operation && !panel,
@@ -445,9 +460,12 @@ export default function AndroidApp() {
         onReady: api => { if (tabletSessionId.current === tabletSource.id) tabletAPI.current = api; }, onDocument: (doc, changed) => {
           if (tabletSessionId.current !== tabletSource.id) return;
           if (doc.id !== state.current.documentState.id) { setOriginal(null); setPage(0); }
-          setDocumentState(doc); if (changed) { setDirty(true); setContentRevision(x => x + 1); setRevision(x => x + 1); }
+          setDocumentState(doc); if (changed) { state.current.dirty = true; setDirty(true); setContentRevision(x => x + 1); setRevision(x => x + 1); }
         },
-        onOpen: openFile, onViewer: startPresentation, onPrint: print, onSaved: () => setDirty(false), onComposing: setComposing, onBusy: value => { tabletFileBusy.current = value; if (!value) { const incoming = pendingIncoming.current; pendingIncoming.current = null; if (incoming) setTimeout(() => callbacks.current.incoming(incoming), 0); } },
+        onOpen: openFile, onViewer: startPresentation, onPrint: print,
+        onSaved: () => { state.current.dirty = false; setDirty(false); },
+        onComposing: compositionChanged,
+        onBusy: value => { tabletFileBusy.current = value; if (!value) resumeIncoming(); },
       }} /></Suspense>
     </div>}
     {opened && <footer className="android-reader-tools" aria-label="문서 도구">

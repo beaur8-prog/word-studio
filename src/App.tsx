@@ -104,6 +104,7 @@ import { HwpProgressPanel } from './hwp/ProgressPanel';
 import { paintHwpProgress, type HwpOperation, type HwpProgressReporter } from './hwp/progress';
 import type { EditableHwp } from './hwp/conversion';
 import { clipboardHtml, pasteClipboard, tableClipboardText } from './clipboard';
+import { wordInputText } from './docx-package-text';
 import { basePageMargins, defaultPage, hasUniformTablePageBody, pageMargins, pageFurniture, printedPageNumber, paperSize, wordContentLanguage } from "./types";
 import { readHistory, readPreviousVersions, saveRecovery, recoveryNotice, documentContents } from './recovery';
 import { createPrintLayout, type PrintLayout } from './print-layout';
@@ -360,7 +361,7 @@ function download(blob: Blob, name: string) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-export type AndroidEditorAPI = { getDocument(): StudioDocument; rename(title: string): void; focus(): void; back(): boolean };
+export type AndroidEditorAPI = { getDocument(): StudioDocument; hasPendingEdits(): boolean; rename(title: string): void; focus(): void; back(): boolean };
 export type AndroidEditorSession = {
   shortWindow: boolean;
   initial: StudioDocument; active: boolean; modes: ReactNode | ((locked: boolean) => ReactNode);
@@ -558,6 +559,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
           }
         },
       },
+      transformPastedText: text => wordInputText(text, notify),
       transformPastedHTML: (html) => sanitizeImportedHtml(html).html,
     },
   });
@@ -608,9 +610,11 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
   };
   const disk = useDesktopDocument(editor, currentRef);
   const lastSessionDocument = useRef<string | undefined>(undefined);
+  const sessionSignature = (doc: StudioDocument) => JSON.stringify([doc.id, doc.title, doc.page, doc.wordDefaultLanguage,
+    doc.wordAutoHyphenation, doc.wordDoNotExpandShiftReturn, doc.wordWrapTrailSpaces, doc.wordDefaultHangingSpaces, doc.comments, doc.content]);
   useEffect(() => {
     if (!editor || !session.current) return;
-    const doc = currentRef.current, signature = JSON.stringify([doc.id, doc.title, doc.page, doc.wordDefaultLanguage, doc.wordAutoHyphenation, doc.wordDoNotExpandShiftReturn, doc.wordWrapTrailSpaces, doc.wordDefaultHangingSpaces, doc.comments, doc.content]);
+    const doc = currentRef.current, signature = sessionSignature(doc);
     if (lastSessionDocument.current === signature) return;
     const changed = lastSessionDocument.current !== undefined;
     lastSessionDocument.current = signature; session.current.onDocument(structuredClone(doc), changed);
@@ -620,6 +624,8 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     if (!editor || !session.current) return;
     const api: AndroidEditorAPI = {
       getDocument: () => structuredClone(currentRef.current),
+      // A native file intent can arrive between a transaction and onDocument.
+      hasPendingEdits: () => lastSessionDocument.current !== sessionSignature(currentRef.current),
       rename: renameDocument,
       focus: () => { editor.commands.focus(undefined, { scrollIntoView: false }); },
       back: () => {

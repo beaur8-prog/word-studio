@@ -11,6 +11,7 @@ import { hwpCenteredCellLabelsAttribute } from './hwp-centered-cell-labels';
 import { hwpCellRasterFillAttribute, parseHwpCellRasterFill } from './hwp-cell-raster-fill';
 import { hwpBoxedDigitAttribute } from './hwp-boxed-digit';
 import DOMPurify from "dompurify";
+import { wordInputText } from './docx-package-text';
 import documentLimits from '../electron/document-limits.json';
 import { encodeHwpCellLine, parseHwpCellLine } from './hwp-cell-line';
 import { encodeHwpBodyLine, parseHwpBodyLine } from './hwp-body-line';
@@ -225,5 +226,5 @@ export function sanitizeImportedHtml(source: string): {
     element.removeAttribute("style");
     if (output.length) element.setAttribute("style", output.join(";"));
   }
-  return { html: template.innerHTML || "<p></p>", warnings };
+  return { html: wordInputText(template.innerHTML, note => warnings.push(note)) || "<p></p>", warnings };
 }
