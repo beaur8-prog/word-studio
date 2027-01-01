@@ -444,10 +444,26 @@ function measuredTopSpacers(blocks: HTMLElement[], boxes: (HwpFlowBox | undefine
         p.style.lineHeight.endsWith('px') && Math.abs(parseFloat(p.style.lineHeight) - pitch) <= .1 &&
         !parseFloat(p.style.marginTop) && !parseFloat(p.style.marginBottom);
     };
-    if (!(pitch >= prior.height - .15 && prior.y + prior.height <= prior.bottom + .2 &&
-        prior.y + pitch + first.height > prior.bottom + .2) ||
-        !sameBlank(start - 2, prior.page, prior.y - pitch) || !sameBlank(start - 1, prior.page, prior.y) ||
-        !sameBlank(start, first.page, first.y) || !sameBlank(start + 1, first.page, first.y + pitch)) return false;
+    const end = prior.y + pitch + first.height - prior.bottom;
+    if (!(pitch >= prior.height - .15 && prior.y + prior.height <= prior.bottom + .2) ||
+        !blocks[start - 1].matches('p:empty') || !blocks[start - 1].style.lineHeight.endsWith('px') ||
+        parseFloat(blocks[start - 1].style.marginTop) || parseFloat(blocks[start - 1].style.marginBottom)) return false;
+    // At the rounding boundary, require a third independent baseline
+    // on both sides. One empty pair is never enough to infer a page.
+    const run = (end > .2 || end >= -.3 && sameBlank(start - 3, prior.page, prior.y - pitch * 2) &&
+        sameBlank(start + 2, first.page, first.y + pitch * 2)) &&
+        sameBlank(start - 2, prior.page, prior.y - pitch) && sameBlank(start - 1, prior.page, prior.y) &&
+        sameBlank(start, first.page, first.y) && sameBlank(start + 1, first.page, first.y + pitch);
+    // A measured inline table can also witness the cut. Before the
+    // spacer, require it to end on the same sheet and the pitches to
+    // match. After it, the loop below checks the actual origin and fit.
+    const before = boxes[start - 2];
+    const table = blocks[start + 1]?.tagName === 'TABLE' ||
+        blocks[start - 2]?.tagName === 'TABLE' && !blocks[start - 2].dataset.tableAnchor &&
+        before && before.page === prior.page && before.height > 0 &&
+        before.y + before.height <= prior.y + .2 && prior.y - before.y - before.height <= pitch &&
+        Math.abs(pitch - parseFloat(blocks[start].style.lineHeight)) < .2;
+    if (!run && !(table && end > .2)) return false;
   }
   // If even the two ink boxes cannot fit, this is natural overflow.
   // A hard break here would leave an extra node after the preceding text

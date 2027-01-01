@@ -1236,3 +1236,30 @@ test('a spacer run crossing sheets needs matching pitch on both sides and a full
   });
   expect(starts).toEqual([true, true, ...Array(10).fill(false)]);
 });
+
+test('an adjacent inline grid can corroborate the first spacer but a floating or overflowing one cannot', async ({ page }) => {
+  await page.goto('/');
+  const starts = await page.evaluate(async () => {
+    const { applyHwpFlow } = await import('/src/hwp/import-flow');
+    return ['before', 'after', 'floating', 'overlap', 'far', 'room', 'afterOffset', 'afterFloating', 'afterHeight'].map(mode => {
+      const t = document.createElement('template');
+      const before = !mode.startsWith('after');
+      const grid = (guide: string) => '<table data-hwp-guide="' + guide + '" data-hwp-body-bottom="940"><tbody><tr><td>표</td></tr></tbody></table>';
+      t.innerHTML = (before ? grid('0 700 200 600 0 40 600') : '') +
+        '<p data-hwp-guide="0 912 16 0 0 40 600" data-hwp-body-bottom="940" style="line-height:26px"></p>' +
+        '<p data-hwp-guide="1 40 16 0 0 40 600" style="line-height:26px"></p>' +
+        (before ? '<p data-hwp-guide="1 66 16 440 1 40 600">제목</p>' : grid('1 68 200 600 0 40 600'));
+      const [last, spacer] = [...t.content.querySelectorAll('p')];
+      const table = t.content.querySelector('table')!;
+      if (mode.toLowerCase().includes('floating')) table.dataset.tableAnchor = '{}';
+      if (mode === 'overlap') table.dataset.hwpGuide = '0 717 200 600 0 40 600';
+      if (mode === 'far') table.dataset.hwpGuide = '0 670 200 600 0 40 600';
+      if (mode === 'room') last.dataset.hwpBodyBottom = '956';
+      if (mode === 'afterOffset') table.dataset.hwpGuide = '1 58 200 600 0 40 600';
+      if (mode === 'afterHeight') table.dataset.hwpGuide = '1 68 900 600 0 40 600';
+      applyHwpFlow(t.content, false);
+      return spacer.previousElementSibling?.hasAttribute('data-page-break') ?? false;
+    });
+  });
+  expect(starts).toEqual([true, true, ...Array(7).fill(false)]);
+});
