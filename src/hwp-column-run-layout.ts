@@ -19,7 +19,7 @@ function matchesRun(span: HTMLElement, run: HwpColumnRun, scale: number, cell: b
   return span.tagName === 'SPAN' && plain && span.firstChild instanceof Text &&
     Array.from(span.textContent ?? '').length === run.length &&
     span.style.fontFamily.replace(/^["']|["']$/g, '') === run.font &&
-    Number(span.style.getPropertyValue('--word-character-scale')) === scale &&
+    (Number(span.style.getPropertyValue('--word-character-scale')) || 100) === (run.scale ?? scale) &&
     Math.abs(parseFloat(style.fontSize) * 1.5 - run.size) < .01 &&
     Math.abs(Math.round((parseFloat(style.letterSpacing) || 0) * 15) - run.spacing) <= (cell ? 1 : 0) &&
     style.fontWeight === '400' && style.fontStyle === 'normal' && style.textTransform === 'none';
@@ -55,15 +55,46 @@ function fittedTracking(span: HTMLElement, run: HwpColumnRun, natural: number, w
   return result;
 }
 
+// HWP can paint a punctuation mark between two Latin words in a Korean
+// face, even when the stored text has only one surrounding character style.
+// Retain its advance if the editor folded all three pieces into one span.
+// Never infer a missing letter or join runs with different authored metrics.
+function columnPaint(spans: HTMLElement[], runs: HwpColumnRun[], scale: number) {
+  if (spans.length === runs.length) return runs;
+  if (spans.length < 2 || spans.length >= runs.length) return;
+  const result: HwpColumnRun[] = [];
+  let index = 0;
+  for (const span of spans) {
+    const characters = Array.from(span.textContent ?? '');
+    const next = runs[index++];
+    if (!next) return;
+    const measured = { ...next };
+    while (measured.length < characters.length) {
+      const mark = runs[index++], word = runs[index++];
+      if (!mark || !word || mark.length > 3 ||
+          !/^\p{P}+$/u.test(characters.slice(measured.length, measured.length + mark.length).join('')) ||
+          word.font !== next.font || word.size !== next.size || word.spacing !== next.spacing ||
+          (word.scale ?? scale) !== (next.scale ?? scale)) return;
+      measured.length += mark.length + word.length;
+      measured.width += mark.width + word.width;
+    }
+    if (measured.length !== characters.length) return;
+    result.push(measured);
+  }
+  if (index === runs.length) return result;
+}
+
 /** Measure an intact print paragraph or an offscreen editor probe. */
-export function measureHwpColumnRuns(p: HTMLElement, scale = 1, cellWidthDelta?: number): [number, number] | undefined {
+export function measureHwpColumnRuns(p: HTMLElement, scale = 1, cellWidthDelta?: number): number[] | undefined {
   const proof = parseHwpSourceWrap(p.dataset.hwpSourceWrap);
   const source = cellWidthDelta === undefined ? proof?.authoredColumnRuns : proof?.authoredCellRuns;
   const literal = p.textContent ?? '';
-  if (!proof || !source || normalizeHwpWrapText(literal).length !== proof.ends[0] || p.childNodes.length !== 2 || p.children.length !== 2 ||
+  if (!proof || !source || normalizeHwpWrapText(literal).length !== proof.ends[0] || p.childNodes.length !== p.children.length ||
       hwpWrapFingerprint(literal) !== proof.fingerprint) return;
   const spans = Array.from(p.children) as HTMLElement[];
-  if (!spans.every((span, i) => matchesRun(span, source.runs[i], source.scale, cellWidthDelta !== undefined))) return;
+  const runs = cellWidthDelta === undefined ? columnPaint(spans, source.runs, source.scale) : source.runs;
+  if (!runs || runs.length !== spans.length ||
+      !spans.every((span, i) => matchesRun(span, runs[i], source.scale, cellWidthDelta !== undefined))) return;
   const style = getComputedStyle(p), rect = p.getClientRects()[0];
   const indent = parseFloat(style.textIndent) * (cellWidthDelta === undefined ? 1 : source.scale / 100);
   if (!rect || (source.leftInset !== undefined ? !['left','start'].includes(style.textAlign) : style.textAlign !== 'justify') || Math.abs(indent - source.indent) > .08 ||
@@ -72,6 +103,8 @@ export function measureHwpColumnRuns(p: HTMLElement, scale = 1, cellWidthDelta?:
   range.selectNodeContents(p);
   const first = range.getClientRects()[0];
   if (!first || !Array.from(range.getClientRects()).some(r => Math.abs(r.top - first.top) > scale)) return;
+  // Different scripts can have distinct glyph tops on the same line.
+  if (source.runs.length > 2 && !paragraphLineOffsets(p).length) return;
   const ruler = p.cloneNode(true) as HTMLElement;
   Object.assign(ruler.style, { position: 'absolute', visibility: 'hidden', whiteSpace: 'pre', width: 'max-content',
     minWidth: '0', maxWidth: 'none', textAlign: 'start', textIndent: '0', padding: '0' });
@@ -86,11 +119,22 @@ export function measureHwpColumnRuns(p: HTMLElement, scale = 1, cellWidthDelta?:
       range.selectNodeContents(span);
       return range.getBoundingClientRect().width / scale;
     });
-    if (widths[0] + widths[1] <= rect.width / scale - indent) return;
-    const targets = [source.runs[0].width, Math.min(source.runs[1].width, source.width - source.runs[0].width)];
-    const values = copies.map((span, i) => fittedTracking(span, source.runs[i], widths[i], targets[i], scale));
-    if (values[0] === undefined || values[1] === undefined) return;
-    return [values[0], values[1]];
+    if (widths.reduce((sum, w) => sum + w, 0) <= rect.width / scale - indent) return;
+    let remaining = source.width;
+    const values: number[] = [];
+    for (const [i, span] of copies.entries()) {
+      const run = runs[i], target = Math.min(run.width, remaining);
+      const value = fittedTracking(span, run, widths[i], target, scale);
+      if (value === undefined) return;
+      values.push(value);
+      remaining -= target;
+    }
+    if (source.runs.length > 2) {
+      ruler.style.whiteSpace = style.whiteSpace;
+      ruler.style.width = (rect.width / scale - indent) + 'px';
+      if (paragraphLineOffsets(ruler).length) return;
+    }
+    return values;
   } finally { ruler.remove(); }
 }
 
@@ -102,7 +146,7 @@ export function fitHwpColumnRuns(group: HTMLElement) {
     // copy. The DOCX exporter also checks the final, possibly wrapped line.
     if (p.hasAttribute('data-hwp-export-line') && p.dataset.hwpBodyLine?.startsWith('8 ')) {
       const runs = parseHwpSourceWrap(p.dataset.hwpSourceWrap)?.authoredColumnRuns;
-      if (runs && p.childNodes.length === 2 && p.children.length === 2 &&
+      if (runs?.runs.length === 2 && p.childNodes.length === 2 && p.children.length === 2 &&
           [...p.children].every((s, i) => matchesRun(s as HTMLElement, runs.runs[i], runs.scale, false)))
         p.dataset.hwpExportIntactRuns = 'true';
     }

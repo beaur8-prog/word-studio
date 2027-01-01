@@ -28,13 +28,34 @@ test('only one stored native line with two contiguous body runs supplies column 
   expect(parseHwpSourceWrap(JSON.stringify({ ...valid, cellWidth: { outer: 115, text: 110 } }))).toBeUndefined();
 });
 
+test('a mixed script label uses native widths only for contiguous, matching, one-line runs', () => {
+  const first = { secIdx: 0, paraIdx: 4, charStart: 0, x: 10, y: 40, h: 16, w: 20,
+    fontFamily: 'Arial', fontSize: 16, ratio: .9, letterSpacing: 0, text: 'A\u00a0' };
+  const second = { ...first, fontFamily: 'Georgia', charStart: 2, x: 30, w: 45, text: '기간 ' };
+  const third = { ...first, ratio: 1, fontFamily: 'Times New Roman', charStart: 5, x: 75, w: 15, text: '30' };
+  const last = { ...second, charStart: 7, x: 90, w: 30, text: '일' };
+  function read(number = third, end = last) {
+    const reader = { getPageInfo: () => JSON.stringify({ columns: [{},{}] }),
+      getPageTextLayout: () => JSON.stringify({ runs: [first, second, number, end] }),
+      getParagraphLineMetrics: () => JSON.stringify({ stored: true, controlCount: 0, lines: [{ textStart: 0, width: 110 }] }) };
+    return sourceColumnRuns(reader as never)(0, 0, 4, 'A\u00a0기간 30일', -12);
+  }
+  const valid = read();
+  expect(valid?.authoredColumnRuns?.runs.map(run => run.scale ?? valid.authoredColumnRuns!.scale)).toEqual([90,90,100,90]);
+  expect(parseHwpSourceWrap(JSON.stringify(valid))).toEqual(valid);
+  expect(read({ ...third, y: 41 })).toBeUndefined();
+  expect(read({ ...third, charStart: 4 })).toBeUndefined();
+  expect(read({ ...third, ratio: 1.2 })).toBeUndefined();
+  expect(read(third, { ...last, w: 31 })).toBeUndefined();
+});
+
 test('two-column line tracking follows the source text and current column width across two DOCX saves', async ({ page }, info) => {
   await page.goto('/');
   const data = await page.evaluate(async () => {
     const { fitHwpColumnRuns } = await import('/src/hwp-column-run-layout.ts');
     const { hwpWrapFingerprint, normalizeHwpWrapText } = await import('/src/hwp-text-advances.ts');
     const { defaultPage } = await import('/src/types.ts');
-    const { generateHTML } = await import('/node_modules/@tiptap/core/dist/index.js');
+    const { generateHTML } = await import('/node_modules/.vite/deps/@tiptap_react.js');
     const { editorExtensions, parseDocumentHtml } = await import('/src/extensions.ts');
     const { exportDocx, importFile } = await import('/src/document-io.ts');
     const host = document.createElement('div');

@@ -198,6 +198,8 @@ async function editorAdvances(view: EditorView, cache: WeakMap<ModelNode, Cached
       // on the clone. The live editor keeps those marks until the line fits.
       if ((measurement.fixed || measurement.splitInk || measurement.justifiedWidth !== undefined || widthAdjustment) && probe.dataset.hwpCellTerminal === 'true')
         unwrapHwpCellPrefixes(probe);
+      // Match the live two-column fallback even in this offscreen host.
+      if (measurement.column) probe.dataset.hwpColumnSerifPrint = 'true';
       probe.normalize();
       if (node.textContent !== probe.textContent) continue;
       for (const [property, value] of styles) probe.style[property] = value;

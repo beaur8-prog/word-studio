@@ -99,7 +99,7 @@ function storedColumnHeight(paragraph: HTMLElement, line: HwpBodyLine) {
 type ColumnPitch = { width: number; natural: number; height?: number };
 function editorColumnHeight(p: HTMLElement, line: HwpBodyLine, node: ModelNode, cache: WeakMap<ModelNode, ColumnPitch>) {
   if (p.dataset.hwpBodyLayout !== 'true' || p.parentElement?.dataset.columnCount !== '2' ||
-      p.querySelector('[id],br,img,[data-flow-widget]') || !useWindowsHwpMetrics()) return;
+      p.querySelector('[id],br,img,[data-flow-widget]')) return;
   const active = p.dataset.hwpEditorMixedPitch === 'true';
   if (!active && p.style.height) return;
   const scale = documentScale(p), boxes = p.getClientRects();
@@ -116,6 +116,7 @@ function editorColumnHeight(p: HTMLElement, line: HwpBodyLine, node: ModelNode, 
   const copy = p.cloneNode(true) as HTMLElement;
   copy.style.removeProperty('height');
   delete copy.dataset.hwpEditorMixedPitch;
+  copy.dataset.hwpColumnSerifPrint = 'true';
   copy.style.width = width + 'px';
   host.append(copy);
   document.body.append(host);

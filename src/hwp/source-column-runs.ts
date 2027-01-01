@@ -30,19 +30,27 @@ export function sourceColumnRuns(doc: HwpDocument) {
       }
     }
     const parts = paragraphs.get(section + ':' + para);
-    if (parts?.length !== 2) return;
-    const [a,b] = parts;
-    if (a.text + b.text !== text || !a.text.endsWith('\u00a0') || !b.text.trim() ||
-        a.charStart !== 0 || b.charStart !== Array.from(a.text).length ||
-        ![a.x, a.y, a.h, b.x, b.y, b.h].every(Number.isFinite) || Math.min(a.h,b.h) <= 0 ||
-        Math.abs(a.y-b.y) > .11 || Math.abs(a.h-b.h) > .11 || Math.abs(a.x+a.w-b.x) > .16 ||
-        a.bold || b.bold || a.italic || b.italic || a.ratio !== b.ratio) return;
+    if (!parts || parts.length < 2 || parts.length > 6 || parts.map(r => r.text).join('') !== text) return;
+    // A label, body and embedded Latin digits may share a baseline,
+    // but use different widths and character scales. Never guess a run
+    // boundary, or combine painted text from separate source lines.
+    const a = parts[0];
+    if (!a.text.endsWith('\u00a0')) return;
+    let start = 0, x = a.x;
+    for (const r of parts) {
+      if (r.charStart !== start || !r.text.trim() || r.bold || r.italic ||
+          ![r.x, r.y, r.h, r.w].every(Number.isFinite) || r.h <= 0 ||
+          Math.abs(r.y - a.y) > .11 || Math.abs(r.h - a.h) > .11 || Math.abs(r.x - x) > .16) return;
+      start += Array.from(r.text).length;
+      x = r.x + r.w;
+    }
     const metrics = JSON.parse(doc.getParagraphLineMetrics(section, para, '[]'));
     if (!metrics.stored || metrics.controlCount !== 0 || metrics.lines?.length !== 1 || metrics.lines[0].textStart !== 0) return;
     const describe = (r: Paint): HwpColumnRun => ({ length: Array.from(r.text).length, width: r.w,
+      ...(r.ratio === a.ratio ? {} : { scale: Math.round(r.ratio * 100) }),
       font: r.fontFamily, size: Math.round(r.fontSize * 1.5), spacing: Math.round(r.letterSpacing * 15) });
     const authoredColumnRuns = { width: metrics.lines[0].width, indent, scale: Math.round(a.ratio * 100),
-      runs: [describe(a), describe(b)] as [HwpColumnRun, HwpColumnRun] };
+      runs: parts.map(describe) };
     if (!validHwpColumnRuns(authoredColumnRuns)) return;
     return { fingerprint: hwpWrapFingerprint(text), ends: [normalizeHwpWrapText(text).length], authoredColumnRuns };
   };
