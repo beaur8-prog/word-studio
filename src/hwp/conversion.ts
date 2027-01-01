@@ -85,7 +85,7 @@ import { sourceHwpQuestionPair } from '../hwp-question-pair';
 import { witnessHwpCellTopLeading } from '../hwp-cell-top-leading';
 import { tableCaptionDefinitions, renderTableCaptions, restoreTableCaptions } from './table-captions';
 import { hwpInlineTableBottom, hwpInlineTableBottomAttribute, hwpInlineTableTop, hwpInlineTableTopAttribute, hwpTableTopGap } from '../table-anchor-data';
-import { formCoverGuide, bottomTableParagraphGaps, hwpBottomColumnTableAnchor, hwpColumnLabel, hwpMarginCenteredTableAnchor, hwpSideBySideTableAnchor } from './table-position';
+import { formCoverGuide, bottomTableParagraphGaps, hwpBottomColumnTableAnchor, hwpColumnLabel, hwpPaperFormAnchor, hwpMarginCenteredTableAnchor, hwpSideBySideTableAnchor } from './table-position';
 import { elementRanges, topLevelHwpPasteBlocks } from './markup-ranges';
 import { stageHwpCharacterStyles } from './export-character-width';
 import { planHwpGridRows } from './export-grid-rows';
@@ -4201,7 +4201,9 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
             if (position && pages.size === 1) {
               const anchor = !props.treatAsChar && props.textWrap === 'TopAndBottom' && props.vertRelTo === 'Paper' && props.horzRelTo === 'Paper'
                 ? { x: position.x, y: position.y, bottom: px(props.outerBottom || 0) }
-                : startsWithControl && onlyWhitespace(content) ? hwpMarginCenteredTableAnchor(doc, props, position) : undefined;
+                : !hasColumns && !stories && !noteStory && props.textWrap === 'InFrontOfText'
+                  ? hwpPaperFormAnchor(doc, props, position)
+                  : startsWithControl && onlyWhitespace(content) ? hwpMarginCenteredTableAnchor(doc, props, position) : undefined;
               if (anchor) controlHtml = controlHtml.replace(/^<table\b/, `<table data-table-anchor="${escape(JSON.stringify(anchor))}"`);
             }
           }

@@ -91,6 +91,31 @@ export function hwpSideBySideTableAnchor(doc: HwpDocument, section: number, para
     horizontal: 'margin', wrap: 'right', right: px(gap) });
 }
 
+/** A form designer may put the only content grid in front of the page,
+ * surrounded by independently placed labels. Word has no non-wrapping
+ * table float, so require an otherwise empty body on that sheet. Preserve
+ * all authored rows even when the source viewer clipped trailing rows. */
+export function hwpPaperFormAnchor(doc: HwpDocument, properties: Record<string, any>,
+  position: InlinePosition & { stableIndex?: number[] }) {
+  if (properties.treatAsChar || properties.hasCaption || properties.textWrap !== 'InFrontOfText' ||
+      properties.horzRelTo !== 'Paper' || properties.vertRelTo !== 'Paper' ||
+      properties.horzAlign !== 'Left' || properties.vertAlign !== 'Top' ||
+      position.type !== 'table' || position.stableIndex?.length !== 3) return;
+  const x = Number(properties.horzOffset) / 75, y = Number(properties.vertOffset) / 75;
+  const w = Number(properties.tableWidth) / 75, h = Number(properties.tableHeight) / 75;
+  const bottom = Number(properties.outerBottom || 0) / 75;
+  if (!(x >= 0 && y >= 0 && w > 0 && h > 0 && bottom >= 0 && close(position.x, x) &&
+      close(position.y, y) && close(position.w, w) && position.h > 0 && position.h <= h + tolerance)) return;
+  const page = JSON.parse(doc.getPageInfo(position.page));
+  if (!(x >= page.bodyLeft - tolerance && x + w <= page.bodyRight + tolerance &&
+      y >= page.marginTop + page.marginHeader - tolerance && y + h + bottom <= page.footerArea?.y + tolerance)) return;
+  const controls = JSON.parse(doc.getPageControlLayout(position.page)).controls;
+  if (controls.filter((c: any) => !c.headerFooter && c.type === 'table' && c.stableIndex?.length === 3).length !== 1) return;
+  const runs = JSON.parse(doc.getPageTextLayout(position.page)).runs;
+  if (runs.some((r: any) => !r.headerFooter && r.parentParaIdx === undefined && r.text?.trim())) return;
+  return tableAnchor({ x, y, bottom });
+}
+
 export function hwpMarginCenteredTableAnchor(doc: HwpDocument, properties: Record<string, any>,
   position: { page: number; x: number; y: number; w: number; h: number }) {
   if (properties.horzRelTo !== 'Page' || properties.horzAlign !== 'Center' || properties.horzOffset !== 0 ||
