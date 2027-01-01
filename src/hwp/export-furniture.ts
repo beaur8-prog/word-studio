@@ -2,16 +2,42 @@ import type { HwpDocument } from '@rhwp/core';
 import { strFromU8, strToU8, zipSync, unzipSync } from 'fflate';
 import type { PageSettings } from '../types';
 import documentLimits from '../../electron/document-limits.json';
-import { elementRanges } from './markup-ranges';
+import { elementRanges, nativePasteHtml } from './markup-ranges';
 import { entities } from './cell-content';
 
 const escape = (text: string) => text.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]!));
 const textOf = (xml: string) => entities(xml.replace(/<[^>]*>/g, ''));
 const withoutLines = (xml: string) => xml.replace(/<hp:linesegarray\b[^>]*>[\s\S]*?<\/hp:linesegarray>/g, '');
 
+/** Header/footer fragments are staged in the worker, outside the live body
+ * that editing.ts measures. Express the same authored grid in cell CSS for
+ * the native paste engine. Keep automatic rows and intrinsic widths fluid. */
+function storyGrid(html: string) {
+  if (!/<table\b/i.test(html)) return html;
+  const heights: (number | undefined)[] = [];
+  const css = /\sstyle=(["'])([\s\S]*?)\1/i;
+  return html.replace(/<\/?tr\b[^>]*>|<t[dh]\b[^>]*>/gi, tag => {
+    if (/^<\/tr/i.test(tag)) { heights.pop(); return tag; }
+    const style = css.exec(tag)?.[2] || '';
+    if (/^<tr\b/i.test(tag)) {
+      const n = Number(/(?:^|;)\s*height:\s*([\d.]+)px\s*(?:;|$)/i.exec(style)?.[1]);
+      heights.push(n > 0 && n <= 5000 ? n : undefined);
+      return tag;
+    }
+    const cols = /\scolwidth=["']([\d.,]+)["']/i.exec(tag)?.[1].split(',').map(Number);
+    const width = cols?.length && cols.every(n => n > 0) ? cols.reduce((a, b) => a + b, 0) : 0;
+    const height = heights[heights.length - 1];
+    let next = style;
+    if (width && width <= 5000) next = 'width:' + width + 'px;' + next.replace(/(^|;)\s*width:[^;]*/gi, '$1');
+    if (height && !/\srowspan=/i.test(tag) && !/(?:^|;)\s*height:/i.test(style)) next = 'height:' + height + 'px;' + next;
+    if (next === style) return tag;
+    return css.test(tag) ? tag.replace(css, (_, q) => ' style=' + q + next + q) : tag.replace(/>$/, ' style="' + next + '">');
+  });
+}
+
 /** Put stories through the same paste as body content so native font, table,
  * image and live-field references stay valid when moved to header controls. */
-export function stageHwpFurniture(html: string, settings: PageSettings[]) {
+export function stageHwpFurniture(html: string, settings: PageSettings[], stageTables: (fragment: string) => string = text => text) {
   const prefix = `WORDSTUDIO-FURNITURE-${crypto.randomUUID()}-`;
   const stories: { section: number; kind: 'header' | 'footer'; apply: string; html: string; alignment?: 'center' | 'right'; xml?: string }[] = [];
   const replaced = new Set<number>();
@@ -37,11 +63,11 @@ export function stageHwpFurniture(html: string, settings: PageSettings[]) {
         let alignment: 'center' | 'right' | undefined;
         if (tables.length === 1 && !textOf(content.slice(0, tables[0].start) + content.slice(tables[0].end)).trim() && /margin-left:\s*auto/.test(tables[0].open))
           alignment = /margin-right:\s*auto/.test(tables[0].open) ? 'center' : 'right';
-        stories.push({ section, kind, apply, html: content, alignment });
+        stories.push({ section, kind, apply, html: storyGrid(nativePasteHtml(content)), alignment });
       }
     }
   });
-  const staged = html + stories.map((story, i) => `<p>${prefix}${i}-START</p>${story.html}<p>${prefix}${i}-END</p>`).join('');
+  const staged = html + stageTables(stories.map((story, i) => `<p>${prefix}${i}-START</p>${story.html}<p>${prefix}${i}-END</p>`).join(''));
   return { html: staged, restore(Core: typeof HwpDocument, doc: HwpDocument) {
     if (!stories.length) return doc;
     let size = 0;

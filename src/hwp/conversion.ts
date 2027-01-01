@@ -4835,7 +4835,7 @@ export function serializeHwp(Core: typeof HwpDocument, html: string, page: PageS
     const restoreNestedWidths = planNestedGridWidths(gridSource);
     const tables = stageHwpTables(html);
     const sections = stageHwpSections(tables.html, page);
-    const furniture = stageHwpFurniture(sections.html, sections.settings);
+    const furniture = stageHwpFurniture(sections.html, sections.settings, tables.stage);
     const notes = stageHwpNotes(furniture.html);
     const pictures = stageHwpPictures(notes.html, nativeStructuredPasteBytes);
     const restoreDesigns = planTableDesigns(pictures.html);

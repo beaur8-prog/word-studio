@@ -1,3 +1,4 @@
+import { nativePasteHtml } from './markup-ranges';
 import { fitCondensedLines, restoreCondensedLines } from './condensed-lines';
 import { captureFlowLines } from '../hwp-flow-line';
 import { markContents, restoreHancomReferences } from './reference-bridge';
@@ -214,11 +215,7 @@ async function renderedBody(root: HTMLElement, doc: StudioDocument, checkpoint?:
       if (height) cell.style.height = height + 'px';
     }
     nativeNumberSpacing(root);
-    // The native HTML paste decodes &nbsp; to a breakable space. Pass the
-    // original Unicode character from the DOM serialization instead.
-    // Single quotes also keep font family names readable to its CSS reader.
-    const html = root.innerHTML.replaceAll('&nbsp;', '\u00a0')
-      .replace(/(?<=\s)style="([^"]*)"/g, (_, css: string) => `style="${css.replace(/&quot;/g, "'")}"`) || '<p></p>';
+    const html = nativePasteHtml(root.innerHTML) || '<p></p>';
     const cells = emptyCells && emptyCellText ? { text: emptyCellText, count: emptyCells } : undefined;
     return { html, ...textBoxes, emptyParagraphs: emptyCount || cells ? { text: emptyText, count: emptyCount, cells } : undefined };
   } finally { root.remove(); }

@@ -79,35 +79,40 @@ export function stageHwpTables(html: string) {
   type Placement = { mode: 'label' } | { mode: 'overlay'; anchor: TableAnchor } |
     { mode: 'flow'; anchor: TableAnchor; breakMode: 'CELL' | 'TABLE' } | { mode: 'inline-insets'; top?: number; bottom?: number; left?: number };
   const prefix = `WORDSTUDIO-TABLE-${crypto.randomUUID()}-`, records = new Map<string, Placement>();
-  const flowTables = nativeParagraphFlowTables(html);
-  const topAttribute = new RegExp(`\\b${hwpInlineTableTopAttribute}="([^"]*)"`);
-  const bottomAttribute = new RegExp(`\\b${hwpInlineTableBottomAttribute}="([^"]*)"`);
-  let staged = html;
-  for (const table of elementRanges(html, 'table').reverse()) {
-    const anchor = markupAnchor(table.open), mode = flowTables.get(table.start);
-    const breakMode = anchor && mode === 'flow' ? nativeParagraphFlow(table.open, anchor) : undefined;
-    const top = anchor ? undefined : hwpInlineTableTop(topAttribute.exec(table.open)?.[1]);
-    const bottom = anchor ? undefined : hwpInlineTableBottom(bottomAttribute.exec(table.open)?.[1]);
-    const sourceOrigin = table.open.includes(` ${nativeOverhangOriginAttribute}="true"`) ? pasteOuterMargin : undefined;
-    const placement = mode === 'label' ? { mode } as const
-      : anchor && breakMode ? { mode: 'flow', anchor, breakMode } as const
-      : anchor?.overlay ? { mode: 'overlay', anchor } as const
-      : anchor ? projectedInlineInsets(table.open, table.inner, anchor)
-      : bottom !== undefined || top !== undefined && top !== pasteOuterMargin || sourceOrigin !== undefined
-        ? { mode: 'inline-insets', top, bottom, left: sourceOrigin } as const : undefined;
-    if (!placement) continue;
-    let depth = 0, at = -1;
-    for (const m of table.inner.matchAll(/<\/?(?:table|p)\b[^>]*>/g)) {
-      if (/^<table\b/.test(m[0])) depth++;
-      else if (/^<\/table\b/.test(m[0])) depth--;
-      else if (!depth && /^<p\b/.test(m[0])) { at = m.index! + m[0].length; break; }
+  // Queue body and header/footer grids separately so section markers remain
+  // available when recognizing inline tables. Resolve all tokens in one pass.
+  const stage = (html: string) => {
+    const flowTables = nativeParagraphFlowTables(html);
+    const topAttribute = new RegExp(`\\b${hwpInlineTableTopAttribute}="([^"]*)"`);
+    const bottomAttribute = new RegExp(`\\b${hwpInlineTableBottomAttribute}="([^"]*)"`);
+    let staged = html;
+    for (const table of elementRanges(html, 'table').reverse()) {
+      const anchor = markupAnchor(table.open), mode = flowTables.get(table.start);
+      const breakMode = anchor && mode === 'flow' ? nativeParagraphFlow(table.open, anchor) : undefined;
+      const top = anchor ? undefined : hwpInlineTableTop(topAttribute.exec(table.open)?.[1]);
+      const bottom = anchor ? undefined : hwpInlineTableBottom(bottomAttribute.exec(table.open)?.[1]);
+      const sourceOrigin = table.open.includes(` ${nativeOverhangOriginAttribute}="true"`) ? pasteOuterMargin : undefined;
+      const placement = mode === 'label' ? { mode } as const
+        : anchor && breakMode ? { mode: 'flow', anchor, breakMode } as const
+        : anchor?.overlay ? { mode: 'overlay', anchor } as const
+        : anchor ? projectedInlineInsets(table.open, table.inner, anchor)
+        : bottom !== undefined || top !== undefined && top !== pasteOuterMargin || sourceOrigin !== undefined
+          ? { mode: 'inline-insets', top, bottom, left: sourceOrigin } as const : undefined;
+      if (!placement) continue;
+      let depth = 0, at = -1;
+      for (const m of table.inner.matchAll(/<\/?(?:table|p)\b[^>]*>/g)) {
+        if (/^<table\b/.test(m[0])) depth++;
+        else if (/^<\/table\b/.test(m[0])) depth--;
+        else if (!depth && /^<p\b/.test(m[0])) { at = m.index! + m[0].length; break; }
+      }
+      if (at < 0) continue;
+      const token = `${prefix}${records.size}-END`; records.set(token, placement);
+      const inner = table.inner.slice(0, at) + `<span>${token}</span>` + table.inner.slice(at);
+      staged = staged.slice(0, table.start) + table.open + inner + '</table>' + staged.slice(table.end);
     }
-    if (at < 0) continue;
-    const token = `${prefix}${records.size}-END`; records.set(token, placement);
-    const inner = table.inner.slice(0, at) + `<span>${token}</span>` + table.inner.slice(at);
-    staged = staged.slice(0, table.start) + table.open + inner + '</table>' + staged.slice(table.end);
-  }
-  return { html: staged, restore(Core: typeof HwpDocument, doc: HwpDocument) {
+    return staged;
+  };
+  return { html: stage(html), stage, restore(Core: typeof HwpDocument, doc: HwpDocument) {
     if (!records.size) return doc;
     let size = 0, restored = 0;
     const files = unzipSync(doc.exportHwpx(), { filter: file => {

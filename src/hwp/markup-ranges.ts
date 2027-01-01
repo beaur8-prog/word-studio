@@ -1,4 +1,12 @@
 type Range = { start: number; end: number; open: string; inner: string };
+/** The native HTML paste turns &nbsp; into a breakable space and splits a
+ * quoted family at the semicolon in &quot;. Keep the same encoding in the
+ * body and stories, leaving section JSON and escaped text untouched. */
+export function nativePasteHtml(source: string) {
+  return source.replaceAll('&nbsp;', '\u00a0')
+    .replace(/(?<=\s)style="([^"]*)"/g, (_, css: string) => `style="${css.replace(/&quot;/g, "'")}"`);
+}
+
 /** Match complete elements, including paragraphs containing nested tables.
  * Inputs are sanitized HTML or the engine's bounded, normalized HWPX. */
 export function elementRanges(source: string, name: string): Range[] {
