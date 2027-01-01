@@ -1,5 +1,5 @@
 import { parseArgs } from 'node:util';
-import { readFile, writeFile, mkdir, readdir, lstat } from 'node:fs/promises';
+import { writeFile, mkdir, readdir, lstat } from 'node:fs/promises';
 import { createReadStream, existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { createServer } from 'vite';
 import { chromium } from '@playwright/test';
 import { regressions } from './layout-comparison.mjs';
+import { baselineKey, indexBaseline, startReport } from './layout-report.mjs';
 
 const root=fileURLToPath(new URL('..',import.meta.url));
 const {values:flags,positionals}=parseArgs({allowPositionals:true,options:{
@@ -31,11 +32,8 @@ if(!formats.every(x=>x==='hwp'||x==='hwpx') || !Number.isInteger(options.maxPage
   !Number.isFinite(options.tolerance) || options.tolerance<0 || !(options.coverage>=0 && options.coverage<=100) ||
   !Number.isSafeInteger(timeout) || timeout<1000 || timeout>2147483647)throw Error(help);
 const out=path.resolve(flags.out||path.join(root,'analysis','layout-'+new Date().toISOString().replace(/[:.]/g,'-')));
-const baseline=flags.baseline && JSON.parse(await readFile(flags.baseline,'utf8'));
-if(baseline && (baseline.schema!==1||baseline.coordinates!=='first-visible'||!Array.isArray(baseline.files)))throw Error('이전 레이아웃 보고서 형식을 확인하세요.');
-const baselineKey=file=>file.fixture||file.sha256;
-const previous=new Map((baseline?.files||[]).map(f=>[baselineKey(f),f]));
-const pending=new Set(previous.keys());
+const previous = flags.baseline ? await indexBaseline(flags.baseline) : undefined;
+const pending = new Set(previous?.keys);
 const files=new Map();
 const allowed=file=>!path.basename(file).startsWith('~$') && /\.(?:hwpx?|docx)$/i.test(file);
 async function gather(file,base){
@@ -51,7 +49,7 @@ async function gather(file,base){
 for(const item of positionals)await gather(path.resolve(item),path.dirname(path.resolve(item)));
 if(flags.demo)files.set('',{name:'demo.docx',demo:true});
 if(!files.size)throw Error('측정할 문서가 없습니다.');
-for(const name of ['report.json','report.md'])if(existsSync(path.join(out,name)))throw Error('기존 보고서를 보존하려면 새 --out 폴더를 지정하세요.');
+for(const name of ['report.json','report.md','report.json.partial'])if(existsSync(path.join(out,name)))throw Error('기존 보고서를 보존하려면 새 --out 폴더를 지정하세요.');
 await mkdir(out,{recursive:true,mode:0o700});
 async function sha256(file) {
   const hash=createHash('sha256');
@@ -80,7 +78,7 @@ function markdown(){
       const c=r.comparison,p=c.paragraphs,t=c.tables;
       text.push('| '+[safe(doc.name),r.stage,c.sourcePages+' → '+c.outputPages,fraction(p.matched,p.source),
         fraction(p.samePages,p.matched),fraction(p.sameWrap,p.matched),metric(p.startShiftMm.p95),fraction(t.sameSplit,t.source),
-        fraction(t.sameSpan,t.sourceCells),metric(t.cellEdgeMm.p95),r.regressions?.length??'—'].join(' | ')+' |');
+        fraction(t.sameSpan,t.sourceCells),metric(t.cellEdgeMm.p95),r.regressionCount??'—'].join(' | ')+' |');
     }
   }
   const papers=[];
@@ -111,11 +109,11 @@ function markdown(){
     if(doc.error)text.push('- '+safe(doc.name)+' · '+safe(doc.error));
     else for(const r of doc.records){
       const d=r.driftFromSaveOne,p=r.comparison.paragraphs,t=r.comparison.tables;
-      if(r.issues.length || r.regressions?.length || d)
+      if(r.issues.length || r.regressionCount || d)
         text.push('- '+safe(doc.name)+' · '+r.stage+' · '+(r.issues.join(', ')||'허용 범위 이내')+
           ' · 문단 미대응 '+(p.source-p.matched)+'개 · 대응 표 '+t.matchedTables+'/'+t.source+'개 · 셀 수 '+t.sourceCells+' → '+t.outputCells+
           (d?' · 1차 저장 대비 '+d.sourcePages+' → '+d.outputPages+'쪽, 동일 줄바꿈 '+fraction(d.paragraphs.sameWrap,d.paragraphs.matched):'')+
-          (r.regressions?.length?' · 이전 보고서 대비 회귀 '+r.regressions.length+'개':''));
+          (r.regressionCount?' · 이전 보고서 대비 회귀 '+r.regressionCount+'개':''));
     }
   }
   if(report.missingBaseline.length)text.push('- 이전 보고서에서 다시 측정되지 않은 원본 '+report.missingBaseline.length+'개');
@@ -125,13 +123,14 @@ function markdown(){
 
 const server=await createServer({root,mode:'development',server:{host:'127.0.0.1',port:5274,strictPort:false,watch:null,hmr:false},
   logLevel:'error'});
-let browser;
+let browser,writer;
 try{
   await server.listen();
   const origin='http://127.0.0.1:'+server.httpServer.address().port;
   try{browser=await chromium.launch({channel:process.env.PLAYWRIGHT_CHANNEL||'chrome'});}
   catch(error){if(process.env.PLAYWRIGHT_CHANNEL)throw error;browser=await chromium.launch();}
   report.browser=browser.version();
+  writer = await startReport(path.join(out,'report.json'),report);
   for(const [file,source] of files){
     let context, timer;
     const result={name:flags.anonymous?'doc-'+(report.files.length+1)+path.extname(source.name):source.name};
@@ -170,7 +169,7 @@ try{
       if(lostFont)throw Error('로컬 글꼴을 읽지 못해 비교할 수 없습니다.');
       if(file && (result.sha256!==initialHash || result.sha256!==await sha256(file)))throw Error('측정 중 원본이 바뀌었습니다.');
       const key=baselineKey(result);
-      const old=previous.get(key);
+      const old=await previous?.lookup(key);
       if(old){
         pending.delete(key);
         if(old.error || !old.records)throw Error('이전 보고서에 성공한 측정이 없습니다.');
@@ -188,10 +187,11 @@ try{
       result.error=flags.anonymous?'문서 측정 실패':String(error.message||error).split('\n')[0].slice(0,400);
       console.error('  '+safe(result.error));
     }finally{clearTimeout(timer);if(context)await context.close().catch(()=>{});}
+    await writer.record(result);
   }
   report.missingBaseline=[...pending];
   if(report.missingBaseline.length)process.exitCode=1;
-  await writeFile(path.join(out,'report.json'),JSON.stringify(report,null,2)+'\n',{mode:0o600,flag:'wx'});
+  await writer.finish(report.missingBaseline);
   await writeFile(path.join(out,'report.md'),markdown(),{mode:0o600,flag:'wx'});
   console.log('Layout report · '+out);
-} finally{await browser?.close();await server.close();}
+} finally{await writer?.close();await browser?.close();await server.close();}
