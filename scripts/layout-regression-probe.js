@@ -1,5 +1,6 @@
 // Browser side of layout-regression.mjs, loaded only by the local audit.
 // Measure the original viewer's painted runs, never its converted HTML.
+import { editableProfile, compareEditable, editedProperties } from './layout-structure.mjs';
 import { generateHTML } from '@tiptap/react';
 import { HwpReaderSession } from '../src/hwp/reader.ts';
 import { exportEditableHwp } from '../src/hwp/editing.ts';
@@ -226,12 +227,25 @@ export async function measureDocument(file,options,{native=exportEditableHwp,wor
   const input=isHancom?await hancom(file,signal):await readLocalDocument(file,signal);
   const initial=input.doc??input.document;
   const source=input.signature??await studio(initial);
+  const sourceModel=editableProfile(initial);
   const elapsed=()=>{const now=performance.now(),time=Math.round(now-start);start=now;return time;};
   const inputMs=elapsed();
-  function record(stage,signature,digest,warnings,first){
+  function record(stage,signature,digest,warnings,first,model){
     const comparison=compareLayouts(source,signature);
+    const issues=failedChecks(comparison,options);
+    // Keep model-level drift separate from printed geometry. Both are
+    // measured from the exact reopened file, without another conversion.
+    if(model){
+      signature.model=editableProfile(model);
+      comparison.editable=compareEditable(sourceModel,signature.model);
+    }
+    const driftFromSaveOne=first && compareLayouts(first,signature);
+    if(first?.model && signature.model){
+      driftFromSaveOne.editable=compareEditable(first.model,signature.model);
+      if(options.strictDrift)for(const key of editedProperties(driftFromSaveOne.editable))issues.push('drift-'+key);
+    }
     records.push({stage,sha256:digest,elapsedMs:elapsed(),warnings,comparison,
-      issues:failedChecks(comparison,options),...(first?{driftFromSaveOne:compareLayouts(first,signature)}:{})});
+      issues,...(first?{driftFromSaveOne}:{})});
   }
   const failures=[];
   const failed=(stage,error)=>{
@@ -257,7 +271,7 @@ export async function measureDocument(file,options,{native=exportEditableHwp,wor
         if(!wordOnly){
           const exported=await native(doc,format);
           const reopened=await hancom(new File([exported.blob],'output.'+format),signal);
-          record(stage,reopened.signature,await hash(exported.blob),exported.warnings.length+reopened.warnings,firstNative);
+          record(stage,reopened.signature,await hash(exported.blob),exported.warnings.length+reopened.warnings,firstNative,reopened.doc);
           firstNative??=reopened.signature;
           doc=reopened.doc;
         }
@@ -266,7 +280,7 @@ export async function measureDocument(file,options,{native=exportEditableHwp,wor
         const opened=await readLocalDocument(new File([blob],'output.docx'),signal);
         doc=opened.document;
         const signature=await studio(doc);
-        record(stage,signature,await hash(blob),opened.warnings.length,firstDocx);
+        record(stage,signature,await hash(blob),opened.warnings.length,firstDocx,doc);
         firstDocx??=signature;
         if(wordOnly)firstWord??=doc;
       }catch(error){

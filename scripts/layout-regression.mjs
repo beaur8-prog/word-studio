@@ -6,13 +6,14 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { createServer } from 'vite';
 import { chromium } from '@playwright/test';
+import { modelLabels, editedProperties } from './layout-structure.mjs';
 import { regressions } from './layout-comparison.mjs';
 import { baselineKey, indexBaseline, startReport } from './layout-report.mjs';
 
 const root=fileURLToPath(new URL('..',import.meta.url));
 const {values:flags,positionals}=parseArgs({allowPositionals:true,options:{
   help:{type:'boolean',short:'h'},out:{type:'string'},formats:{type:'string',default:'hwpx,hwp'},
-  demo:{type:'boolean'},'round-trip':{type:'boolean'},baseline:{type:'string'},strict:{type:'boolean'},anonymous:{type:'boolean'},
+  demo:{type:'boolean'},'round-trip':{type:'boolean'},baseline:{type:'string'},strict:{type:'boolean'},'strict-drift':{type:'boolean'},anonymous:{type:'boolean'},
   'max-pages':{type:'string',default:'0'},'tolerance-mm':{type:'string',default:'1'},
   'min-coverage':{type:'string',default:'90'},'timeout-ms':{type:'string',default:'600000'},
 }});
@@ -20,13 +21,14 @@ const help=[
   'npm run audit:layout -- <파일/폴더...> [--out 새결과폴더] [--formats hwpx,hwp]',
   'npm run audit:layout -- --demo [--strict] [--baseline 이전결과/report.json]',
   '  --round-trip 한글 입력도 첫 DOCX를 두 번 한글로 왕복 (--formats로 선택)',
+  '  --strict-drift 각 파일 형식의 1차 저장에서 2차 저장으로 편집 속성이 바뀌면 실패',
   '  --max-pages 0 --tolerance-mm 1 --min-coverage 90 --anonymous --timeout-ms 600000',
   'HWP/HWPX 원본 뷰어 ↔ 편집본 및 DOCX 1·2차 저장, DOCX 인쇄 ↔ 한글 왕복을 로컬에서 비교합니다.',
   '오류나 기준 대비 회귀가 있으면 종료 코드 1입니다. --strict는 허용치 초과에도 실패합니다.',
 ].join('\n');
 if(flags.help || (!positionals.length && !flags.demo)){console.log(help);process.exit(flags.help?0:2);}
 const formats=[...new Set(flags.formats.toLowerCase().split(','))];
-const options={formats,anonymous:!!flags.anonymous,roundTrip:!!flags['round-trip'],tolerance:+flags['tolerance-mm'],maxPages:+flags['max-pages'],coverage:+flags['min-coverage']};
+const options={formats,strictDrift:!!flags['strict-drift'],anonymous:!!flags.anonymous,roundTrip:!!flags['round-trip'],tolerance:+flags['tolerance-mm'],maxPages:+flags['max-pages'],coverage:+flags['min-coverage']};
 const timeout=+flags['timeout-ms'];
 if(!formats.every(x=>x==='hwp'||x==='hwpx') || !Number.isInteger(options.maxPages) || options.maxPages<0 ||
   !Number.isFinite(options.tolerance) || options.tolerance<0 || !(options.coverage>=0 && options.coverage<=100) ||
@@ -106,6 +108,25 @@ function markdown(){
     '내용이 고유한 문단에 그림이 하나씩 있으면 그 문단으로 연결합니다. 그림 수가 같을 때에만 나머지를 표시 순서로 대조합니다. 위치는 같은 쪽의 좌상단 거리, 크기는 너비와 높이 중 더 큰 차이입니다. 그림 내용의 일치 여부는 판정하지 않습니다.',
     '','| 문서 | 단계 | 그림 수 | 대응 | 같은 쪽 | 같은 배치 방식 | 최대 위치 차이 (mm) | 최대 크기 차이 (mm) |',
     '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |',...pictures);
+  const properties=[];
+  for(const doc of report.files)for(const row of doc.records??[]){
+    const current=row.comparison.editable;
+    if(!current)continue;
+    const change=row.driftFromSaveOne?.editable;
+    const items=change&&editedProperties(change);
+    const unchanged=(key)=>{
+      const metric=current[key];
+      return metric?metric.equal+'/'+metric.source+(metric.extra?' (+'+metric.extra+')':''):'—';
+    };
+    properties.push('| '+[safe(doc.name),row.stage,...['styles','typefaces','indents','spacing','margins','links'].map(unchanged),
+       items?items.map(k=>modelLabels[k]+' '+(change[k].changed+change[k].missing+change[k].extra)).join(', ')||'없음':'—'].join(' | ')+' |');
+  }
+  if(properties.length)text.push('','## 편집 속성 및 반복 저장','',
+    '첫 입력을 편집 모델로 연 시점과 각 저장본을 다시 연 시점의 속성을 비교합니다. 한글 원본을 처음 읽을 때 생긴 손실은 이 표에서 측정되지 않습니다.',
+    '앞의 여섯 열은 일치/원본 수이고 괄호 안은 새 항목 수입니다. 문단은 본문·셀별 같은 텍스트의 출현 순서, 셀은 중첩 경로와 행·셀 순번으로 연결합니다. 절대 길이는 1/20pt 단위로 반올림합니다. 글자 서식은 글꼴·크기·색·자간·장평과 주요 강조 서식을 비교합니다.',
+    '맨 끝 열은 같은 형식의 1차 저장과 2차 저장 사이에서 값이 바뀌었거나 대응하지 않은 항목 수입니다. 문구나 표 구조가 바뀌면 같은 서식도 미대응으로 집계될 수 있습니다. 자세한 구분은 JSON의 editable에 기록됩니다.',
+    '','| 문서 | 단계 | 문단 스타일 | 글자 서식 | 들여쓰기 | 문단 간격 | 셀 여백 | 링크 | 1차 대비 변경·누락·추가 |',
+    '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |',...properties);
   text.push('','## 확인할 항목','');
   for(const doc of report.files){
     if(doc.error)text.push('- '+safe(doc.name)+' · '+safe(doc.error));
@@ -193,7 +214,7 @@ try{
           console.error('  이전 보고서의 측정 단계 '+stages.size+'개가 누락되었습니다.');
         }
       }
-      if(result.records.some(r=>r.regressions?.length || (flags.strict && r.issues.length)))process.exitCode=1;
+      if(result.records.some(r=>r.regressions?.length || (flags.strict && r.issues.length) || (options.strictDrift && r.issues.some(code=>code.startsWith('drift-')))))process.exitCode=1;
       console.log('  '+result.sourcePages+'쪽 → '+result.records.map(r=>r.stage+' '+r.comparison.outputPages).join(' · '));
     }catch(error){
       process.exitCode=1;
