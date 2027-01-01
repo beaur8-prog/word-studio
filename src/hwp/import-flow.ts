@@ -1,3 +1,4 @@
+import { markCondensedLines } from './condensed-lines';
 import { parseHwpBodyLine } from '../hwp-body-line';
 import { hwpWrapFingerprint, parseHwpSourceWrap } from '../hwp-text-advances';
 import { parseHwpTableContinuation } from '../hwp-table-continuation';
@@ -583,6 +584,7 @@ export function applyHwpFlow(root: DocumentFragment, windowsMetrics = useWindows
   });
   for (const el of root.querySelectorAll<HTMLElement>('[data-hwp-guide]')) delete el.dataset.hwpGuide;
   alignFormCover(blocks, boxes);
+  markCondensedLines(blocks, boxes);
   if (!boxes.some(Boolean)) {
     for (const el of blocks) delete el.dataset.hwpSplitLine;
     return;

@@ -24,13 +24,26 @@ export type FlowLine = [
   pageBreak: number,
   lines: ParagraphLines,
   spacing: FlowShape,
+  tracking?: [twips: number, runKey: string],
 ];
 export const flowLineAttribute = 'data-hwp-flow-line';
 export function parseFlowLine(raw: unknown): FlowLine | undefined {
   if (typeof raw !== 'string' || raw.length > 8192 || !/^\[[0-9a-f"\[\],-]+\]$/.test(raw)) return;
   try {
     const value: unknown = JSON.parse(raw);
-    if (!Array.isArray(value) || value.length !== 9) return;
+    if (!Array.isArray(value) || (value.length !== 9 && value.length !== 10)) return;
+    const delta = value[9];
+    if (
+      value.length === 10 &&
+      (!Array.isArray(delta) ||
+        delta.length !== 2 ||
+        !Number.isSafeInteger(delta[0]) ||
+        delta[0] < 1 ||
+        delta[0] > 24 ||
+        typeof delta[1] !== 'string' ||
+        !/^[a-f0-9]{16}$/.test(delta[1]))
+    )
+      return;
     const [width, height, pages, s, p, n, hard, metrics, spacing] = value;
     if (
       !Array.isArray(spacing) ||

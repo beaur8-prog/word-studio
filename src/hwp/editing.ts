@@ -1,3 +1,4 @@
+import { fitCondensedLines, restoreCondensedLines } from './condensed-lines';
 import { captureFlowLines } from '../hwp-flow-line';
 import { markContents, restoreHancomReferences } from './reference-bridge';
 import { nativeOverhangOriginAttribute } from '../hwp-table-continuation';
@@ -462,6 +463,10 @@ export function fitMeasuredHwpLines(root: HTMLElement) {
       probe.classList.toggle('tiptap', column);
       if (column) copy.dataset.hwpColumnSerifPrint = 'true';
       copy.querySelectorAll('img[data-image-floating]').forEach(image => image.remove());
+      if (measure === 'condensed' && count) {
+        fitCondensedLines(p, copy, probe, width, count);
+        continue;
+      }
       if (measure === 'cell') {
         if (windowsMetrics && count && firstInset) {
           const offsets = firstInset.split(',').map(Number);
@@ -1117,6 +1122,7 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
       run.style.letterSpacing=run.dataset.hwpPriorTracking ?? '';
       delete run.dataset.hwpPriorTracking;
     }
+    restoreCondensedLines(root);
     logicalTables.restore(root, warnings);
     for (const row of root.querySelectorAll<HTMLElement>('tr[data-export-height]')) {
       if (row.dataset.wordRowRule !== 'exact' &&
