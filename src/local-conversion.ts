@@ -1,4 +1,5 @@
-import JSZip from 'jszip';
+import { ConversionArchive, safeFileStem, type BatchEntry } from './conversion-archive';
+export type { BatchEntry } from './conversion-archive';
 import { generateHTML } from '@tiptap/react';
 import { editorExtensions, parseDocumentHtml } from './extensions';
 import { exportDocx, importFile, validateDocument, documentFileLimit } from './document-io';
@@ -17,17 +18,10 @@ export type BatchTarget = HancomFormat | 'docx' | 'auto';
 export type Conversion = HancomFormat | 'batch';
 export type ConversionResult = {
   file: File;
+  volumes?: File[];
   extension: HancomFormat | 'zip';
   warnings: string[];
   summary: string;
-};
-export type BatchEntry = {
-  source: string;
-  output?: string;
-  status: 'converted' | 'failed' | 'skipped';
-  sourcePages?: number;
-  outputPages?: number;
-  warnings: string[];
 };
 type Source = { document: StudioDocument; warnings: string[]; originalPages?: number };
 
@@ -71,31 +65,12 @@ export async function measuredPages(doc: StudioDocument, signal: AbortSignal) {
   try { return layout.pages; } finally { layout.dispose(); }
 }
 
-// The path is used only inside a new archive. Never use an input directory
-// as a write destination. Windows also reserves these names with extensions.
-function component(name: string) {
-  const clean = name.normalize('NFC').replace(/[\x00-\x1f<>:"/\\|?*]/g, '-').trim()
-    .replace(/^\.+/, '').slice(0, 160).replace(/[. ]+$/, '') || '문서';
-  return /^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]|__proto__)(?:\.|$)/i.test(clean) ? '_' + clean : clean;
-}
-function outputName(source: string, extension: string, names: Set<string>) {
-  const path = source.split('/').map(component);
-  const base = path.pop()!.replace(/\.(?:docx|hwpx?)$/i, '');
-  for (let i = 1; ; i++) {
-    const output = [...path, base + (i === 1 ? '' : ' (' + i + ')') + '.' + extension].join('/');
-    const key = output.toLowerCase();
-    if (names.has(key)) continue;
-    names.add(key);
-    return output;
-  }
-}
-
 export async function prepareHancom(doc: StudioDocument, extension: HancomFormat, signal: AbortSignal,
   report: HwpProgressReporter): Promise<ConversionResult> {
   const result = await withoutEditorReflow(() => exportEditableHwp(doc, extension, report, signal));
   signal.throwIfAborted();
   if (result.blob.size > documentFileLimit(extension)) throw Error('변환한 한글 문서가 열기 제한인 128 MiB를 초과합니다.');
-  const name = component(doc.title.replace(/\.(docx|hwpx?)$/i, '')) + '.' + extension;
+  const name = safeFileStem(doc.title.replace(/\.(docx|hwpx?)$/i, '')) + '.' + extension;
   return {
     extension, file: new File([result.blob], name, { type: result.blob.type }), warnings: result.warnings,
     summary: `Word 인쇄 ${result.wordPages}쪽 → ${extension.toUpperCase()} 다시 열기 ${result.outputPages}쪽`,
@@ -112,20 +87,20 @@ export function batchFormat(name: string, target: BatchTarget) {
  * and a JSON report are included. One unreadable input never stops its siblings. */
 export async function prepareBatch(files: File[], target: BatchTarget, signal: AbortSignal,
   report: HwpProgressReporter): Promise<ConversionResult> {
-  const zip = new JSZip(), used = new Set<string>(), records: BatchEntry[] = [];
-  let bytes = 0, converted = 0, failed = 0;
-  const maxBytes = (isAndroidRuntime() ? 112 : 240) * 1024 * 1024;
+  const records: BatchEntry[] = [];
+  const archive = new ConversionArchive(target, (isAndroidRuntime() ? 112 : 240) * 1024 * 1024, signal);
   for (const file of files) {
     signal.throwIfAborted();
     const source = file.webkitRelativePath || file.name;
     const entry: BatchEntry = { source, status: 'skipped', warnings: [] };
     records.push(entry);
     const format = batchFormat(file.name, target);
-    if (!format) continue;
+    if (!format) { await archive.add(entry); continue; }
     const progress: HwpProgressReporter = ({ label }) => report({
       label: file.name + ' · ' + label, completed: records.length - 1, total: files.length, unit: '개',
     });
     progress({ label: '파일 확인 중…' });
+    let convertedFile: Blob | undefined;
     try {
       const blob = await withoutEditorReflow(async () => {
         const input = await readLocalDocument(file, signal, progress);
@@ -148,28 +123,22 @@ export async function prepareBatch(files: File[], target: BatchTarget, signal: A
       });
       signal.throwIfAborted();
       if (blob.size > documentFileLimit(format)) throw Error('변환 결과가 문서 열기 제한인 128 MiB를 초과합니다.');
-      if (bytes + blob.size > maxBytes) throw Error('한 묶음의 메모리 한도를 초과했습니다. 이 파일은 별도로 변환하세요.');
-      const output = outputName(source, format, used);
-      zip.file(output, await blob.arrayBuffer(), { createFolders: false });
-      entry.output = output;
-      entry.status = 'converted';
-      bytes += blob.size;
-      converted++;
+      convertedFile = blob;
     } catch (error) {
       signal.throwIfAborted();
       entry.status = 'failed';
       entry.warnings.push(error instanceof Error ? error.message : String(error));
-      failed++;
     }
+    await archive.add(entry, convertedFile && { extension: format, blob: convertedFile });
     await new Promise(resolve => setTimeout(resolve, 0));
   }
   signal.throwIfAborted();
   report({ label: '변환 결과와 보고서를 묶는 중…', completed: files.length, total: files.length, unit: '개' });
-  zip.file('conversion-report.json', JSON.stringify({ target, converted, failed, records }, null, 2));
-  const archive = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
-  signal.throwIfAborted();
+  const volumes = await archive.finish();
+  const converted = records.filter(r => r.status === 'converted').length;
+  const failed = records.filter(r => r.status === 'failed').length;
   return {
-    extension: 'zip', file: new File([archive], 'Word Studio 변환 결과.zip', { type: 'application/zip' }),
+    extension: 'zip', file: volumes[0], volumes,
     summary: `성공 ${converted}개 · 실패 ${failed}개 · 제외 ${files.length - converted - failed}개`,
     warnings: records.filter(row => row.status === 'failed' || row.sourcePages !== row.outputPages)
       .map(row => row.source + ' · ' + row.warnings.at(-1)),

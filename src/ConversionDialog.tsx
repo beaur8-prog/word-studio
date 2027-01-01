@@ -18,6 +18,10 @@ export function ConversionDialog({ mode, snapshot, close, saved }: {
   const [progress, setProgress] = useState<HwpProgress>();
   const [result, setResult] = useState<ConversionResult>();
   const [error, setError] = useState('');
+  const [part, choosePart] = useState(0);
+  const [savedParts, recordSave] = useState<string[]>([]);
+  const volumes = result?.volumes;
+  const selected = volumes?.[part] ?? result?.file;
   const [writing, setWriting] = useState(false);
   const active = useRef<AbortController | null>(null);
   const batch = mode === 'batch';
@@ -36,6 +40,8 @@ export function ConversionDialog({ mode, snapshot, close, saved }: {
     const report = (value: HwpProgress) => { if (!signal.aborted) setProgress(value); };
     setError('');
     setResult(undefined);
+    choosePart(0);
+    recordSave([]);
     report({ label: '변환을 준비하는 중…' });
     try {
       const output = mode === 'batch' ? await prepareBatch(files, target, signal, report)
@@ -62,13 +68,21 @@ export function ConversionDialog({ mode, snapshot, close, saved }: {
     return () => clearTimeout(start);
   }, []);
   async function save() {
-    if (!result || writing) return;
+    if (!result || !selected || writing) return;
     setWriting(true);
     setError('');
     try {
-      const status = await saveConversion(result);
+      const status = await saveConversion({ ...result, file: selected });
       if (status === 'cancelled') return;
-      saved(status === 'completed' ? result.file.name + ' 사본을 저장했습니다.' : '다운로드를 요청했습니다. 완료 여부를 확인하세요.');
+      if (volumes && volumes.length > 1) {
+        const done = savedParts.slice();
+        done[part] = status === 'completed' ? '저장됨' : '다운로드 요청됨';
+        recordSave(done);
+        const next = volumes.findIndex((_, index) => !done[index]);
+        if (next >= 0) choosePart(next);
+        return;
+      }
+      saved(status === 'completed' ? selected.name + ' 사본을 저장했습니다.' : '다운로드를 요청했습니다. 완료 여부를 확인하세요.');
       close();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
@@ -110,13 +124,22 @@ export function ConversionDialog({ mode, snapshot, close, saved }: {
       </div>}
       {result && <>
         <strong>{result.summary}</strong>
-        <p>{result.file.name}</p>
+        {volumes && volumes.length > 1 ? <>
+          <p>큰 묶음은 문서 단위로 나누어 ZIP {volumes.length}개로 만들었습니다. 각 ZIP을 따로 저장하세요.</p>
+          <label>저장할 ZIP
+            <select value={part} disabled={writing} onChange={event => choosePart(Number(event.target.value))}>
+              {volumes.map((file, index) => <option key={index} value={index}>{file.name}{savedParts[index] ? ' · ' + savedParts[index] : ''}</option>)}
+            </select>
+          </label>
+          <p role="status">{volumes.length}개 중 {savedParts.filter(Boolean).length}개 저장 또는 다운로드 요청
+            {savedParts.includes('다운로드 요청됨') && ' · 브라우저의 다운로드 완료 여부를 확인하세요.'}</p>
+        </> : <p>{result.file.name}</p>}
         {result.warnings.length > 0 && <ul>{result.warnings.map((warning, i) => <li key={i}>{warning}</li>)}</ul>}
       </>}
       {error && <p role="alert">{error}</p>}
     </section>
     <footer>
-      <button onClick={dismiss} disabled={writing}>{progress ? '변환 중단' : '취소'}</button>
+      <button onClick={dismiss} disabled={writing}>{progress ? '변환 중단' : savedParts.some(Boolean) ? '닫기' : '취소'}</button>
       {batch && result && <button disabled={writing} onClick={() => { setResult(undefined); setError(''); }}>다시 선택</button>}
       {batch && !progress && !result && <button className="primary" disabled={!count} onClick={() => void prepare()}>변환 시작</button>}
       {result && <button className="primary" disabled={writing} onClick={() => void save()}>
