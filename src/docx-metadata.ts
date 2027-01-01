@@ -43,6 +43,7 @@ import { restoreHwpWordTracking } from './hwp-word-cell-tracking';
 import { restoreHwpGridInsets } from './hwp-word-grid-insets';
 import { hwpSourceSpacesAttribute, hwpSourceSpacesNamespace, hwpSourceWrapAttribute, parseHwpSourceWrap } from './hwp-text-advances';
 import { parseFlowGrid } from './hwp-flow-grid';
+import { parseFlowLine, projectedFlowKey } from './hwp-flow-line';
 import { parseColumnLines } from './hwp-column-lines';
 import { encodeHwpBodyLine, hwpBodyLineNamespace, parseHwpBodyLine } from './hwp-body-line';
 const parse = (text: string) => new DOMParser().parseFromString(text, 'application/xml');
@@ -558,6 +559,12 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
         const autoSpacing = format.autoSpacing(marker.paragraph);
         p.dataset.wordAutoSpaceDe = String(autoSpacing.de);
         p.dataset.wordAutoSpaceDn = String(autoSpacing.dn);
+        const flowLine=marker.paragraph.getAttributeNS(hwpSourceSpacesNamespace,'flowLine');
+        if(flowLine?.[16]==='.' && !p.closest('td,th') && parseFlowLine(flowLine.slice(17))){
+          const properties=child(marker.paragraph,'pPr');
+          if (projectedFlowKey((tag,key)=>val(child(properties,tag),key))===flowLine.slice(0,16))
+            p.dataset.hwpFlowLine=flowLine.slice(17);
+        }
         const columnLines=marker.paragraph.getAttributeNS(hwpSourceSpacesNamespace,'columnLines');
         if(!p.closest('td,th') && parseColumnLines(columnLines)?.length===3) p.dataset.hwpColumnLines=columnLines!;
         const storedCellLine = marker.paragraph.getAttributeNS(hwpCellLineNamespace, 'cellLine');

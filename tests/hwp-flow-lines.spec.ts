@@ -1,0 +1,154 @@
+import { test, expect } from '@playwright/test';
+import { parseFlowLine, type FlowLine } from '../src/hwp-flow-line';
+import { hwpWrapFingerprint } from '../src/hwp-text-advances';
+
+const sample: FlowLine = [
+  42520,
+  65762,
+  2,
+  0,
+  1,
+  9,
+  0,
+  [
+    hwpWrapFingerprint('AlphaBeta'),
+    [],
+    [
+      [0, 1600, 1000, 1000, 850, 600, 0, 42520, 393216],
+      [5, 3200, 1000, 1000, 850, 600, 0, 42520, 393216],
+    ],
+  ],
+  [-2000, 0, 0, 0, 0, 0, 160],
+];
+const raw = JSON.stringify(sample);
+test('body line measurements are bounded and never carry source markup or body text', () => {
+  expect(parseFlowLine(raw)).toEqual(sample);
+  expect(raw).not.toContain('Alpha');
+  for (const bad of [
+    raw.replace('42520', '900000'),
+    raw.replace('1600', '999999'),
+    raw.replace('[5,3200', '[11,3200'),
+    raw.replace('[-2000', '[-70000'),
+    raw.replace('160]]', '70000]]'),
+    raw.replace(sample[7][0], '<hp:t>'),
+    raw.slice(0, -2),
+  ]) {
+    expect(parseFlowLine(bad)).toBeUndefined();
+  }
+});
+
+test('standard Word indentation changes and editor changes invalidate source line measurements', async ({
+  page,
+}) => {
+  await page.goto('/');
+  const result = await page.evaluate(async (proof) => {
+    const { Editor } = await import('/node_modules/.vite/deps/@tiptap_react.js');
+    const { editorExtensions, parseDocumentHtml } = await import('/src/extensions.ts');
+    const { exportDocx, importFile } = await import('/src/document-io.ts');
+    const { default: JSZip } = await import('/node_modules/.vite/deps/jszip.js');
+    const doc = {
+      format: 'word-studio',
+      version: 1,
+      title: '문단',
+      comments: [],
+      updatedAt: new Date().toISOString(),
+      page: { size: 'A4', orientation: 'portrait', margin: 20, header: '', footer: '', pageNumbers: false },
+      content: parseDocumentHtml(
+        '<p style="margin-left:30px;text-indent:-10px" data-hwp-flow-line=\'' + proof + "'>AlphaBeta</p>",
+      ),
+    };
+    const read = async (blob: Blob) => {
+      const opened = await importFile(new File([blob], 'test.docx'));
+      return opened.html ? parseDocumentHtml(opened.html) : opened.document.content;
+    };
+    const first = await exportDocx(doc);
+    const second = await exportDocx({ ...doc, content: await read(first) });
+    const editor = new Editor({ extensions: editorExtensions, content: await read(second) });
+    const state = () => editor.state.doc.firstChild?.attrs.hwpFlowLine === proof;
+    const restored = [state()];
+    try {
+      editor.commands.insertContentAt(2, 'X');
+      restored.push(state());
+      editor.commands.undo();
+      restored.push(state());
+      editor.chain().setTextSelection({ from: 1, to: 4 }).toggleItalic().run();
+      restored.push(state());
+      editor.commands.undo();
+      restored.push(state());
+    } finally {
+      editor.destroy();
+    }
+    const zip = await JSZip.loadAsync(second);
+    const key = 'word/document.xml';
+    const xml = await zip.file(key).async('string');
+    const altered = xml.replace(/(<w:ind\b[^>]*\bw:(?:left|start)=")\d+"/, (_, prefix) => prefix + '1200"');
+    if (xml === altered) throw Error('missing standard Word indent');
+    zip.file(key, altered);
+    const changed = await read(await zip.generateAsync({ type: 'blob' }));
+    return { restored, changed: changed.content[0].attrs.hwpFlowLine ?? null };
+  }, raw);
+  expect(result).toEqual({ restored: [true, false, true, false, true], changed: null });
+});
+
+test('a print-only split rejoins only if the active text and real break match in both native formats', async ({
+  page,
+}) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { default: init, HwpDocument } = await import('/node_modules/@rhwp/core/rhwp.js');
+    await init({ module_or_path: new URL('/node_modules/@rhwp/core/rhwp_bg.wasm', location.origin) });
+    const { default: JSZip } = await import('/node_modules/.vite/deps/jszip.js');
+    const { readFlowLines, restoreFlowLines } = await import('/src/hwp/native-flow-lines.ts');
+    const { captureFlowLines } = await import('/src/hwp-flow-line.ts');
+    const blank = HwpDocument.createEmpty();
+    blank.createBlankDocument();
+    const zip = await JSZip.loadAsync(blank.exportHwpx());
+    blank.free();
+    const key = 'Contents/section0.xml',
+      xml = await zip.file(key).async('string');
+    const p = (text: string, hard = 0) =>
+      '<hp:p id="1" paraPrIDRef="0" styleIDRef="0" pageBreak="' +
+      hard +
+      '" columnBreak="0" merged="0"><hp:run charPrIDRef="0"><hp:t>' +
+      text +
+      '</hp:t></hp:run><hp:linesegarray><hp:lineseg textpos="0" vertpos="' +
+      (hard ? 0 : 1600) +
+      '" vertsize="1000" textheight="1000" baseline="850" spacing="600" horzpos="0" horzsize="42520" flags="393216"/></hp:linesegarray></hp:p>';
+    const get = async (body: string) => {
+      zip.file(key, xml.replace('</hs:sec>', body + '</hs:sec>'));
+      return new HwpDocument(await zip.generateAsync({ type: 'uint8array' }));
+    };
+    const source = await get(p('AlphaBeta') + p('End', 1));
+    const read = readFlowLines(source);
+    const dom = document.createElement('div');
+    dom.innerHTML =
+      '<p' + read(0, 1) + '>AlphaBeta</p><div data-page-break="true"></div><p' + read(0, 2) + '>End</p>';
+    const proof = captureFlowLines(dom);
+    source.free();
+    const results = [];
+    for (const suffix of ['Beta', 'Bita']) {
+      const doc = await get(p('Alpha') + p(suffix, 1) + p('End', 1));
+      for (const fmt of ['hwpx', 'hwp'] as const) {
+        const next = restoreFlowLines(HwpDocument, doc, proof, fmt);
+        const final = new HwpDocument(fmt === 'hwpx' ? next.exportHwpx() : next.exportHwp());
+        results.push([
+          doc.pageCount(),
+          final.pageCount(),
+          final.getTextRange(0, 1, 0, 0xffffffff),
+          final.getTextRange(0, final.getParagraphCount(0) - 1, 0, 0xffffffff),
+        ]);
+        final.free();
+        if (next !== doc) next.free();
+      }
+      doc.free();
+    }
+    return { count: proof?.length, results };
+  });
+  expect(result.count).toBe(2);
+  expect(result.results).toEqual([
+    [3, 2, 'AlphaBeta', 'End'],
+    [3, 2, 'AlphaBeta', 'End'],
+    [3, 3, 'Alpha', 'End'],
+    [3, 3, 'Alpha', 'End'],
+  ]);
+});

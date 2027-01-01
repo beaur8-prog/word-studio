@@ -118,6 +118,7 @@ import { projectedHwpQuestionSpacing } from './hwp-question-pair';
 import { cellTablePosition } from './cell-table-position';
 import { tableAnchor, tableWrapFits } from './table-anchor';
 import { parseFlowGrid } from './hwp-flow-grid';
+import { parseFlowLine } from './hwp-flow-line';
 import { parseColumnLines } from './hwp-column-lines';
 import { hwpInlineTableBottom, hwpInlineTableTop, hwpKeptTablePage, hwpTableTopGap } from './table-anchor-data';
 import { encodeHwpBodyLine, hwpBodyEmptyLine, hwpBodyTextLine, hwpBodyFallback, type HwpBodyLine } from './hwp-body-line';
@@ -399,6 +400,8 @@ export function validateDocument(input: unknown): StudioDocument {
       fail('한글 표 셀의 배치 정보가 올바르지 않습니다.');
     if (attrs?.hwpCellRasterFill != null && (type !== 'tableCell' || !parseHwpCellRasterFill(attrs.hwpCellRasterFill)))
       fail('한글 표 셀의 그림 채우기 정보가 올바르지 않습니다.');
+    if (attrs?.hwpFlowLine != null && (!['paragraph','heading'].includes(type) || !parseFlowLine(attrs.hwpFlowLine)))
+      fail('한글 본문의 줄 위치 정보가 올바르지 않습니다.');
     if (attrs?.hwpColumnLines != null && (!['paragraph','heading','table'].includes(type) ||
         parseColumnLines(attrs.hwpColumnLines)?.length !== (type==='table'?4:3)))
       fail('한글 다단의 줄 위치 정보가 올바르지 않습니다.');
@@ -1816,7 +1819,8 @@ export async function exportDocx(document: StudioDocument, { interactive = false
             { de: node.attrs?.wordAutoSpaceDE, dn: node.attrs?.wordAutoSpaceDN }, node.attrs?.wordTextAlignment, node.attrs?.wordParagraphReflection,
             node.attrs?.hwpSourceSpaces === true, node.attrs?.hwpSourceWrap, inlineTableSpaces,
             breakInfo ? { ...breakInfo, serial:++changeSerial, deleted:!!node.attrs?.wordDeletedBreak } : undefined,
-            parseColumnLines(node.attrs?.hwpColumnLines)?.length===3 ? node.attrs?.hwpColumnLines : undefined),
+            parseColumnLines(node.attrs?.hwpColumnLines)?.length===3 ? node.attrs?.hwpColumnLines : undefined,
+            !context.cellRun && parseFlowLine(node.attrs?.hwpFlowLine) ? node.attrs?.hwpFlowLine : undefined),
         );
       } else if (node.type === "image")
         output.push(

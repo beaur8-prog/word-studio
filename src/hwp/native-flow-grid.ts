@@ -11,6 +11,7 @@ import {
   type FlowInline,
 } from '../hwp-flow-grid';
 import { attributes, bodyLines, lineArray, metrics, readParts, restoreParagraph } from './native-column-lines';
+import { nativeSpacingKinds, type FlowShape } from '../hwp-flow-line';
 import { hwpWrapFingerprint } from '../hwp-text-advances';
 import { elementRanges } from './markup-ranges';
 
@@ -27,7 +28,7 @@ const cellAddr = ['rowAddr', 'colAddr'];
 const span = ['rowSpan', 'colSpan'];
 const tableSize = ['rowCnt', 'colCnt'];
 
-function paper(doc: HwpDocument, section: number): [number, number] {
+export function paper(doc: HwpDocument, section: number): [number, number] {
   const info = JSON.parse(doc.getPageDef(section));
   return [
     (info.landscape ? info.height : info.width) - info.marginLeft - info.marginRight,
@@ -208,34 +209,54 @@ function read(
   return packFlowGrid(info);
 }
 
-/** Read a whole table spanning pages or a full-height inline line.
- * No per-page copies of titles or hidden cell payloads. */
-export function readFlowGrids(doc: HwpDocument) {
+// Paragraphs and grids share one lazily decoded set of metadata even
+// in illustrated documents. Image data is never materialized here.
+export function layoutSource(doc: HwpDocument) {
   let files: ReturnType<typeof readParts> | undefined;
   let owners: ReturnType<typeof elementRanges> = [],
     previous = -1,
-    total = 0;
+    failed = false;
   let definitions: ReturnType<typeof shapes> | undefined;
+  let size: [number, number];
+  let expected = 0;
+  return (s: number, p: number) => {
+    if (failed) return;
+    try {
+      files ??= readParts(doc, true);
+      definitions ??= shapes(strFromU8(files['Contents/header.xml']));
+      if (previous !== s) {
+        owners = elementRanges(strFromU8(files[file(s)]), 'hp:p');
+        size = paper(doc, s);
+        expected = doc.getParagraphCount(s);
+        previous = s;
+      }
+      if (owners.length === expected && owners[p]) return { owner: owners[p], definitions, size };
+    } catch {
+      failed = true;
+      files = undefined;
+      owners = [];
+    }
+  };
+}
+
+/** Read a whole table spanning pages or a full-height inline line.
+ * No per-page copies of titles or hidden cell payloads. */
+export function readFlowGrids(doc: HwpDocument, source = layoutSource(doc)) {
+  let total = 0;
   return (s: number, p: number, c: number, ordinal?: number) => {
     if (total > 2 * 1024 * 1024) return;
     try {
       const cuts = pageCuts(doc, s, p, c);
       const multiple = cuts.some((v) => v[3] > 0);
       if (!cuts.length || (!multiple && ordinal === undefined)) return;
-      files ??= readParts(doc);
-      definitions ??= shapes(strFromU8(files['Contents/header.xml']));
-      if (previous !== s) {
-        owners = elementRanges(strFromU8(files[file(s)]), 'hp:p');
-        previous = s;
-      }
-      if (owners.length !== doc.getParagraphCount(s)) return;
-      const inner = owners[p]?.inner;
-      if (!inner) return;
+      const record = source(s, p);
+      if (!record) return;
+      const { owner, definitions, size } = record;
+      const inner = owner.inner;
       const grids = elementRanges(inner, 'hp:tbl');
-      const size = paper(doc, s);
       const inline =
         !multiple && ordinal !== undefined
-          ? inlineInfo(doc, s, p, c, owners[p], grids, ordinal, definitions, size[1])
+          ? inlineInfo(doc, s, p, c, owner, grids, ordinal, definitions, size[1])
           : undefined;
       if (!inline && (grids.length !== 1 || /<hp:(?:secPr|header|footer|pic|footNote|endNote)\b/.test(inner)))
         return;
@@ -252,7 +273,16 @@ export function readFlowGrids(doc: HwpDocument) {
   };
 }
 
-function editSpacings(header: string) {
+export function flowShape(shape: string): FlowShape {
+  const sides = lateral.map((name) =>
+    integer(new RegExp('<hc:' + name + '\\b[^>]*>').exec(shape)?.[0] ?? '', 'value'),
+  );
+  const tag = /<hh:lineSpacing\b[^>]*>/.exec(shape)?.[0] ?? '';
+  const kind = nativeSpacingKinds.findIndex((t) => tag.includes('type="' + t + '"'));
+  return [sides[0], sides[1], sides[2], ...gaps(shape), kind, integer(tag, 'value')];
+}
+
+export function editSpacings(header: string) {
   const definitions = shapes(header);
   const known = new Map<string, number>(),
     add: string[] = [];
@@ -260,20 +290,40 @@ function editSpacings(header: string) {
     if (!Number.isSafeInteger(id) || id < 0 || id >= definitions.size || !shape)
       throw Error('문단 서식 번호를 확인할 수 없습니다.');
   return {
-    apply(open: string, before: number, after: number, sides?: number[]) {
+    hard(owner: Owner) {
+      const shape = definitions.get(integer(owner.open, 'paraPrIDRef')) ?? '';
+      return owner.open.includes(' pageBreak="1"') || /<hh:breakSetting\b[^>]*\bpageBreakBefore="1"/.test(shape);
+    },
+    apply(
+      open: string,
+      before: number,
+      after: number,
+      sides?: number[],
+      layout?: { hard: number; kind: number; value: number },
+    ) {
       const id = integer(open, 'paraPrIDRef');
       const original = definitions.get(id);
       if (!original) throw Error('문단 서식이 없습니다.');
       const [prev, next] = gaps(original);
-      if (prev === before && next === after && !sides) return open;
+      if (prev === before && next === after && !sides && !layout) return open;
+      if (layout && sides) {
+        const hard =
+          open.includes(' pageBreak="1"') || /<hh:breakSetting\b[^>]*\bpageBreakBefore="1"/.test(original);
+        if (
+          +hard === layout.hard &&
+          flowShape(original).every((v, i) => v === [...sides, before, after, layout.kind, layout.value][i])
+        )
+          return open;
+        open = attributes(open, { pageBreak: 0 });
+      }
       if (!Number.isFinite(prev + next)) throw Error('문단 간격을 확인할 수 없습니다.');
-      const key = [id, before, after, ...(sides ?? [])].join(':');
+      const key = [id, before, after, ...(sides ?? []), layout?.hard, layout?.kind, layout?.value].join(':');
       let output = known.get(key);
       if (output === undefined) {
         output = definitions.size + add.length;
         if (output > 65534 || add.length > 4095) throw Error('문단 서식이 너무 많습니다.');
         let margin = 0;
-        const updated = original
+        let updated = original
           .replace(/<hh:paraPr\b[^>]*>/, (tag) => attributes(tag, { id: output! }))
           .replace(/<hh:margin\b[^>]*>[\s\S]*?<\/hh:margin>/g, (tag) => {
             // A compatibility switch may contain both ordinary HWP units
@@ -287,6 +337,15 @@ function editSpacings(header: string) {
               .replace(/<hc:next\b[^>]*>/, (s) => attributes(s, { value: after * factor }));
           });
         if (!margin) throw Error('문단 간격을 확인할 수 없습니다.');
+        if (layout) {
+          updated = updated
+            .replace(/<hh:lineSpacing\b[^>]*>/g, (s) =>
+              attributes(s, { type: nativeSpacingKinds[layout.kind], value: layout.value }),
+            )
+            .replace(/<hh:breakSetting\b[^>]*>/g, (s) => attributes(s, { pageBreakBefore: layout.hard }));
+          if (!updated.includes('pageBreakBefore="' + layout.hard + '"'))
+            throw Error('쪽 나눔을 복원하지 못했습니다.');
+        }
         add.push(updated);
         known.set(key, output);
       }
@@ -549,14 +608,12 @@ function contentStreams(bytes: Uint8Array) {
 // landscape rows split. Try the ordinary HWP profile on generated files
 // only. The temporary CFB is never sent to the user. Require the native
 // writer to return the same binary content streams, including every image.
-function binaryProfile(
+export function binaryProfile(
   Core: typeof HwpDocument,
   bytes: Uint8Array,
-  doc: HwpDocument,
-  touched: Plan[],
-  score: number,
+  accept: (readback: HwpDocument) => boolean,
 ) {
-  if (!score || bytes.length > 32 * 1024 * 1024) return;
+  if (bytes.length > 32 * 1024 * 1024) return;
   let alternate: HwpDocument | undefined;
   try {
     const temp = CFB.read(bytes, { type: 'array' });
@@ -574,7 +631,7 @@ function binaryProfile(
     }
     const readback = new Core(saved);
     try {
-      if (evaluateGridLayout(readback, doc, touched) >= score) return;
+      if (!accept(readback)) return;
       const out = alternate;
       alternate = undefined;
       return out;
@@ -669,8 +726,8 @@ export function restoreFlowGrids(
     } finally {
       check.free();
     }
-    if (format === 'hwp') {
-      const alternate = binaryProfile(Core, bytes, doc, touched, score);
+    if (format === 'hwp' && score > 0) {
+      const alternate = binaryProfile(Core, bytes, (check) => evaluateGridLayout(check, doc, touched) < score);
       if (alternate) return alternate;
     }
     if (!Number.isFinite(score))

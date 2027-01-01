@@ -1,0 +1,143 @@
+import { validParagraphLines, type ParagraphLines } from './hwp-column-lines';
+import { hwpWrapFingerprint } from './hwp-text-advances';
+
+// Keep the measured line starts with the editable paragraph. Apart from a
+// key for the live text, these are bounded integers. They cannot be used
+// to recover text, formatting runs, links, images or other source payloads.
+export const nativeSpacingKinds = ['PERCENT', 'FIXED', 'BETWEEN_LINES', 'AT_LEAST'] as const;
+export type FlowShape = [
+  indent: number,
+  left: number,
+  right: number,
+  before: number,
+  after: number,
+  kind: number,
+  value: number,
+];
+export type FlowLine = [
+  width: number,
+  height: number,
+  pages: number,
+  section: number,
+  paragraph: number,
+  length: number,
+  pageBreak: number,
+  lines: ParagraphLines,
+  spacing: FlowShape,
+];
+export const flowLineAttribute = 'data-hwp-flow-line';
+export function parseFlowLine(raw: unknown): FlowLine | undefined {
+  if (typeof raw !== 'string' || raw.length > 8192 || !/^\[[0-9a-f"\[\],-]+\]$/.test(raw)) return;
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (!Array.isArray(value) || value.length !== 9) return;
+    const [width, height, pages, s, p, n, hard, metrics, spacing] = value;
+    if (
+      !Array.isArray(spacing) ||
+      spacing.length !== 7 ||
+      !spacing.every(Number.isSafeInteger) ||
+      spacing.slice(0, 3).some((n) => Math.abs(n) > width) ||
+      spacing.slice(3, 5).some((n) => n < 0 || n > height) ||
+      spacing[5] < 0 ||
+      spacing[5] >= nativeSpacingKinds.length ||
+      spacing[6] < 0 ||
+      spacing[6] > (spacing[5] === 0 ? 1000 : height)
+    )
+      return;
+    if (
+      ![width, height, pages, s, p, n, hard].every(Number.isSafeInteger) ||
+      width < 1 ||
+      width > 400000 ||
+      height < 1 ||
+      height > 400000 ||
+      pages < 2 ||
+      pages > 10000 ||
+      s < 0 ||
+      s > 4095 ||
+      p < 0 ||
+      p > 1000000 ||
+      n < 0 ||
+      n > 1000000 ||
+      hard < 0 ||
+      hard > 1 ||
+      !validParagraphLines(metrics) ||
+      metrics[2].length > 128 ||
+      metrics[2].some(
+        (l) => l[0] > n + 7 * metrics[1].length || l[2] > height || l[1] > height + 750 || l[7] > width + 750,
+      )
+    )
+      return;
+    return value as FlowLine;
+  } catch {
+    return;
+  }
+}
+// Word can keep extension attributes when the paragraph is edited by
+// another application. Compare standard OOXML lengths before reusing them.
+export function projectedFlowKey(read: (name: string, key: string) => unknown) {
+  const fields = [
+    [
+      'spacing',
+      'before',
+      'after',
+      'line',
+      'lineRule',
+      'beforeLines',
+      'afterLines',
+      'beforeAutospacing',
+      'afterAutospacing',
+    ],
+    [
+      'ind',
+      'left',
+      'right',
+      'start',
+      'end',
+      'firstLine',
+      'hanging',
+      'leftChars',
+      'rightChars',
+      'firstLineChars',
+      'hangingChars',
+    ],
+    ['pStyle', 'val'],
+    ['jc', 'val'],
+    ['pageBreakBefore', 'val'],
+  ];
+  return hwpWrapFingerprint(
+    JSON.stringify(fields.flatMap(([name, ...attrs]) => attrs.map((k) => String(read(name, k) ?? '')))),
+  );
+}
+export const flowLineFormat = {
+  default: null,
+  keepOnSplit: false,
+  parseHTML: (p: HTMLElement) => {
+    const raw = p.getAttribute(flowLineAttribute);
+    return parseFlowLine(raw) ? raw : null;
+  },
+  renderHTML: (attrs: Record<string, unknown>) =>
+    parseFlowLine(attrs.hwpFlowLine) ? { [flowLineAttribute]: String(attrs.hwpFlowLine) } : {},
+};
+export function captureFlowLines(root: HTMLElement) {
+  if (!root.hasAttribute(flowLineAttribute) && !root.querySelector('[' + flowLineAttribute + ']')) return;
+  const samples: FlowLine[] = [];
+  let total = 0;
+  for (const p of root.querySelectorAll<HTMLElement>('[' + flowLineAttribute + ']')) {
+    if (
+      p.closest('table,[data-column-count],[data-document-textbox],[data-document-note]') ||
+      p.querySelector('img,svg,br,[data-note-reference],[data-word-deletion]')
+    )
+      continue;
+    const raw = p.getAttribute(flowLineAttribute);
+    const proof = parseFlowLine(raw);
+    if (!proof) continue;
+    const text = (p.textContent ?? '').replace(/[\u00a0\u2007]/g, ' ');
+    if (!proof[7][1].length && (text.length !== proof[5] || hwpWrapFingerprint(text) !== proof[7][0])) continue;
+    // An explicit editor break is part of the document. The print pass
+    // below also emits breaks, including between pieces of one paragraph.
+    if (p.previousElementSibling?.matches('[data-page-break],[data-section-page]')) proof[6] = 1;
+    if ((total += raw!.length) > 4 * 1024 * 1024) break;
+    samples.push(proof);
+  }
+  return samples.length ? samples : undefined;
+}

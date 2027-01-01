@@ -1,3 +1,4 @@
+import { captureFlowLines } from '../hwp-flow-line';
 import { markContents, restoreHancomReferences } from './reference-bridge';
 import { nativeOverhangOriginAttribute } from '../hwp-table-continuation';
 import { clearHwpSingleCellLineProjection } from '../hwp-source-cell-lines';
@@ -912,6 +913,7 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
     root.querySelectorAll('[data-word-deletion]').forEach(el=>el.remove());
     root.querySelectorAll('[data-word-insertion]').forEach(el=>el.replaceWith(...el.childNodes));
   }
+  const flowLines = captureFlowLines(root);
   const warn = (selector: string, message: string) => { if (root.querySelector(selector)) warnings.push(message); };
   if ([...root.querySelectorAll<HTMLElement>('[data-section-page]')].some(el => JSON.parse(el.dataset.sectionPage!).breakType === 'continuous')) warnings.push('같은 쪽의 연속 구역은 인쇄 쪽 단위로 저장합니다. 쪽 안에서 바뀌는 여백·머리말은 첫 구역 설정을 따를 수 있습니다.');
   const notes = [...root.querySelectorAll<HTMLElement>('[data-document-note]')].map(note => note.cloneNode(true) as HTMLElement);
@@ -1127,7 +1129,7 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
   signal?.addEventListener('abort', stop, { once: true });
   try {
     const result = await session.export(rendered.html, exportPage, format, onProgress, rendered.boxes,
-      { pages: wordPages, splitGaps, tableLeads, continuations, paperHeaderTable, rasterTablePairs, terminalEmptyFonts, terminalPageBreaks, authoredTerminalWraps, authoredSingleLines, pageHeads, authoredTableFragments, emptyTableRows, emptyParagraphs: rendered.emptyParagraphs });
+      { pages: wordPages, flowLines, splitGaps, tableLeads, continuations, paperHeaderTable, rasterTablePairs, terminalEmptyFonts, terminalPageBreaks, authoredTerminalWraps, authoredSingleLines, pageHeads, authoredTableFragments, emptyTableRows, emptyParagraphs: rendered.emptyParagraphs });
     warnings.push(`쪽 수 비교: Word 인쇄 ${wordPages}쪽 → ${format.toUpperCase()} 원본 보기 ${result.pages}쪽.` + (wordPages !== result.pages ? ' 쪽 배치가 달라졌습니다. 정확한 쪽 참조가 필요한 문서는 원본과 대조하세요.' : ' 쪽 수가 같아도 세부 배치는 다를 수 있습니다.'));
     return { wordPages, outputPages: result.pages, blob: new Blob([new Uint8Array(result.bytes)], { type: format === 'hwp' ? 'application/x-hwp' : 'application/vnd.hancom.hwpx' }), warnings: [...new Set([...warnings, ...result.warnings])] };
   } finally { signal?.removeEventListener('abort', stop); session.close(); }

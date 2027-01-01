@@ -1,0 +1,258 @@
+import type { HwpDocument } from '@rhwp/core';
+import { strFromU8, strToU8, zipSync } from 'fflate';
+import { flowLineAttribute, parseFlowLine, type FlowLine } from '../hwp-flow-line';
+import { hwpWrapFingerprint } from '../hwp-text-advances';
+import { attributes, bodyLines, metrics, paragraphText, readParts, restoreParagraph } from './native-column-lines';
+import { elementRanges } from './markup-ranges';
+import { layoutSource, paper, flowShape, editSpacings, binaryProfile } from './native-flow-grid';
+import { nativeBodyRuns, nativePaintedControls } from './export-binary-pages';
+
+type Owner = ReturnType<typeof elementRanges>[number];
+const shapeId = (tag: string) => Number(/\bparaPrIDRef="(\d+)"/.exec(tag)?.[1]);
+const breakBefore = (shape: string) => /<hh:breakSetting\b[^>]*\bpageBreakBefore="1"/.test(shape);
+function plain(inner: string) {
+  // Joining across a control, field or note would change its owner.
+  return !/<hp:(?!(?:run|t|tab|fwSpace|nbSpace|linesegarray|lineseg)\b)/.test(inner);
+}
+export function readFlowLines(doc: HwpDocument, source = layoutSource(doc)) {
+  let bytes = 0;
+  const pages = doc.pageCount();
+  return (section: number, index: number) => {
+    if (pages < 2 || pages > 10000 || bytes > 4 * 1024 * 1024) return '';
+    const record = source(section, index);
+    if (!record) return '';
+    const { owner, definitions, size } = record;
+    if (!bodyLines.test(owner.inner) || !plain(owner.inner)) return '';
+    const shape = definitions.get(shapeId(owner.open));
+    if (!shape) return '';
+    const hard = owner.open.includes(' pageBreak="1"') || breakBefore(shape);
+    const proof: FlowLine = [
+      ...size,
+      pages,
+      section,
+      index,
+      paragraphText(owner.inner).length,
+      +hard,
+      metrics(owner.inner),
+      flowShape(shape),
+    ];
+    const value = JSON.stringify(proof);
+    if (!parseFlowLine(value)) return '';
+    bytes += value.length;
+    return ' ' + flowLineAttribute + '="' + value.replaceAll('"', '&quot;') + '"';
+  };
+}
+
+type Match = { from: number; to: number; proof: FlowLine };
+const keyOf = (s: string) => hwpWrapFingerprint(s.replace(/[\u00a0\u2007]/g, ' '));
+function matchLines(owners: Owner[], samples: FlowLine[], hard: (p: Owner) => boolean) {
+  // Match unique nonempty paragraphs first, then extend in both directions
+  // to account for repeated list labels and empty lines. Never search for
+  // an empty paragraph without an already matched, adjacent owner.
+  const keys = new Map<string, FlowLine | null>();
+  const positions = new Map<number, FlowLine>();
+  const strings = owners.map((p) => (plain(p.inner) ? paragraphText(p.inner) : undefined));
+  let longest = 0;
+  for (const sample of samples) {
+    const key = sample[7][0];
+    keys.set(key, keys.has(key) ? null : sample);
+    positions.set(sample[4], sample);
+    longest = Math.max(longest, sample[5]);
+  }
+  const anchors = new Map<string, Match | null>();
+  for (let i = 0; i < owners.length; i++) {
+    let text = strings[i];
+    if (!text?.trim()) continue;
+    for (let j = i; j < Math.min(i + 10, owners.length); j++) {
+      if (j > i) {
+        if (!hard(owners[j]) || !strings[j]?.trim()) break;
+        text += strings[j];
+      }
+      if (text.length > longest) break;
+      const key = keyOf(text);
+      const proof = keys.get(key);
+      if (proof && proof[5] === text.length) anchors.set(key, anchors.has(key) ? null : { from: i, to: j, proof });
+    }
+  }
+  const matched = new Map<number, Match>(),
+    claimed = new Set<number>(),
+    used = new Set<number>();
+  const include = (match: Match) => {
+    const { from, to, proof } = match;
+    if (used.has(proof[4])) return false;
+    for (let i = from; i <= to; i++) if (claimed.has(i)) return false;
+    for (let i = from; i <= to; i++) claimed.add(i);
+    matched.set(from, match);
+    used.add(proof[4]);
+    return true;
+  };
+  const unique = [...anchors.values()].filter((m): m is Match => !!m).sort((a, b) => a.from - b.from);
+  let last = -1;
+  for (const match of unique) {
+    if (match.proof[4] <= last) continue;
+    if (include(match)) last = match.proof[4];
+  }
+  for (const match of [...matched.values()]) {
+    for (const step of [-1, 1]) {
+      let i = step === -1 ? match.from - 1 : match.to + 1;
+      let p = match.proof[4] + step;
+      while (i >= 0 && i < owners.length && !claimed.has(i)) {
+        const proof = positions.get(p),
+          text = strings[i];
+        if (
+          !proof ||
+          text === undefined ||
+          proof[5] !== text.length ||
+          proof[7][0] !== keyOf(text) ||
+          !include({ from: i, to: i, proof })
+        )
+          break;
+        p += step;
+        i += step;
+      }
+    }
+  }
+  return matched;
+}
+
+type Change = { section: number; removed: number[] };
+function applyLines(
+  source: string,
+  samples: FlowLine[],
+  styles: ReturnType<typeof editSpacings>,
+  section: number,
+  count: number,
+) {
+  const owners = elementRanges(source, 'hp:p');
+  if (owners.length !== count) return;
+  const matches = matchLines(owners, samples, styles.hard);
+  if (matches.size < 2) return;
+  const removed: number[] = [];
+  let at = 0,
+    xml = '';
+  for (let i = 0; i < owners.length; i++) {
+    const match = matches.get(i);
+    if (!match) continue;
+    const { proof, to } = match;
+    const p = owners[i];
+    let body = p.inner.replace(bodyLines, '');
+    for (let k = i + 1; k <= to; k++) body += owners[k].inner.replace(bodyLines, '');
+    const edited = restoreParagraph(body, proof[7]);
+    if (!edited) continue;
+    const shape = proof[8];
+    const open = styles.apply(p.open, shape[3], shape[4], shape.slice(0, 3), {
+      hard: proof[6],
+      kind: shape[5],
+      value: shape[6],
+    });
+    xml += source.slice(at, p.start) + open + edited + '</hp:p>';
+    at = owners[to].end;
+    for (let k = i + 1; k <= to; k++) removed.push(k);
+    i = to;
+  }
+  if (at) return { xml: xml + source.slice(at), change: { section, removed } };
+}
+
+// Use the renderer as well as the XML. Compare what was printed by
+// section, including the cell text and the set of visible controls.
+function observe(doc: HwpDocument, changes: Change[]) {
+  const normalized = new Map<number, number[]>();
+  for (const { section, removed } of changes) {
+    const units: number[] = [];
+    let j = 0;
+    for (let p = 0; p < doc.getParagraphCount(section); p++) {
+      if (removed[j] === p) j++;
+      units.push(p - j);
+    }
+    normalized.set(section, units);
+  }
+  const texts = new Map<string, string>(),
+    objects = new Set<string>();
+  let overflow = 0;
+  for (let page = 0; page < doc.pageCount(); page++) {
+    const info = JSON.parse(doc.getPageInfo(page)),
+      bottom = info.height - info.marginBottom - info.marginFooter;
+    for (const r of nativeBodyRuns(doc, page)) {
+      const text = r.text.replace(/\s/gu, '');
+      if (!text) continue;
+      const owner = r.parentParaIdx ?? r.paraIdx;
+      const index = normalized.get(r.secIdx)?.[owner] ?? owner;
+      const key = r.secIdx + '/' + index + '/' + (r.cellPath?.length ? JSON.stringify(r.cellPath) : 'p');
+      texts.set(key, (texts.get(key) ?? '') + text);
+      if (!r.cellPath?.length && r.y + r.h > bottom + 2) overflow += text.length;
+    }
+    for (const item of nativePaintedControls(doc, page)) {
+      const ix = normalized.get(item.secIdx)?.[item.paraIdx] ?? item.paraIdx;
+      objects.add([item.secIdx, ix, item.type, item.controlIdx].join('/'));
+    }
+  }
+  return { texts: JSON.stringify([...texts].sort()), objects: [...objects].sort().join(','), overflow };
+}
+export function restoreFlowLines(
+  Core: typeof HwpDocument,
+  doc: HwpDocument,
+  samples: readonly FlowLine[] | undefined,
+  format: 'hwp' | 'hwpx',
+) {
+  if (!samples?.length || doc.pageCount() > 512) return doc;
+  const target = samples[0][2];
+  if (doc.pageCount() <= target || samples.some((x) => x[2] !== target)) return doc;
+  let candidate: HwpDocument | undefined;
+  try {
+    const files = readParts(doc),
+      header = 'Contents/header.xml';
+    const styles = editSpacings(strFromU8(files[header]));
+    const changes: Change[] = [];
+    for (let s = 0; s < doc.getSectionCount(); s++) {
+      const [width, height] = paper(doc, s);
+      const valid = samples.filter(
+        (x) => x[3] === s && Math.abs(x[0] - width) <= 12 && Math.abs(x[1] - height) <= 12,
+      );
+      if (!valid.length || JSON.parse(doc.getColumnDef(s)).columnCount !== 1) continue;
+      const key = 'Contents/section' + s + '.xml';
+      const result = applyLines(strFromU8(files[key]), valid, styles, s, doc.getParagraphCount(s));
+      if (!result) continue;
+      files[key] = strToU8(result.xml);
+      changes.push(result.change);
+    }
+    if (!changes.length) return doc;
+    files[header] = strToU8(styles.finish());
+    candidate = new Core(zipSync(files, { level: 1 }));
+    const bytes = format === 'hwp' ? candidate.exportHwp() : candidate.exportHwpx();
+    let before: ReturnType<typeof observe> | undefined;
+    const acceptable = (actual: HwpDocument) => {
+      if (
+        actual.pageCount() < target ||
+        actual.pageCount() >= doc.pageCount() ||
+        actual.getSectionCount() !== doc.getSectionCount()
+      )
+        return false;
+      before ??= observe(doc, changes);
+      const after = observe(actual, []);
+      return after.texts === before.texts && after.objects === before.objects && after.overflow <= before.overflow;
+    };
+    const check = new Core(bytes);
+    try {
+      const ok = acceptable(check);
+      if (format === 'hwp' && (!ok || check.pageCount() > target)) {
+        const better = binaryProfile(
+          Core,
+          bytes,
+          (next) => (!ok || next.pageCount() < check.pageCount()) && acceptable(next),
+        );
+        if (better) return better;
+      }
+      if (!ok) return doc;
+      const result = candidate;
+      candidate = undefined;
+      return result;
+    } finally {
+      check.free();
+    }
+  } catch {
+    // Measurements never replace live content or prevent saving.
+    return doc;
+  } finally {
+    candidate?.free();
+  }
+}

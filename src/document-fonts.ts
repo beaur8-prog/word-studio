@@ -297,6 +297,7 @@ export function replaceDocumentFonts(editor: Editor, page: PageSettings, replace
     }
     if (!changed && attrs === node.attrs) return node;
     if (attrs.hwpFlowGrid) assign({ hwpFlowGrid: null });
+    if (attrs.hwpFlowLine) assign({ hwpFlowLine: null });
     if (attrs.hwpColumnLines) assign({ hwpColumnLines: null });
     return node.type.createChecked(attrs, changed ? Fragment.fromArray(children) : node.content, node.marks);
   }

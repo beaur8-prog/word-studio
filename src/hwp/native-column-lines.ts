@@ -38,7 +38,7 @@ export function readParts(doc: HwpDocument, onlySections = false) {
     filter(file) {
       if ((size += file.originalSize) > documentLimits.documentInflatedBytes)
         throw Error('단 배치 정보가 너무 큽니다.');
-      return !onlySections || /^Contents\/section\d+\.xml$/.test(file.name);
+      return !onlySections || /^Contents\/(?:header|section\d+)\.xml$/.test(file.name);
     },
   });
 }
@@ -52,7 +52,7 @@ function columnWidth(doc: HwpDocument, section: number, count: number, space: nu
       count,
   );
 }
-function paragraphText(inner: string) {
+export function paragraphText(inner: string) {
   let text = '';
   for (const [tag] of inner.matchAll(/<hp:t\b(?![^>]*\/>)[^>]*>[\s\S]*?<\/hp:t>/g)) {
     text += entities(
