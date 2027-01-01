@@ -1,3 +1,4 @@
+import { editorPaperRects } from './editor-visible-pages';
 import { dispatchLayoutDecorations } from './editor-layout-decorations';
 import { editorLayoutResume, editorLayoutSuspended } from './editor-layout-task';
 import { Extension } from '@tiptap/core';
@@ -984,8 +985,7 @@ export const HwpBodyLineMetrics = Extension.create({
                   previous.textContent === predecessor.textContent) {
                 const stack = dom.closest<HTMLElement>('.document-stack'), owner = dom.closest<HTMLElement>('[data-bottom-margin]');
                 const inset = Number(owner?.dataset.bottomMargin), preceding = previous.getBoundingClientRect();
-                papers ??= [...(stack?.querySelectorAll('.section-paper,.paper-backgrounds .paper') ?? [])]
-                  .map(paper => paper.getBoundingClientRect()).filter(box => box.height > 0);
+                papers ??= editorPaperRects(stack);
                 const paper = papers.find(box => preceding.top >= box.top - .05 && preceding.top < box.bottom);
                 if (paper && Number.isFinite(inset) && previous.getClientRects().length === 1) {
                   const bottom = paper.bottom - inset * scale;
@@ -1024,8 +1024,7 @@ export const HwpBodyLineMetrics = Extension.create({
               return;
             }
             const cuts = editorBodyBreaks(dom, node, line, bodyBreaks, missingSerif, page => {
-              papers ??= [...(view.dom.closest('.document-stack')?.querySelectorAll('.section-paper,.paper-backgrounds .paper') ?? [])]
-                .map(paper => paper.getBoundingClientRect()).filter(box => box.height > 0);
+              papers ??= editorPaperRects(view.dom.closest('.document-stack'));
               return papers[page - 1];
             });
             if (cuts) {

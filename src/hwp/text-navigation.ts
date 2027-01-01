@@ -1,7 +1,7 @@
 import type { HwpDocument } from '@rhwp/core';
 import type { DocumentTabStop } from '../document-tabs';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
-import documentLimits from '../../electron/document-limits.json';
+import documentLimits from '../../electron/document-limits.json' with { type: 'json' };
 
 // CSS can contain a quoted font family inside the opposite HTML delimiter.
 const attr = (tag: string, key: string) => tag.match(new RegExp(`\\b${key}=(["'])([\\s\\S]*?)\\1`))?.[2] ?? '';

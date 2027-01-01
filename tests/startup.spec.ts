@@ -173,7 +173,7 @@ test('editing and undoing back to blank still saves the latest intentional state
   await page.goto('/');
   await editor(page).fill('TEXT TO UNDO');
   await expect(page.getByText('이 PC에 저장됨', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: '실행 취소 (Ctrl+Z)', exact: true }).click();
+  await page.getByRole('button', { name: process.platform === 'darwin' ? '실행 취소 (⌘Z)' : '실행 취소 (Ctrl+Z)', exact: true }).click();
   await expect(editor(page)).toHaveText('');
   await expect(page.getByText('이 PC에 저장됨', { exact: true })).toBeVisible();
   await page.reload();

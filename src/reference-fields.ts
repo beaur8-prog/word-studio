@@ -236,39 +236,67 @@ export function insertNote(editor:Editor,kind:'footnote'|'endnote',text:string) 
 function includesField(doc:PMNode) {
   let found=false;
   doc.descendants(n=>{
-    if(n.attrs.wordToc || n.type.name==='referenceField' || (n.type.name==='noteReference' && /^wsNote-/.test(n.attrs.id)))found=true;
+    if(n.attrs.wordToc || n.type.name==='referenceField' || n.type.name==='documentField' || (n.type.name==='noteReference' && /^wsNote-/.test(n.attrs.id)))found=true;
     return !found;
   });
   return found;
 }
-function updatePageLinks(root:HTMLElement,page:PageSettings) {
-  const stack=root.closest<HTMLElement>('.document-stack');
-  if(!stack)return;
-  const refs=root.querySelectorAll<HTMLElement>('[data-word-reference^="PAGEREF "]');
-  if (!refs.length)return;
-  let index=0;
-  const changes=Array.from(root.querySelectorAll<HTMLElement>('.document-section-content'),section=>{
-    const offset=index;
-    index+=Number(section.dataset.pages)||1;
-    let settings=page;
-    try {settings=JSON.parse(section.dataset.sectionContent!);}catch{ /* Incomplete section. */ }
-    return {settings,index:offset,section};
-  });
-  const locations=new Map<string,string>();
-  for(const bookmark of root.querySelectorAll<HTMLElement>('[data-docx-bookmark]')){
-    const section=bookmark.closest<HTMLElement>('.document-section-content');
-    const body=section?.querySelector<HTMLElement>('.section-editable') || root;
-    const stride=Number(section?.dataset.pageHeight ?? stack.dataset.pageHeight)+24;
-    if(!(stride>24))continue;
-    const offset=changes.find(change=>change.section===section)?.index||0;
-    const y=(bookmark.getBoundingClientRect().top-body.getBoundingClientRect().top)/documentScale(body);
-    const number=printedPageNumber(offset+Math.max(0,Math.floor((y+.5)/stride)),page.pageNumberStart,changes);
-    locations.set(bookmark.dataset.docxBookmark!,String(number));
+// Resolve all body fields in one read pass. Use physical sheets for
+// NUMPAGES, but restart PAGE and bookmark references at the same boundary
+// as the header, including markers that share the outer document width.
+function updatePageLinks(root: HTMLElement, page: PageSettings) {
+  const stack = root.closest<HTMLElement>('.document-stack');
+  if (!stack) return;
+  const refs = root.querySelectorAll<HTMLElement>('[data-word-reference^="PAGEREF " i]');
+  const fields = root.querySelectorAll<HTMLElement>('.document-page-field[data-page-number]');
+  if (!refs.length && !fields.length) return;
+  const changes: { settings: PageSettings; index: number }[] = [];
+  const sections = new Map<HTMLElement, { start: number; origin: number; stride: number; scale: number }>();
+  const measure = (owner: HTMLElement, body: HTMLElement, start: number) => {
+    const geometry = { start, origin:body.getBoundingClientRect().top,
+      stride:(Number(owner.dataset.pageHeight) || 1122.52) + 24, scale:documentScale(body) };
+    sections.set(body, geometry);
+    return geometry;
+  };
+  const base = measure(stack, root, 0);
+  let before = 0;
+  for (const section of root.querySelectorAll<HTMLElement>('.document-section-content')) {
+    const body = section.querySelector<HTMLElement>(':scope > .section-editable');
+    if (body) measure(section, body, before);
+    try { changes.push({ index:before, settings:JSON.parse(section.dataset.sectionContent!) }); }
+    catch { /* A newly mounted section will publish its metadata on the next layout. */ }
+    before += Number(section.dataset.pages) || 1;
   }
-  for(const ref of refs){
-    const value=locations.get(parseReference(ref.getAttribute(referenceAttribute))?.target||'');
-    if(value && ref.textContent!==value)ref.textContent=value;
+  const index = (element: HTMLElement, marker?: PageSettings) => {
+    const body = element.closest<HTMLElement>('.section-editable') ?? root;
+    const { origin, start, stride, scale } = sections.get(body) ?? base;
+    const rect = element.getBoundingClientRect();
+    const edge = marker && marker.breakType !== 'continuous' ? rect.bottom : rect.top;
+    const inset = marker ? Number(body.parentElement?.closest<HTMLElement>('[data-margin]')?.dataset.margin) || 0 : 0;
+    return start + Math.max(0, Math.floor(((edge - origin) / scale - inset + .5) / stride));
+  };
+  for (const marker of root.querySelectorAll<HTMLElement>('.section-break[data-section-page]')) {
+    try {
+      const settings = JSON.parse(marker.dataset.sectionPage!) as PageSettings;
+      changes.push({ settings, index:index(marker, settings) });
+    } catch { /* Incomplete edit. */ }
   }
+  changes.sort((a,b) => a.index - b.index);
+  const printed = (el: HTMLElement) => String(printedPageNumber(index(el), page.pageNumberStart, changes));
+  const total = String(Number(stack.dataset.pages) || 1);
+  const pending = new Map<HTMLElement, string>();
+  for (const field of fields)
+    if (!field.closest('.section-papers')) pending.set(field, field.dataset.pageNumber === 'NUMPAGES' ? total : printed(field));
+  if (refs.length) {
+    const locations = new Map<string, string>();
+    for (const anchor of root.querySelectorAll<HTMLElement>('[data-docx-bookmark]'))
+      locations.set(anchor.dataset.docxBookmark!, printed(anchor));
+    for (const ref of refs) {
+      const value = locations.get(parseReference(ref.getAttribute(referenceAttribute))?.target || '');
+      if (value) pending.set(ref, value);
+    }
+  }
+  for (const [field, value] of pending) if (field.textContent !== value) field.textContent = value;
 }
 
 const active=new PluginKey<boolean>('referencesActive');
@@ -329,9 +357,16 @@ export const ReferenceField = Node.create({
           frame=0;if(view.dom.isConnected)updatePageLinks(view.dom,documentMetadata.getState(view.state)?.page ?? defaultPage);
         });
       };
-      const stack=view.dom.closest('.document-stack');
-      stack?.addEventListener('pagecount',schedule);schedule();
-      return {update:(v,old)=>{if(v.state.doc!==old.doc)schedule();},destroy(){cancelAnimationFrame(frame);stack?.removeEventListener('pagecount',schedule);}};
+      const owner = view.dom.ownerDocument;
+      const measured = (event: Event) => { if (event.target instanceof Element && event.target.contains(view.dom)) schedule(); };
+      owner.addEventListener('pagecount', measured);
+      schedule();
+      return {
+        update(v, old) {
+          if (v.state.doc !== old.doc || documentMetadata.getState(v.state)?.page !== documentMetadata.getState(old)?.page) schedule();
+        },
+        destroy() { cancelAnimationFrame(frame); owner.removeEventListener('pagecount', measured); },
+      };
     },
   })],
 });

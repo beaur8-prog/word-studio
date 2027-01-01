@@ -1987,3 +1987,12 @@ table[data-hwp-grid-origin-active] { translate: var(--hwp-grid-origin-shift) 0; 
   object-fit: fill;
   max-height: none;
 }
+
+/* The preview is already paginated and has explicit physical sheet sizes.
+   Let Chromium skip offscreen painting only after all measurements. */
+@media screen {
+  .print-layout.preview.long-document > .print-page { content-visibility: auto; }
+}
+@media print {
+  .print-layout > .print-page { content-visibility: visible; }
+}

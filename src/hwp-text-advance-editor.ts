@@ -1,3 +1,4 @@
+import { editorPaperRects } from './editor-visible-pages';
 import { fitWindowsSplitInk, windowsSplitInkCandidate } from './hwp-cell-ink-layout';
 import { dispatchLayoutDecorations } from './editor-layout-decorations';
 import { hwpBodyLineMetricsKey } from './hwp-body-line-metrics';
@@ -121,8 +122,7 @@ async function editorAdvances(view: EditorView, cache: WeakMap<ModelNode, Cached
       if (actual.parentElement instanceof HTMLTableCellElement) widthAdjustment = sourceCellWidthAdjustment(actual, scale, activeWidth);
       let paper;
       if (stack && !actual.closest('td,th')) {
-        papers ??= [...stack.querySelectorAll('.section-paper,.paper-backgrounds .paper')]
-          .map(p => p.getBoundingClientRect()).filter(box => box.height > 0).sort((a,b) => a.top - b.top);
+        papers ??= editorPaperRects(stack);
         const y = actual.getBoundingClientRect().top;
         const at = papers.findIndex(box => y >= box.top - .05 && y < box.bottom);
         if (at >= 0) {

@@ -1,6 +1,6 @@
 import { version as APP_VERSION } from "../package.json";
 import { documentScale } from './document-scale';
-import { visibleEditorPages } from './editor-visible-pages';
+import { visibleEditorPages, currentEditorSheet } from './editor-visible-pages';
 import { layoutTextBoxes } from './textbox-frame';
 import { layoutFurnitureImages, storyExtraSpace, updateUniformTablePageBody } from './furniture-layout';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -20,7 +20,7 @@ import { useDocumentZoom } from "./document-zoom-gesture";
 import { revealFindResult } from './selection-navigation';
 import { usePrintPreviewZoom } from "./print-preview-zoom";
 import type { CSSProperties, ReactNode } from "react";
-const escapeHtml = (text: string) => { const el = document.createElement('span'); el.textContent = text; return el.innerHTML; };
+import { EditorPapers, usePaperWindow } from './EditorPapers';
 import { EditorContent, useEditor } from "@tiptap/react";
 import { generateJSON } from "@tiptap/core";
 import { EditorState } from '@tiptap/pm/state';
@@ -116,7 +116,7 @@ import { paintHwpProgress, type HwpOperation, type HwpProgressReporter } from '.
 import type { EditableHwp } from './hwp/conversion';
 import { clipboardHtml, pasteClipboard, tableClipboardText } from './clipboard';
 import { wordInputText } from './docx-package-text';
-import { basePageMargins, defaultPage, hasUniformTablePageBody, pageMargins, pageFurniture, printedPageNumber, paperSize, wordContentLanguage } from "./types";
+import { basePageMargins, defaultPage, hasUniformTablePageBody, pageMargins, printedPageNumber, paperDimensions, wordContentLanguage } from "./types";
 import { readHistory, readPreviousVersions, saveRecovery, recoveryNotice, documentContents } from './recovery';
 import { createPrintLayout, type PrintLayout } from './print-layout';
 import { suspendEditorReflow, withoutEditorReflow } from './editor-layout-task';
@@ -743,10 +743,10 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     return () => { cancelAnimationFrame(frame); stack.removeEventListener('pagecount', update); };
   }, [editor, page, pages]);
   const numberForPaper = (index: number) => printedPageNumber(index, page.pageNumberStart, paperStories);
-  const furnitureForPaper = (index: number) => {
-    const change = paperStories.filter(item => item.index <= index).at(-1);
-    return pageFurniture(change?.settings ?? page, numberForPaper(index), index === (change?.index ?? 0));
-  };
+  const [pageWidth, pageHeight] = paperDimensions(page).map(n => Math.round(n * 96 / 25.4 * 100) / 100);
+  const margin = (pageMargins(page).top * 96) / 25.4;
+  const framedPages = editor?.state.doc.firstChild?.type.name === 'sectionContent';
+  const mountedPapers = usePaperWindow(workspaceRef, stackRef, framedPages ? 0 : pages, pageHeight, zoom, paperStories);
   useEffect(() => {
     const stack = stackRef.current; if (!stack || !editor) return;
     let frame = 0;
@@ -758,7 +758,8 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
         const scale = documentScale(stack);
         const sections = root.querySelectorAll<HTMLElement>('.section-break[data-section-page]');
         const changes = new Map(paperStories.map((item, i) => [item.index, item.settings.breakType === 'continuous' ? sections[i] : undefined]));
-        const occupied = (selector: string, distance: number) => Math.max(0, ...[...stack.querySelectorAll<HTMLElement>(selector)].map((el, i) => {
+        const occupied = (selector: string, distance: number) => Math.max(0, ...[...stack.querySelectorAll<HTMLElement>(selector)].map(el => {
+          const i = Number(el.parentElement?.dataset.sheetIndex);
           if (selector === '.paper-header') {
             const marker = changes.get(i), line = marker?.previousElementSibling;
             const blank = line?.previousElementSibling?.matches('[data-page-break],.page-break') ? line : null;
@@ -775,7 +776,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
         stack.dataset.margin = String(top); stack.dataset.bottomMargin = String(bottom);
         updateUniformTablePageBody(stack, page, root.querySelector(':scope > [data-section-page]') ? undefined : story);
         for (const field of stack.querySelectorAll<HTMLElement>('.paper [data-page-number]')) {
-          const index = [...stack.querySelectorAll('.paper')].indexOf(field.closest('.paper')!);
+          const index = Number(field.closest<HTMLElement>('.paper')?.dataset.sheetIndex);
           field.textContent = String(field.dataset.pageNumber === 'NUMPAGES' ? pages : numberForPaper(index));
         }
       });
@@ -784,7 +785,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     stack.querySelectorAll('.paper-header,.paper-footer').forEach(el => observer.observe(el));
     update(); document.fonts.addEventListener('loadingdone', update);
     return () => { cancelAnimationFrame(frame); observer.disconnect(); document.fonts.removeEventListener('loadingdone', update); };
-  }, [editor, page, pages, paperStories]);
+  }, [editor, page, pages, paperStories, mountedPapers, framedPages]);
   useEffect(() => {
     if (editor)
       requestAnimationFrame(() =>
@@ -1165,6 +1166,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       const output = { ...layout, dispose: () => { layout.dispose(); resume(); } };
       outputLayout.current = output;
       presented = true;
+      layout.element.classList.toggle('long-document', layout.pages >= 100);
       layout.element.classList.replace('measuring', 'preview');
       document.body.classList.add('studio-printing');
       setPrintPreview(output);
@@ -1447,10 +1449,6 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
         .run();
     reader.readAsDataURL(file);
   };
-  const dims = paperSize(page).map(n => Math.round(n * 96 / 25.4 * 100) / 100),
-    pageWidth = page.orientation === "portrait" ? dims[0] : dims[1],
-    pageHeight = page.orientation === "portrait" ? dims[1] : dims[0],
-    margin = (pageMargins(page).top * 96) / 25.4;
   const changeMetadata = (change: Partial<Pick<StudioDocument, 'page' | 'comments'>>, tr = editor.state.tr) => {
     const before = documentMetadata.getState(editor.state) ?? { page: currentRef.current.page, comments: currentRef.current.comments };
     changeDocumentMetadata(editor, before, { ...before, ...change }, tr);
@@ -2630,19 +2628,9 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
           className={`document-workspace ${darkPaper ? "dark-paper" : ""}`}
           ref={workspaceRef}
           onScroll={() => {
-            if (workspaceRef.current)
-              setCurrentPage(
-                Math.min(
-                  pages,
-                  Math.max(
-                    1,
-                    Math.floor(
-                      workspaceRef.current.scrollTop /
-                        (((pageHeight + 24) * zoom) / 100),
-                    ) + 1,
-                  ),
-                ),
-              );
+            const workspace = workspaceRef.current, stack = stackRef.current;
+            if (workspace && stack)
+              setCurrentPage(currentEditorSheet(stack, workspace, pages, framedPages, pageHeight, zoom));
           }}
         >
           {readOnly && (
@@ -2691,36 +2679,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                   } as CSSProperties
                 }
               >
-                <div className="paper-backgrounds" aria-hidden="true">
-                  {Array.from({ length: pages }, (_, i) => (
-                    <div
-                      key={i}
-                      className="paper"
-                      style={{ top: i * (pageHeight + 24), height: pageHeight }}
-                    >
-                      <div
-                        className="paper-header document-furniture"
-                        style={{
-                          left: margins.left * 96 / 25.4,
-                          right: margins.right * 96 / 25.4,
-                          top: page.headerDistance !== undefined ? page.headerDistance * 96 / 25.4 : Math.max(12, margin / 2 - 8),
-                        }}
-                        dangerouslySetInnerHTML={{ __html: sanitizeImportedHtml(furnitureForPaper(i).headerHtml || `<p>${escapeHtml(furnitureForPaper(i).header)}</p>`).html }}
-                      />
-                      <div
-                        className="paper-footer"
-                        style={{
-                          left: margins.left * 96 / 25.4,
-                          right: margins.right * 96 / 25.4,
-                          bottom: page.footerDistance !== undefined ? page.footerDistance * 96 / 25.4 : Math.max(12, margins.bottom * 96 / 25.4 / 2 - 8),
-                        }}
-                      >
-                        <div className="document-furniture" dangerouslySetInnerHTML={{ __html: sanitizeImportedHtml(furnitureForPaper(i).footerHtml || `<p>${escapeHtml(furnitureForPaper(i).footer)}</p>`).html }} />
-                        {furnitureForPaper(i).pageNumbers && !/data-page-number/.test((furnitureForPaper(i).headerHtml || '') + (furnitureForPaper(i).footerHtml || '')) && <span>{numberForPaper(i)}</span>}
-                      </div>
-                    </div>
-                  ))}
-                </div>
+                {!framedPages && <EditorPapers page={page} count={pages} sheets={mountedPapers} height={pageHeight} changes={paperStories} />}
                 <EditorContent editor={editor} />
                 <TableContextMenu editor={editor} readOnly={readOnly} notify={notify} />
               </div>

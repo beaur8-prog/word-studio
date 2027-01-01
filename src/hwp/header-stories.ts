@@ -3,7 +3,7 @@ import { strFromU8, strToU8, zipSync, unzipSync } from 'fflate';
 import { parseHwpxSection, type HwpLayoutMetadata } from './layout-metadata';
 import { elementRanges } from './markup-ranges';
 import { entities } from './cell-content';
-import documentLimits from '../../electron/document-limits.json';
+import documentLimits from '../../electron/document-limits.json' with { type: 'json' };
 
 export type HeaderDefinition = { section: number; para: number; kind: 'header' | 'footer'; apply: number; xml: string };
 

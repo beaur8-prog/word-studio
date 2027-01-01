@@ -2,7 +2,7 @@ import { readHwpxPictureCrops, type HwpxPictureCrops } from './object-image-size
 import * as CFB from 'cfb';
 import JSZip from 'jszip';
 import { Inflate } from 'fflate';
-import documentLimits from '../../electron/document-limits.json';
+import documentLimits from '../../electron/document-limits.json' with { type: 'json' };
 import { hwpCellRasterSource, isHwpCellRasterBrightness, type HwpCellRasterPicture } from '../hwp-cell-raster-fill';
 
 export type HwpParagraphLayout = { pageBreak: boolean; columnBreak: boolean; pageNumberStart?: number; hideFirstPageNumber?: boolean; columns?: { count: number; space: number; balance?: boolean }; lineSpacings?: number[] };

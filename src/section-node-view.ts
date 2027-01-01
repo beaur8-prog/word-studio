@@ -1,5 +1,6 @@
 import type { Node as PMNode } from '@tiptap/pm/model';
 import { defaultPage, pageMargins, pageFurniture, printedPageNumber, paperDimensions, type PageSettings } from './types';
+import { visibleSheets, mountedSheets, windowPagesFrom } from './editor-visible-pages';
 import { sanitizeImportedHtml } from './document-html';
 import { layoutFurnitureImages, storyExtraSpace, updateUniformTablePageBody } from './furniture-layout';
 
@@ -21,6 +22,8 @@ export class SectionNodeView {
   private backgrounds = document.createElement('div');
   private observer: ResizeObserver;
   private frame = 0;
+  private workspace: HTMLElement | null = null;
+  private viewportChanged = () => this.schedule();
   private signature = '';
   private stack: HTMLElement | null = null;
   private pageCount = () => this.schedule();
@@ -54,13 +57,24 @@ export class SectionNodeView {
     this.dom.dataset.pageHeight = String(height);
     this.dom.dataset.hideEmptyLines = String(page.hideEmptyLines === true);
     this.dom.dataset.suppressBottomSpacing = String(page.suppressBottomSpacing !== false);
-    const signature = `${this.node.attrs.page}:${count}:${before}:${firstNumber}:${total}`;
+    const viewport = count >= windowPagesFrom ? stack?.closest<HTMLElement>('.document-workspace') ?? null : null;
+    if (viewport !== this.workspace) {
+      this.detachViewport();
+      this.workspace = viewport;
+      if (viewport) {
+        viewport.addEventListener('scroll', this.viewportChanged, { passive: true });
+        this.observer.observe(viewport);
+      }
+    }
+    const visible = viewport ? visibleSheets(this.dom, viewport, count, height) : { start: 0, end: count };
+    const signature = `${this.node.attrs.page}:${count}:${before}:${firstNumber}:${total}:${visible.start}:${visible.end}`;
     if (signature !== this.signature) {
       this.signature = signature;
       for (const old of this.backgrounds.querySelectorAll('.section-header,.section-footer')) this.observer.unobserve(old);
       this.backgrounds.replaceChildren();
-      for (let i = 0; i < count; i++) {
-        const paper = document.createElement('div'); paper.className = 'section-paper';
+      this.backgrounds.dataset.sheetCount = String(count);
+      for (const i of mountedSheets(count, visible)) {
+        const paper = document.createElement('div'); paper.className = 'section-paper'; paper.dataset.sheetIndex = String(i);
         Object.assign(paper.style, { top: `${i * (height + 24)}px`, width: `${width}px`, height: `${height}px` });
         const number = firstNumber + i;
         const furniture = pageFurniture(page, number, i === 0), header = document.createElement('div'), footer = document.createElement('div');
@@ -93,5 +107,11 @@ export class SectionNodeView {
   }
   update(node: PMNode) { if (node.type !== this.node.type) return false; this.node = node; this.schedule(); return true; }
   ignoreMutation(mutation: { target: globalThis.Node; type?: string }) { return mutation.target === this.dom || (mutation.type === 'attributes' && mutation.target === this.contentDOM) || !this.contentDOM.contains(mutation.target); }
-  destroy() { cancelAnimationFrame(this.frame); this.stack?.removeEventListener('pagecount', this.pageCount); this.observer.disconnect(); }
+  private detachViewport() {
+    if (!this.workspace) return;
+    this.observer.unobserve(this.workspace);
+    this.workspace.removeEventListener('scroll', this.viewportChanged);
+    this.workspace = null;
+  }
+  destroy() { this.detachViewport(); cancelAnimationFrame(this.frame); this.stack?.removeEventListener('pagecount', this.pageCount); this.observer.disconnect(); }
 }
