@@ -4,6 +4,7 @@ import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import documentLimits from '../../electron/document-limits.json';
 import { imageFloating, type ImageFloating } from '../image-floating';
 import { entities } from './cell-content';
+import { topLevelHwpPasteBlocks } from './markup-ranges';
 import { restoreLargeRaster, stageLargeRaster, type StagedRaster } from './native-bitmap-paste';
 import { nativeStandalonePictureAttribute, type StandalonePictureAsset } from './export-picture-line';
 
@@ -105,14 +106,44 @@ function groupedBindings(xml: string, marker: string, records: ReadonlyMap<strin
 /** Preserve picture controls after the native HTML parser has imported their
  * raster data. Inline sentinels associate each picture even inside table/note
  * stories; neither alternative text nor order of archive assets is an ID. */
+// The clipboard budget applies to a whole top-level block. Multiple
+// smaller pictures in one table can exceed it together. Leave ordinary
+// images alone, including other tables on the same page. Reserve space
+// for the inline style and anchor markers added by subsequent stages.
+function groupedRasters(html: string, limit: number) {
+  const offsets = new Set<number>();
+  if (!limit || html.length * 3 <= limit * .9 || !html.includes('data:image/')) return offsets;
+  let at = 0;
+  const encoder = new TextEncoder();
+  for (const part of topLevelHwpPasteBlocks(html) ?? [html]) {
+    if (part.length * 3 > limit * .9 && part.includes('data:image/')) {
+      let size = encoder.encode(part).length;
+      if (size > limit * .9) {
+        const images = [...part.matchAll(/<img\b[^>]*>/gi)].flatMap(m => {
+          const length = /\ssrc="data:image\/(?:bmp|png|jpe?g);base64,([^"]+)"/i.exec(m[0])?.[1].length;
+          return length && length > 1024 ? [{ offset: at + m.index!, length }] : [];
+        });
+        for (const image of images.sort((a,b) => b.length - a.length)) {
+          if (size <= limit * .9) break;
+          offsets.add(image.offset);
+          size -= image.length - 256;
+        }
+      }
+    }
+    at += part.length;
+  }
+  return offsets;
+}
+
 export function stageHwpPictures(html: string, pasteLimit = 0) {
   const prefix = `WORDSTUDIO-PICTURE-${crypto.randomUUID()}-`;
   const records = new Map<string, PictureRecord>();
   const standaloneIds: StandalonePictureAsset[] = [];
-  const staged = html.replace(/<img\b[^>]*>/gi, tag => {
+  const grouped = groupedRasters(html, pasteLimit);
+  const staged = html.replace(/<img\b[^>]*>/gi, (tag: string, offset: number) => {
     const source = tag.match(/\bdata-image-floating=("[^"]*"|'[^']*')/i)?.[1];
     const alt = tag.match(/\balt=("[^"]*"|'[^']*')/i)?.[1];
-    const large = stageLargeRaster(tag, pasteLimit, records.size + 1);
+    const large = stageLargeRaster(tag, grouped.has(offset) ? 1024 : pasteLimit, records.size + 1);
     const margin = !source && new RegExp(` ${nativeStandalonePictureAttribute}="(\\d{1,6})"`).exec(tag)?.[1];
     const standalone = typeof margin === 'string' ? Number(margin) : undefined;
     if (!source && !alt && !large && standalone === undefined) return tag;

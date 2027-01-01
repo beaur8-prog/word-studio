@@ -27,10 +27,11 @@ function bitmapMarker(index: number) {
 
 function bmpDimensions(header: DataView, bytes: number) {
   const width = header.getInt32(18, true), height = header.getInt32(22, true);
+  const bits = header.getUint16(28, true);
   if (header.getUint16(0, true) !== 0x4d42 || header.getUint32(2, true) !== bytes || header.getUint32(10, true) !== 54 ||
       header.getUint32(14, true) !== 40 || width <= 0 || height <= 0 ||
-      header.getUint16(26, true) !== 1 || header.getUint16(28, true) !== 24 || header.getUint32(30, true) !== 0 ||
-      Math.ceil(width * 3 / 4) * 4 * height !== bytes - 54) return;
+      header.getUint16(26, true) !== 1 || (bits !== 24 && bits !== 32) || header.getUint32(30, true) !== 0 ||
+      Math.ceil(width * bits / 32) * 4 * height !== bytes - 54) return;
   return { width, height };
 }
 
