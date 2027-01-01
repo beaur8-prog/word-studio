@@ -249,3 +249,17 @@
   .android-ribbon-row select { width: 134px; }
   .android-ribbon-group:last-child { padding-right: 0; }
 }
+
+.phone-comments { min-width: 0; overflow-wrap: anywhere; }
+.phone-comments textarea {
+  width: 100%; min-width: 0; font: inherit; font-size: 16px; resize: vertical; padding: 10px;
+  color: inherit; background: var(--chrome-field); border: 1px solid var(--chrome-border); border-radius: 6px;
+}
+.phone-comments article { border-top: 1px solid var(--chrome-border); padding: 12px 0; }
+.phone-comments article div { display: flex; gap: 6px; flex-wrap: wrap; }
+.phone-comments article p, .phone-comments blockquote { white-space: pre-wrap; }
+.phone-comments blockquote {
+  margin: 0; padding: 4px 10px; font-size: 14px; border-inline-start: 3px solid var(--chrome-border);
+  max-height: 8em; overflow-y: auto;
+}
+.phone-comments .android-action-row { align-items: center; }

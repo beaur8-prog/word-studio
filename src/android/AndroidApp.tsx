@@ -10,6 +10,7 @@ import { TableRowResize } from '../table-row-resize';
 import { selectContextCell } from '../table-format';
 import { ReferencesDialog } from '../ReferencesDialog';
 import { DocumentCompare } from '../DocumentCompare';
+import { PhoneComments } from './PhoneComments';
 import { ReviewChanges, setTracking } from '../ReviewChanges';
 import { useDocumentFonts, FontPanel, FontNotice } from '../DocumentFonts';
 import { DocumentHistory, documentMetadata } from '../document-history';
@@ -47,7 +48,7 @@ const blank = (): StudioDocument => ({ id: crypto.randomUUID(), format: 'word-st
 const androidEditorExtensions = editorExtensions.map(extension => extension.name === 'tableRowResize'
   ? TableRowResize.extend({ addProseMirrorPlugins() { return []; } }) : extension);
 
-type Panel = 'references' | 'menu' | 'compare' | 'review' | 'fonts' | 'find' | 'pages' | 'view' | 'share' | 'table' | 'recent' | 'leave' | null;
+type Panel = 'comments' | 'references' | 'menu' | 'compare' | 'review' | 'fonts' | 'find' | 'pages' | 'view' | 'share' | 'table' | 'recent' | 'leave' | null;
 
 export default function AndroidApp() {
   const [documentState, setDocumentState] = useState(blank);
@@ -103,7 +104,9 @@ export default function AndroidApp() {
     editorProps: { attributes: { 'aria-label': 'Android 문서 편집 영역', spellcheck: 'false' },
       transformPastedText: text => wordInputText(text, setMessage),
       transformPastedHTML: html => sanitizeImportedHtml(html).html },
-    onUpdate({ transaction }) { if (installed.current && state.current.editing && transaction.docChanged) { state.current.dirty = true; setDirty(true); scheduleRecovery(); setContentRevision(value => value + 1); setRevision(value => value + 1); } },
+    // TipTap suppresses update events when a step only changes metadata.
+    // Resolving a comment or enabling tracking must still protect unsaved work.
+    onTransaction({ transaction }) { if (installed.current && state.current.editing && transaction.docChanged) { state.current.dirty = true; setDirty(true); scheduleRecovery(); setContentRevision(value => value + 1); setRevision(value => value + 1); } },
     onSelectionUpdate() { setRevision(value => value + 1); },
   });
   const fonts = useDocumentFonts(!tabletSource && opened ? editor : null,documentState.page,documentState.id,panel==='fonts');
@@ -506,8 +509,9 @@ export default function AndroidApp() {
       tabletFileBusy.current = false;
       resumeIncoming();
     }}/>}
-    {panel && <Sheet title={panel === 'references'?'목차 및 참조':panel === 'compare' ? '두 문서 비교' : panel === 'review' ? '변경 검토' : panel === 'fonts' ? '누락 글꼴 확인 및 치환' : panel === 'menu' ? '문서 메뉴' : panel === 'find' ? '문서에서 찾기' : panel === 'pages' ? '쪽 이동' : panel === 'view' ? '보기 설정' : panel === 'share' ? '공유·사본 저장' : panel === 'table' ? '표 도구' : panel === 'recent' ? '최근 문서·복구본' : '변경 내용 보관'} onClose={() => setPanel(null)}>
+    {panel && <Sheet title={panel === 'comments' ? '메모' : panel === 'references'?'목차 및 참조':panel === 'compare' ? '두 문서 비교' : panel === 'review' ? '변경 검토' : panel === 'fonts' ? '누락 글꼴 확인 및 치환' : panel === 'menu' ? '문서 메뉴' : panel === 'find' ? '문서에서 찾기' : panel === 'pages' ? '쪽 이동' : panel === 'view' ? '보기 설정' : panel === 'share' ? '공유·사본 저장' : panel === 'table' ? '표 도구' : panel === 'recent' ? '최근 문서·복구본' : '변경 내용 보관'} onClose={() => setPanel(null)}>
       {message && <p role="status">{message}</p>}
+      {panel === 'comments' && <PhoneComments editor={editor} readOnly={!editing || !!operation || !!tabletSource} close={() => setPanel(null)}/>}
       {panel==='references' && <ReferencesDialog editor={editor} page={documentState.page} notify={setMessage} close={()=>setPanel(null)}/>}
       {panel === 'compare' && <DocumentCompare snapshot={snapshot} close={()=>setPanel(null)}/>}
       {panel === 'review' && <ReviewChanges editor={editor} readOnly={!editing || !!operation || !!tabletSource} close={()=>setPanel(null)}/>}
@@ -517,7 +521,8 @@ export default function AndroidApp() {
         <button onClick={() => setPanel('recent')}>최근 문서·복구본</button>
         {opened && editing && !tabletSource && <button onClick={()=>setPanel('references')}>목차·참조</button>}
         {opened && <button onClick={()=>setPanel('compare')}>문서 비교</button>}
-        {opened && !tabletSource && <><button onClick={()=>setPanel('review')}>변경 검토</button>
+        {opened && !tabletSource && <><button onClick={()=>setPanel('comments')}>메모</button>
+          <button onClick={()=>setPanel('review')}>변경 검토</button>
           {editing && <button aria-pressed={!!documentMetadata.getState(editor.state)?.wordTrackRevisions}
             onClick={()=>{setTracking(editor,!documentMetadata.getState(editor.state)?.wordTrackRevisions); setPanel(null);}}>변경 내용 추적</button>}</>}
         {opened && !tabletSource && <button onClick={()=>setPanel('fonts')}>누락 글꼴</button>}

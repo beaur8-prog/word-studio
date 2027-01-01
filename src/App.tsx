@@ -24,6 +24,7 @@ import { EditorPapers, usePaperWindow } from './EditorPapers';
 import { EditorContent, useEditor } from "@tiptap/react";
 import { generateJSON } from "@tiptap/core";
 import { EditorState } from '@tiptap/pm/state';
+import { addReviewComment, commentLocation, commentQuote as selectedCommentQuote, updateReviewComment } from './review-comments';
 import { DocumentHistory, documentMetadata, changeDocumentMetadata } from './document-history';
 import { createWordApi } from './api';
 import { useDesktopDocument, type PendingSave, type SaveSnapshot } from './desktop-document';
@@ -1220,7 +1221,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
   const addComment = () => {
     const s = editor?.state.selection;
     commentRange.current = s ? { from: s.from, to: s.to } : null;
-    setCommentQuote(s ? editor!.state.doc.textBetween(s.from, s.to, " ") : "");
+    setCommentQuote(s ? selectedCommentQuote(editor!, s) : "");
     setModalValue("");
     setModal("comment");
   };
@@ -1504,14 +1505,8 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
   const showComment = (id: string, explicit = false) => {
     setCommentsOpen(true);
     setActiveComment(id);
-    let from = -1, to = -1;
-    editor.state.doc.descendants((node, pos) => {
-      if (node.marks.some(mark => mark.type.name === 'commentAnchor' && mark.attrs.ids.split(' ').includes(id))) {
-        if (from < 0) from = pos;
-        to = pos + node.nodeSize;
-      }
-    });
-    if (from >= 0) editor.chain().focus().setTextSelection({ from, to }).scrollIntoView().run();
+    const range = commentLocation(editor, id);
+    if (range) editor.chain().focus().setTextSelection(range).scrollIntoView().run();
     else if (explicit) notify('연결된 본문이 삭제됐거나 문서 전체에 남긴 메모입니다.');
   };
   const stepComment = (delta: number) => {
@@ -2723,13 +2718,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                   {c.author && <small>{c.author}{c.initials ? ` (${c.initials})` : ''}</small>}
                   {c.html ? <div className="comment-story" dangerouslySetInnerHTML={{ __html: sanitizeImportedHtml(c.html).html }} /> : <p>{c.text}</p>}
                   <button disabled={readOnly}
-                    onClick={() =>
-                      changeMetadata({ comments:
-                        comments.map((x) =>
-                          x.id === c.id ? { ...x, resolved: !x.resolved } : x,
-                        ),
-                      })
-                    }
+                    onClick={() => updateReviewComment(editor, c.id, 'toggle')}
                   >
                     {c.resolved ? (
                       <>
@@ -2745,17 +2734,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                   </button>
                   <button
                     disabled={readOnly} title="메모 삭제"
-                    onClick={() => {
-                      const tr = editor.state.tr;
-                      editor.state.doc.descendants((node, pos) => {
-                        const mark = node.marks.find(m => m.type.name === 'commentAnchor');
-                        if (!mark) return;
-                        const ids = mark.attrs.ids.split(' ').filter((id: string) => id !== c.id);
-                        tr.removeMark(pos, pos + node.nodeSize, mark.type);
-                        if (ids.length) tr.addMark(pos, pos + node.nodeSize, mark.type.create({ ids: ids.join(' ') }));
-                      });
-                      changeMetadata({ comments: comments.filter((x) => x.id !== c.id) }, tr);
-                    }}
+                    onClick={() => updateReviewComment(editor, c.id, 'remove')}
                   >
                     <Trash2 size={13} />
                   </button>
@@ -3202,7 +3181,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                 )}
                 <textarea
                   autoFocus
-                  aria-label="메모 내용"
+                  aria-label="메모 내용" maxLength={100000}
                   placeholder="의견이나 아이디어를 남겨 보세요…"
                   value={modalValue}
                   onChange={(e) => setModalValue(e.target.value)}
@@ -3213,26 +3192,8 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                     className="primary"
                     disabled={!modalValue.trim()}
                     onClick={() => {
-                      const id = crypto.randomUUID();
-                      const range = commentRange.current;
-                      const tr = editor.state.tr;
-                      if (range && range.from < range.to) {
-                        editor.state.doc.nodesBetween(range.from, range.to, (node, pos) => {
-                          if (!node.isText) return;
-                          const prior = node.marks.find(m => m.type.name === 'commentAnchor')?.attrs.ids || '';
-                          tr.addMark(Math.max(pos, range.from), Math.min(pos + node.nodeSize, range.to), editor.schema.marks.commentAnchor.create({ ids: [...new Set([...prior.split(' ').filter(Boolean), id])].join(' ') }));
-                        });
-                      }
-                      changeMetadata({ comments: [
-                        ...comments,
-                        {
-                          id,
-                          quote: commentQuote,
-                          text: modalValue.trim(),
-                          createdAt: new Date().toISOString(),
-                          resolved: false,
-                        },
-                      ] }, tr);
+                      const id = addReviewComment(editor, modalValue, commentRange.current ?? undefined);
+                      if (!id) { notify('메모를 추가할 수 없습니다. 수량과 내용을 확인하세요.'); return; }
                       setCommentsOpen(true);
                       setActiveComment(id);
                       setModal(null);
