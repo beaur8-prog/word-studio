@@ -532,3 +532,71 @@ test('a bad default width for a merged parent cannot send its nested grid off th
   }, template.toString('base64'));
   expect(result).toEqual([[2, 2, 800], [2, 2, 800], null, null, null, null]);
 });
+
+test('a non-splitting paragraph table preserves live widths, header repetition and the terminal seal', async ({
+  page,
+}) => {
+  const template = await readFile('tests/fixtures/hwp/landscape-pagination.hwp');
+  await page.goto('/');
+  const result = await page.evaluate(async (data) => {
+    const { default: init, HwpDocument } = await import('/node_modules/@rhwp/core/rhwp.js');
+    await init({ module_or_path: new URL('/node_modules/@rhwp/core/rhwp_bg.wasm', location.origin) });
+    const { strFromU8, strToU8, zipSync, unzipSync } = await import('/node_modules/.vite/deps/fflate.js');
+    const { readFlowGrids, restoreFlowGrids } = await import('/src/hwp/native-flow-grid.ts');
+    const { parseFlowGrid } = await import('/src/hwp-flow-grid.ts');
+    const orig = new HwpDocument(Uint8Array.from(atob(data), (c) => c.charCodeAt(0)));
+    const files = unzipSync(orig.exportHwpx()),
+      key = 'Contents/section0.xml',
+      xml = strFromU8(files[key]);
+    orig.free();
+    const full = xml.match(/<hp:tbl\b[^]*?<\/hp:tbl>/)![0];
+    const build = (source: boolean, off = 0) => {
+      const table = (full.slice(0, full.indexOf('</hp:tr>')) + '</hp:tr></hp:tbl>')
+        .replace('rowCnt="25"', 'rowCnt="1"')
+        .replace('height="156000"', 'height="3000"')
+        .replace('pageBreak="CELL"', source ? 'pageBreak="NONE"' : 'pageBreak="TABLE"')
+        .replace('repeatHeader="1"', source ? 'repeatHeader="1"' : 'repeatHeader="0"')
+        .replace('horzRelTo="COLUMN"', source ? 'horzRelTo="PARA"' : 'horzRelTo="COLUMN"')
+        .replace('horzOffset="0"', 'horzOffset="' + off + '"')
+        .replace('</hp:t>', (source ? '\u{F012B}' : '(인)') + '</hp:t>');
+      const p =
+        '<hp:p id="6" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="0">' +
+        table +
+        '</hp:run><hp:linesegarray><hp:lineseg textpos="0" vertpos="1600" vertsize="1000" textheight="1000" baseline="850" spacing="600" horzpos="0" horzsize="72186" flags="393216"/></hp:linesegarray></hp:p>';
+      files[key] = strToU8(xml.replace(full, '').replace('</hs:sec>', p + '</hs:sec>'));
+      return new HwpDocument(zipSync(files));
+    };
+    const src = build(true);
+    const raw = readFlowGrids(src)(0, 1, 0, 0, true);
+    const proof = parseFlowGrid(raw);
+    src.free();
+    const html =
+      '<table data-hwp-flow-grid="' + raw + '"><tr><td colwidth="467"></td><td colwidth="467"></td></tr></table>';
+    const results = [];
+    for (const [markup, off] of [
+      [html, 0],
+      [html.replace('467', '422'), 0],
+      [html, 900],
+    ] as const) {
+      const doc = build(false, off);
+      for (const fmt of ['hwpx', 'hwp'] as const) {
+        const next = restoreFlowGrids(HwpDocument, doc, markup, fmt, { scope: 'single' });
+        if (next === doc) {
+          results.push(null);
+          continue;
+        }
+        const check = new HwpDocument(fmt === 'hwp' ? next.exportHwp() : next.exportHwpx());
+        const p = JSON.parse(check.getTableProperties(0, 1, 0));
+        const current = strFromU8(unzipSync(check.exportHwpx())[key]);
+        results.push([p.treatAsChar, p.horzRelTo, p.pageBreak, p.repeatHeader, current.includes('(인)')]);
+        check.free();
+        next.free();
+      }
+      doc.free();
+    }
+    return { accepted: proof?.[8], results };
+  }, template.toString('base64'));
+  expect(result.accepted).toBe(1);
+  const allowed = [false, 'Para', 0, true, true];
+  expect(result.results).toEqual([allowed, allowed, null, null, null, null]);
+});

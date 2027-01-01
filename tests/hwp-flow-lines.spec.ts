@@ -164,3 +164,87 @@ test('a print-only split rejoins only if the active text and real break match in
     [3, 3, 'Alpha', 'End'],
   ]);
 });
+
+test('header controls occupy native text positions but never create a page break in a continuous section', async ({
+  page,
+}) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { default: init, HwpDocument } = await import('/node_modules/@rhwp/core/rhwp.js');
+    await init({ module_or_path: new URL('/node_modules/@rhwp/core/rhwp_bg.wasm', location.origin) });
+    const { strFromU8, strToU8, zipSync, unzipSync } = await import('/node_modules/.vite/deps/fflate.js');
+    const { readFlowLines, restoreFlowLines } = await import('/src/hwp/native-flow-lines.ts');
+    const { captureFlowLines } = await import('/src/hwp-flow-line.ts');
+    const blank = HwpDocument.createEmpty();
+    blank.createBlankDocument();
+    blank.createHeaderFooter(0, false, 0);
+    blank.insertTextInHeaderFooter(0, false, 0, 0, 0, 'footer text');
+    const key = 'Contents/section0.xml',
+      parts = unzipSync(blank.exportHwpx());
+    blank.free();
+    const xml = strFromU8(parts[key]);
+    const line = xml.match(/<hp:lineseg\b[^>]*\/>/)![0];
+    const footer = xml.match(/<hp:ctrl><hp:footer\b[^]*?<\/hp:footer><\/hp:ctrl>/)![0];
+    const para = (literal: string, hard = 0, control = '') =>
+      '<hp:p id="1" paraPrIDRef="0" styleIDRef="0" pageBreak="' +
+      hard +
+      '" columnBreak="0" merged="0"><hp:run charPrIDRef="0"><hp:t>' +
+      literal +
+      '</hp:t>' +
+      control +
+      '</hp:run><hp:linesegarray>' +
+      line +
+      '</hp:linesegarray></hp:p>';
+    const make = (extra: boolean) => {
+      const top = xml.replace(
+        /<hp:linesegarray>[^]*?<\/hp:linesegarray><\/hp:p><\/hs:sec>$/,
+        '<hp:run charPrIDRef="0"><hp:t>AlphaBeta</hp:t></hp:run><hp:linesegarray>' +
+          line +
+          line.replace('textpos="0"', 'textpos="29"').replace('vertpos="0"', 'vertpos="1600"') +
+          '</hp:linesegarray></hp:p>',
+      );
+      const body = extra ? para('Middle') + para('Item', 1) : para('MiddleItem', 0, footer);
+      parts[key] = strToU8(top + body + para('End', 1) + '</hs:sec>');
+      return new HwpDocument(zipSync(parts));
+    };
+    const src = make(false);
+    const read = readFlowLines(src);
+    const inputs = ['AlphaBeta', 'MiddleItem', 'End'].map((text, i) => '<p' + read(0, i) + '>' + text + '</p>');
+    src.free();
+    const el = document.createElement('main');
+    const capture = (type: string) => {
+      el.innerHTML = inputs[0] + '<div></div>' + inputs[1] + inputs[2];
+      el.querySelector('div')!.dataset.sectionPage = JSON.stringify({ breakType: type });
+      return captureFlowLines(el);
+    };
+    const proof = capture('continuous');
+    const page = capture('nextPage');
+    const draft = make(true);
+    const outputs = [];
+    for (const format of ['hwp', 'hwpx'] as const) {
+      const next = restoreFlowLines(HwpDocument, draft, proof, format);
+      const check = new HwpDocument(format === 'hwp' ? next.exportHwp() : next.exportHwpx());
+      const body = strFromU8(unzipSync(check.exportHwpx())[key]);
+      outputs.push([
+        check.pageCount(),
+        check.getTextRange(0, 1, 0, 0xffff),
+        body.includes('footer text'),
+        body.includes('textpos="29"'),
+      ]);
+      check.free();
+      if (next !== draft) next.free();
+    }
+    draft.free();
+    return { body: proof?.map((q) => [q[5], q[6], q[7][2].map((l) => l[0])]), hard: page?.[1][6], outputs };
+  });
+  expect(result.body).toEqual([
+    [9, 0, [0, 5]],
+    [10, 0, [0]],
+    [3, 1, [0]],
+  ]);
+  expect(result.hard).toBe(1);
+  expect(result.outputs).toEqual([
+    [2, 'MiddleItem', true, true],
+    [2, 'MiddleItem', true, true],
+  ]);
+});

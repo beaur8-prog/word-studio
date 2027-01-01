@@ -3781,7 +3781,9 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
           doc.getTextRange(section, para, 0, textLength));
         if (proof) open = open.replace(/>$/, ` ${hwpSourceWrapAttribute}="${escape(JSON.stringify(proof))}">`);
       }
-      if (columnCount === 1 && flowLines && !paragraphControls.length && !positions.length) {
+      if (columnCount === 1 && flowLines && ((!paragraphControls.length && !positions.length) ||
+          (textLength > 0 && paragraphControls.length && paragraphControls.every(item => item.ctrlId === 'head' ||
+            item.ctrlId === 'foot' || (!para && (item.ctrlId === 'secd' || item.ctrlId === 'cold')))))) {
         const lines=flowLines(section,para);
         if (lines) open=open.replace(/^<p\b/,'<p'+lines);
       }
@@ -4135,6 +4137,9 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
         if (/^<(?:table|p)\b/.test(controlHtml)) {
           const inlineProperties = c.ctrlId === 'tbl' ? JSON.parse(doc.getTableProperties(section, para, c.controlIndex)) : undefined;
           const inlineTable = !!inlineProperties?.treatAsChar;
+          const fixedFlowTable = singleGrids && columnCount === 1 && !inlineTable && inlineProperties?.pageBreak === 0 &&
+            inlineProperties.textWrap === 'TopAndBottom' && inlineProperties.horzRelTo === 'Para' &&
+            inlineProperties.vertRelTo === 'Para' && !inlineProperties.horzOffset && !inlineProperties.vertOffset;
           if (inlineTable && inlineProperties.pageBreak === 1 && !hasColumns && !startsNewFlow && paragraphControls.length === 1) {
             const previous = byParagraph.get(globalPara - 1), earlier = byParagraph.get(globalPara - 2);
             const blank = metadata?.paragraphs[`${section}:${para - 1}`];
@@ -4403,9 +4408,9 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
               controlHtml = controlHtml.replace(/^<table\b/, `<table data-hwp-scan-sheet="${sheet.join(' ')}"`);
           }
           if (c.ctrlId === 'tbl' && flowGrids && (columnCount === 1 && controlHtml.includes('data-hwp-table-continuation=') ||
-              inlineTable && (singleGrids && columnCount===1 || (c.props.Height ?? 0) >= 15000 && !fullWidth))) {
+              fixedFlowTable || inlineTable && (singleGrids && columnCount===1 || (c.props.Height ?? 0) >= 15000 && !fullWidth))) {
             const ordinal = paragraphControls.filter(item=>item.ctrlId==='tbl').indexOf(c);
-            const flow = flowGrids(section,para,c.controlIndex,inlineTable ? ordinal : undefined,singleGrids && columnCount===1);
+            const flow = flowGrids(section,para,c.controlIndex,inlineTable || fixedFlowTable ? ordinal : undefined,singleGrids && columnCount===1);
             if (flow) controlHtml=controlHtml.replace(/^<table\b/, '<table data-hwp-flow-grid="'+flow+'"');
           }
           if (c.ctrlId === 'tbl' && columnCount > 1 && columnLines && !columnBalance && !fullWidth &&

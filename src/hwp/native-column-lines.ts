@@ -28,7 +28,10 @@ const fields = [
 const number = (tag: string, field: string) => Number(new RegExp('\\b' + field + '="(-?\\d+)"').exec(tag)?.[1]);
 export const bodyLines = /<hp:linesegarray>(?:<hp:lineseg\b[^>]*\/>\s*)+<\/hp:linesegarray>\s*$/;
 const tabTag = /<hp:tab\b[^>]*\/>/g;
-const textKey = (value: string) => hwpWrapFingerprint(value.replace(/[\u00a0\u2007]/g, ' '));
+// A terminal seal is displayed as "(인)" in the editable document. There
+// are no later line starts to shift when the two UTF-16 units become three.
+const textKey = (value: string) =>
+  hwpWrapFingerprint(value.replace(/\u{F012B}$/u, '(인)').replace(/[\u00a0\u2007]/g, ' '));
 const tableStart = /<hp:tbl\b[^>]*>/;
 const fileName = (section: number) => 'Contents/section' + section + '.xml';
 

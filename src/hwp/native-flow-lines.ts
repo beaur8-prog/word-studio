@@ -14,6 +14,45 @@ function plain(inner: string) {
   // Joining across a control, field or note would change its owner.
   return !/<hp:(?!(?:run|t|tab|fwSpace|nbSpace|lineBreak|linesegarray|lineseg)\b)/.test(inner);
 }
+// A header or footer may be owned by the final run of a body paragraph.
+// It has its own paragraphs and line records. Leave those controls attached
+// to the story writer and count only body text before the first one here.
+function withoutTrailingStories(inner: string) {
+  if (!inner.includes('<hp:ctrl>')) return inner;
+  const controls = elementRanges(inner, 'hp:ctrl');
+  if (!controls.length) return inner;
+  let end = inner.length;
+  for (let i = controls.length - 1; i >= 0; i--) {
+    const c = controls[i];
+    const rest = inner.slice(c.end, end).replace(bodyLines, '');
+    if (!/^<hp:(?:header|footer)\b/.test(c.inner) || rest.replace(/<\/?hp:run\b[^>]*>/g, '')) return inner;
+    end = c.start;
+  }
+  return inner.slice(0, end) + (bodyLines.exec(inner)?.[0] ?? '');
+}
+
+// Word can turn a change of first-page furniture into a section break.
+// An HWP section definition and each leading control occupy eight UTF-16
+// positions, but none of them belongs to the paragraph's visible string.
+function firstBody(inner: string) {
+  if (!inner.includes('<hp:secPr ')) return;
+  const controls = elementRanges(inner, 'hp:ctrl');
+  if (!controls.length || controls.some((c) => !/^<hp:(?:colPr|header|footer)\b/.test(c.inner))) return;
+  const end = controls.at(-1)!.end;
+  const prefix = inner.slice(0, end);
+  let outside = '',
+    at = 0;
+  for (const c of controls) {
+    outside += inner.slice(at, c.start);
+    at = c.end;
+  }
+  const section = /<hp:secPr\b[^>]*>[\s\S]*?<\/hp:secPr>/;
+  if (!section.test(outside) || outside.replace(section, '').replace(/<\/?hp:run\b[^>]*>/g, '')) return;
+  const body = inner.slice(end);
+  if (!plain(body) || !paragraphText(body).trim()) return;
+  return { prefix, body, units: (controls.length + 1) * 8 };
+}
+
 export function readFlowLines(doc: HwpDocument, source = layoutSource(doc)) {
   let bytes = 0;
   const pages = doc.pageCount();
@@ -22,18 +61,29 @@ export function readFlowLines(doc: HwpDocument, source = layoutSource(doc)) {
     const record = source(section, index);
     if (!record) return '';
     const { owner, definitions, size } = record;
-    if (!bodyLines.test(owner.inner) || !plain(owner.inner)) return '';
+    if (!bodyLines.test(owner.inner)) return '';
+    const first = index === 0 && firstBody(owner.inner);
+    const inner = first ? first.body : withoutTrailingStories(owner.inner);
+    if (!plain(inner)) return '';
     const shape = definitions.get(shapeId(owner.open));
     if (!shape) return '';
     const hard = owner.open.includes(' pageBreak="1"') || breakBefore(shape);
+    const line = metrics(inner);
+    if (first) {
+      for (const entry of line[2])
+        if (entry[0]) {
+          if (entry[0] <= first.units) return '';
+          entry[0] -= first.units;
+        }
+    }
     const proof: FlowLine = [
       ...size,
       pages,
       section,
       index,
-      paragraphText(owner.inner).length,
+      paragraphText(inner).length,
       +hard,
-      metrics(owner.inner),
+      line,
       flowShape(shape),
     ];
     const value = JSON.stringify(proof);
@@ -125,32 +175,48 @@ function applyLines(
 ) {
   const owners = elementRanges(source, 'hp:p');
   if (owners.length !== count) return;
+  const first = owners.length ? firstBody(owners[0].inner) : undefined;
+  if (first) owners[0].inner = first.body;
   const matches = matchLines(owners, samples, styles.hard);
   if (matches.size < 2) return;
   const removed: number[] = [];
+  let last = -1;
   let at = 0,
     xml = '';
   for (let i = 0; i < owners.length; i++) {
     const match = matches.get(i);
     if (!match) continue;
     const { proof, to } = match;
+    if (proof[4] <= last) continue;
     const p = owners[i];
     let body = p.inner.replace(bodyLines, '');
     for (let k = i + 1; k <= to; k++) body += owners[k].inner.replace(bodyLines, '');
-    const edited = restoreParagraph(body, proof[7]);
+    const head = i === 0 && first;
+    // Never combine the section carrier with a following paragraph.
+    if (head && to !== i) continue;
+    let edited = restoreParagraph(body, proof[7]);
     if (!edited) continue;
+    if (head) {
+      edited =
+        head.prefix +
+        edited.replace(
+          /(<hp:lineseg\b[^>]*\btextpos=")([1-9]\d*)"/g,
+          (_, tag, position) => tag + (+position + head.units) + '"',
+        );
+    }
     const shape = proof[8];
     const open = styles.apply(p.open, shape[3], shape[4], shape.slice(0, 3), {
-      hard: proof[6],
+      hard: head ? Number(styles.hard(p)) : proof[6],
       kind: shape[5],
       value: shape[6],
     });
     xml += source.slice(at, p.start) + open + edited + '</hp:p>';
+    last = proof[4];
     at = owners[to].end;
     for (let k = i + 1; k <= to; k++) removed.push(k);
     i = to;
   }
-  if (at) return { xml: xml + source.slice(at), change: { section, removed } };
+  if (at) return { xml: xml + source.slice(at), change: { section, removed }, last };
 }
 
 // Use the renderer as well as the XML. Compare what was printed by
@@ -204,10 +270,15 @@ export function restoreFlowLines(
       header = 'Contents/header.xml';
     const styles = editSpacings(strFromU8(files[header]));
     const changes: Change[] = [];
+    // A single original story can be split when the first header changes.
+    // Across generated sections claim each original paragraph at most once,
+    // in order. Never mix samples from separate source sections.
+    const split = doc.getSectionCount() > 1 && samples.every((x) => x[3] === 0);
+    let last = -1;
     for (let s = 0; s < doc.getSectionCount(); s++) {
       const [width, height] = paper(doc, s);
       const valid = samples.filter(
-        (x) => x[3] === s && Math.abs(x[0] - width) <= 12 && Math.abs(x[1] - height) <= 12,
+        (x) => (split ? x[4] > last : x[3] === s) && Math.abs(x[0] - width) <= 12 && Math.abs(x[1] - height) <= 12,
       );
       if (!valid.length || JSON.parse(doc.getColumnDef(s)).columnCount !== 1) continue;
       const key = 'Contents/section' + s + '.xml';
@@ -215,6 +286,7 @@ export function restoreFlowLines(
       if (!result) continue;
       files[key] = strToU8(result.xml);
       changes.push(result.change);
+      last = result.last;
     }
     if (!changes.length) return doc;
     files[header] = strToU8(styles.finish());

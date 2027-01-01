@@ -69,6 +69,8 @@ export type FlowGrid = [
   paragraphs: FlowParagraph[],
   breaks: [row: number, column: number, from: number, to: number][],
   inline?: FlowInline,
+  // A non-splitting block attached to its paragraph rather than inline.
+  paragraphAnchor?: 1,
 ];
 
 const maxLength = 512 * 1024;
@@ -77,7 +79,7 @@ const int = (v: unknown, low = 0, high = 32767) =>
 const count = (v: unknown, limit: number) => Array.isArray(v) && v.length > 0 && v.length <= limit;
 const size = (n: unknown) => int(n, 1, 400000);
 function valid(input: unknown): input is FlowGrid {
-  if (!Array.isArray(input) || (input.length !== 7 && input.length !== 8)) return false;
+  if (!Array.isArray(input) || input.length < 7 || input.length > 9) return false;
   const [width, height, host, tables, cells, paragraphs, breaks, inline] = input;
   if (
     !size(width) ||
@@ -90,7 +92,7 @@ function valid(input: unknown): input is FlowGrid {
     !count(breaks, cells.length)
   )
     return false;
-  if (input.length === 8) {
+  if (input.length >= 8) {
     if (
       !Array.isArray(inline) ||
       (inline.length !== 13 &&
@@ -125,6 +127,16 @@ function valid(input: unknown): input is FlowGrid {
     )
       return false;
   }
+  if (
+    input.length === 9 &&
+    (input[8] !== 1 ||
+      inline.length !== 14 ||
+      tables.length !== 1 ||
+      inline[9][0] > 1 ||
+      tables[0]?.[12] !== 0 ||
+      tables[0]?.[13] !== 0)
+  )
+    return false;
   for (const item of tables) {
     if (
       !Array.isArray(item) ||

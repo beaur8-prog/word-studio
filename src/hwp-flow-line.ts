@@ -140,7 +140,17 @@ export function captureFlowLines(root: HTMLElement) {
     if (!proof[7][1].length && (text.length !== proof[5] || hwpWrapFingerprint(text) !== proof[7][0])) continue;
     // An explicit editor break is part of the document. The print pass
     // below also emits breaks, including between pieces of one paragraph.
-    if (p.previousElementSibling?.matches('[data-page-break],[data-section-page]')) proof[6] = 1;
+    const prior = p.previousElementSibling;
+    if (prior?.hasAttribute('data-page-break')) proof[6] = 1;
+    else if (prior?.hasAttribute('data-section-page')) {
+      // Continuous sections can update the footer halfway down a page.
+      // They do not introduce a physical break before this paragraph.
+      try {
+        if (JSON.parse(prior.getAttribute('data-section-page')!).breakType !== 'continuous') proof[6] = 1;
+      } catch {
+        continue;
+      }
+    }
     if ((total += raw!.length) > 4 * 1024 * 1024) break;
     samples.push(proof);
   }

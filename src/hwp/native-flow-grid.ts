@@ -172,8 +172,20 @@ function inlineInfo(
   for (const [part] of owner.inner.slice(t.start, t.end).matchAll(framePattern)) {
     const pos = head(part, 'pos');
     const mode = splitModes.indexOf(/\bpageBreak="([A-Z]+)"/.exec(part)?.[1] ?? '');
+    const anchored =
+      standalone &&
+      mode === 0 &&
+      pos.includes('treatAsChar="0"') &&
+      pos.includes('vertRelTo="PARA"') &&
+      pos.includes('horzRelTo="PARA"') &&
+      pos.includes('vertAlign="TOP"') &&
+      pos.includes('horzAlign="LEFT"') &&
+      pos.includes('flowWithText="1"') &&
+      pos.includes('allowOverlap="0"') &&
+      integer(pos, 'horzOffset') === 0 &&
+      integer(pos, 'vertOffset') === 0;
     if (
-      !/treatAsChar="1"/.test(pos) ||
+      (!anchored && !/treatAsChar="1"/.test(pos)) ||
       !part.includes('textWrap="TOP_AND_BOTTOM"') ||
       !part.includes('cellSpacing="0"') ||
       mode < 0
@@ -247,7 +259,15 @@ function read(
     return [open, body];
   });
   const info: FlowGrid = [...size, metrics(owner, true), tables, cells, paragraphs, cuts];
-  if (inline) info[7] = inline;
+  if (inline) {
+    info[7] = inline;
+    if (head(grid, 'pos').includes('treatAsChar="0"')) info[8] = 1;
+    else if (
+      tables.length > 1 &&
+      Array.from(grid.matchAll(framePattern)).some((m) => head(m[0], 'pos').includes('treatAsChar="0"'))
+    )
+      return;
+  }
   return packFlowGrid(info);
 }
 
@@ -457,7 +477,7 @@ function restoreFrames(source: string, grid: FlowGrid, overflow: boolean) {
       !stored ||
       stored[0] !== current[0] ||
       stored[1] !== current[1] ||
-      (grid[7] && (grid[7][13] === undefined || (overflow && index === 1))
+      (grid[7] && (grid[7][13] === undefined || grid[8] === 1 || (overflow && index === 1))
         ? stored[2] > grid[0] + 750 || stored[2] < current[2] * 0.4 || stored[2] > current[2] * 2
         : Math.abs(stored[2] - current[2]) > 75 * Math.max(1, current[1]))
     )
@@ -482,7 +502,7 @@ function restoreFrames(source: string, grid: FlowGrid, overflow: boolean) {
         .replace(
           pos,
           attributes(pos, {
-            treatAsChar: 1,
+            treatAsChar: grid[8] === 1 ? 0 : 1,
             affectLSpacing: 0,
             flowWithText: 1,
             allowOverlap: 0,
@@ -531,6 +551,7 @@ function editGrid(inner: string, grid: FlowGrid, styles: ReturnType<typeof editS
       now.slice(0, 4).some((n, k) => n !== record[k]) ||
       (grid[7] &&
       (grid[7][13] === undefined ||
+        grid[8] === 1 ||
         (overflow && (record[3] > 1 || Math.abs(now[4] - record[4]) < record[4] * 0.02)))
         ? record[4] > grid[0] + 750
         : Math.abs(now[4] - record[4]) > 75 * record[3])
@@ -689,6 +710,22 @@ function restoreLine(
         (before + after).replace(bodyLines, '').replace(/<\/?hp:(?:run|t)\b[^>]*>/g, '') !== '')
     )
       return;
+    if (source[8] && inline) {
+      const props = JSON.parse(doc.getTableProperties(section, index, indices[0]));
+      const [box] = JSON.parse(doc.getTableCellBboxes(section, index, indices[0]));
+      if (
+        !box ||
+        Math.abs(box.x * 75 - inline[11]) > 75 ||
+        props.treatAsChar ||
+        props.textWrap !== 'TopAndBottom' ||
+        props.vertRelTo !== 'Para' ||
+        props.vertOffset ||
+        props.allowOverlap ||
+        props.hasCaption ||
+        props.cellSpacing
+      )
+        return;
+    }
     const prior = inline ? 0 : cutDistance(doc, section, index, source, indices[0]);
     if (!Number.isFinite(prior)) return;
     const edited = editGrid(p.inner.slice(t.start, t.end), source, styles);
@@ -835,6 +872,26 @@ function correctedMergedWidth(doc: HwpDocument, check: HwpDocument, touched: Pla
 /** Restore untouched whole grids after all other package rewrites. Always
  * verify the saved format, since the binary writer can paginate differently.
  * Edits and unsupported control arrangements use the live, editable grid. */
+// Before the paste engine guesses widths for columns it sees only in
+// merged cells, compare each actual Word cell against the native frame.
+// A detached table, a moved anchor or resized columns invalidate the proof.
+function ownsParagraphGrid(html: string, start: number, grid: FlowGrid) {
+  const stop = html.indexOf('</table>', start);
+  if (stop < 0 || stop - start > 2_000_000) return false;
+  const table = html.slice(start, stop);
+  const cells = table.match(/<t[dh]\b[^>]*>/g);
+  if (!cells || cells.length !== grid[4].length || table.includes('<table', 1)) return false;
+  return cells.every((tag, index) => {
+    const cell = grid[4][index];
+    const widths = /\bcolwidth="([\d,]+)"/.exec(tag)?.[1].split(',').map(Number);
+    return (
+      widths?.length === cell[3] &&
+      widths.every((w) => w > 0 && w <= 10000) &&
+      Math.abs(widths.reduce((a, b) => a + b) * 75 - cell[4]) <= 75 * cell[3]
+    );
+  });
+}
+
 export function restoreFlowGrids(
   Core: typeof HwpDocument,
   doc: HwpDocument,
@@ -852,11 +909,13 @@ export function restoreFlowGrids(
   try {
     const grids: FlowGrid[] = [];
     let total = 0;
-    for (const [tag] of html.matchAll(/<table\b[^>]*\bdata-hwp-flow-grid="[^"]+"[^>]*>/g)) {
+    for (const match of html.matchAll(/<table\b[^>]*\bdata-hwp-flow-grid="[^"]+"[^>]*>/g)) {
+      const tag = match[0];
       const raw = /\bdata-hwp-flow-grid="([^"]+)"/.exec(tag)?.[1];
       if (!raw || (total += raw.length) > 2300000) continue;
       const grid = parseFlowGrid(raw);
-      if (!grid) continue;
+      if (!grid || (grid[8] && (options.scope !== 'single' || !ownsParagraphGrid(html, match.index!, grid))))
+        continue;
       const inline = grid[7];
       if (options.scope === 'single') {
         if (inline?.[13] !== undefined && (!options.overflowOnly || grid[3].length > 1)) grids.push(grid);
