@@ -1756,9 +1756,11 @@ export async function exportDocx(document: StudioDocument, { interactive = false
         }
         const sourceExactLine = bodyLine && (bodyLine.align === 'column-end' || bodyLine.precisePitch);
         const retainsBodyLine = projectedColumnEnd || !sourceExactLine || paragraph.spacing?.line === Math.round(bodyLine.base * 15);
-        const inlineTableSpaces = node.type === 'paragraph' && node.attrs?.hwpInlineTableSpaces === true &&
+        const tableSpaces = node.attrs?.hwpInlineTableSpaces;
+        const inlineTableSpaces = node.type === 'paragraph' && (tableSpaces === true || tableSpaces === 'after') &&
           paragraph.spacing?.lineRule === LineRuleType.EXACT && paragraph.spacing.line === 2 &&
-          !!node.content?.length && node.content.every(part => part.type === 'text' && /^ +$/.test(part.text ?? ''));
+          !!node.content?.length && node.content.every(part => part.type === 'text' && /^ +$/.test(part.text ?? ''))
+          ? tableSpaces : false;
         const sourceStyle = paragraphStyles.get(node.attrs?.wordParagraphStyle);
         if (sourceStyle) paragraph = { ...paragraph, style: sourceStyle.id };
         const cellLine = activeHwpCellLine(node.attrs);

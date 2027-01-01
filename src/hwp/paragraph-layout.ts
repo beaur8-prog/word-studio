@@ -880,7 +880,7 @@ export function sourceInlineColumnTableIndent(doc: HwpDocument, section: number,
   if (column) return margin;
 }
 
-export type HwpPaintedLine = { y: number; h: number; page: number; charStart?: number; shortLabelInk?: number; tabEnds?: number[] };
+export type HwpPaintedLine = { y: number; h: number; page: number; charStart?: number; shortLabelInk?: number; tabEnds?: number[]; emptyBreak?: { start: number; y: number } };
 type StoredCellLine = { verticalPosition: number; textStart: number; height: number; textHeight: number; spacing: number };
 export const sourceCellBoundsTolerance = .16;
 
@@ -908,6 +908,14 @@ export function sourceLinePitches(doc: HwpDocument, splitCellLines?: Map<string,
       bodyLines.set(key, painted);
     }
     if (!run.text?.trim()) {
+      // Without saved segments the reader can paint a full-width empty
+      // run at the manual break just after a trailing space. Record the
+      // position until we can disambiguate it from real blank lines.
+      if (run.parentParaIdx !== undefined && run.text === '' && run.charStart > 0 && run.w > 0) {
+        const prior = lines.get(key)?.at(-1);
+        if (prior?.page === page && run.y > prior.y)
+          prior.emptyBreak = { start: run.charStart, y: run.y };
+      }
       // The source layer still gives leading spaces a horizontal origin.
       // Keep it separately from the column planner's first visible run.
       if (run.charStart === 0 && Number.isFinite(run.x) &&
@@ -969,6 +977,10 @@ export function sourceLinePitches(doc: HwpDocument, splitCellLines?: Map<string,
           // Empty explicit lines have no painted run. Their combined distance
           // is several line pitches, rather than an enlarged single pitch.
           steps = Math.max(1, text.slice(previous.charStart, line.charStart).filter(char => char === '\n').length);
+          const empty = previous.emptyBreak;
+          if (empty && steps === 1 && line.charStart === empty.start + 1 && text[empty.start] === '\n' &&
+              text[empty.start - 1] === ' ' && empty.y - previous.y >= height * .9 && line.y - empty.y >= height * .7)
+            pitches.set('break-pitch:' + key, empty.y - previous.y);
         } catch { /* Optional text metrics retain the measured fallback. */ }
       }
       const value = distance / steps;

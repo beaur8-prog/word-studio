@@ -71,7 +71,7 @@ function flowAnchor(raw?:string) {
 }
 
 type Grid = { rows: string[][]; allow: boolean; nested: boolean; repeat: boolean; flowing: boolean;
-  left: number; bottom: number; anchored: boolean; skip: boolean; inlineInsets: boolean };
+  left: number; bottom: number; anchored: boolean; skip: boolean; inlineInsets: boolean; tail?: number };
 function tables(html: string) {
   const grids: Grid[] = [], stack: Grid[] = [];
   for (const [tag] of html.matchAll(/<\/?table\b[^>]*>|<t(?:h|d|r)\b[^>]*>/gi)) {
@@ -85,6 +85,7 @@ function tables(html: string) {
       const anchor=flowAnchor(raw&&entities(raw));
       const grid: Grid = { rows: [], allow: false, nested: stack.length > 0, repeat: false, flowing: false,
         anchored: !!anchor,
+        tail: !stack.length && !raw ? Number(/\bdata-export-table-tail="(\d{1,3})"/.exec(tag)?.[1]) || undefined : undefined,
         inlineInsets: !raw && !/data-hwp-(?:table-continuation|centered-borders|native-grid)/.test(tag) &&
           (stack.length > 0 || /data-hwp-inline-table-(?:top|bottom)=/.test(tag)) &&
           /margin-bottom:\s*[\d.]+px/.test(tag),
@@ -212,6 +213,19 @@ export function planTableDesigns(html: string) {
             const paraPrIDRef = inlineCarrier(Math.max(0, plan.bottom - bottom));
             if (paraPrIDRef !== undefined) {
               edits.set(current.carrier.offset, attrs(current.carrier.value, { paraPrIDRef }));
+              // Native inline tables can own trailing text on their last
+              // line. Only join the exact generated space run. Preserve the
+              // run itself, including its character style. No user break,
+              // field, bookmark or additional paragraph may be consumed.
+              if (plan.tail) {
+                const start = m.index! + tag.length;
+                const suffix = /^(<\/hp:run>)<\/hp:p>(<hp:p\b[^>]*>)<hp:run charPrIDRef="\d+"><hp:t>( {1,256})<\/hp:t><\/hp:run><\/hp:p>/.exec(xml.slice(start, start + 1024));
+                if (suffix && suffix[3].length === plan.tail && !/\b(?:columnBreak|pageBreak)="1"/.test(suffix[2])) {
+                  const close = start + suffix[1].length;
+                  edits.set(close, '');
+                  edits.set(close + '</hp:p>'.length, '');
+                }
+              }
               edits.set(current.margin.offset, attrs(current.margin.value, {
                 left:plan.left, right:0, top:plan.nested ? 0 : number(current.margin.value,'top'), bottom,
               }));
@@ -250,7 +264,7 @@ export function planTableDesigns(html: string) {
           edits.set(m.index!, attrs(tag, { borderFillIDRef: id }));
         }
       }
-      if (edits.size) files[path] = strToU8(xml.replace(/<hp:(?:tbl|p|tc|pos|outMargin)\b[^>]*>/g,
+      if (edits.size) files[path] = strToU8(xml.replace(/<\/hp:p>|<hp:(?:tbl|p|tc|pos|outMargin)\b[^>]*>/g,
         (tag, offset) => edits.get(offset) ?? tag).replace(/<hp:linesegarray\b[^>]*>[\s\S]*?<\/hp:linesegarray>/g, ''));
     }
     if (mismatched || stack.length || next !== plans.length) {

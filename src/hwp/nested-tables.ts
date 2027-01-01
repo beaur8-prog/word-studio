@@ -275,7 +275,11 @@ export function nestedTableGeometry(doc: HwpDocument, section: number, paragraph
       // absence from the paint index does not mean its layout is unknown.
       const lines = pitches.get(`lines:${key}`) ?? (final && simple
         ? JSON.parse(doc.getParagraphLineMetrics(section, paragraph, currentJson)).lines.length : undefined);
-      const css = cellParagraphCss(properties, char, { pitch: pitches.get(key), inkHeight: pitches.get(`height:${key}`), final, lines, simple });
+      const firstAdvance = pitches.get('break-pitch:' + key);
+      const pitch = firstAdvance && simple && !c.textDirection && properties.lineSpacingType === 'Percent' &&
+        Math.abs(firstAdvance - physicalLineHeight(properties, char)) <= sourceCellBoundsTolerance
+        ? physicalLineHeight(properties, char) : pitches.get(key);
+      const css = cellParagraphCss(properties, char, { pitch, inkHeight: pitches.get(`height:${key}`), final, lines, simple });
       // A nested form label may gain a line on Windows even though
       // both the stored and painted line count are intact. Measure with
       // the original hanging inset, leaving the paragraph editable.

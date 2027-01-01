@@ -658,12 +658,12 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
         const starts = mixedCells.get(marker.paragraph);
         if (starts && p.hasAttribute(hwpSourceWrapAttribute)) mixed.set(p, starts);
         const storedBodyLine = marker.paragraph.getAttributeNS(hwpBodyLineNamespace, 'bodyLine');
-        const sourceInlineTableSpaces = marker.paragraph.getAttributeNS(hwpBodyLineNamespace, 'inlineTableSpaces') === '1';
-        if (sourceInlineTableSpaces && p.tagName === 'P' && /^ +$/.test(p.textContent ?? '') &&
+        const inlineSpaces = marker.paragraph.getAttributeNS(hwpBodyLineNamespace, 'inlineTableSpaces');
+        if ((inlineSpaces === '1' || inlineSpaces === '2') && p.tagName === 'P' && /^ +$/.test(p.textContent ?? '') &&
             !p.querySelector('br,img,svg,table,[data-docx-tab],[data-note-reference],[data-page-number]')) {
           const spacing = child(properties, 'spacing');
           if (val(spacing, 'lineRule') === 'exact' && val(spacing, 'line') === '2')
-            p.dataset.hwpInlineTableSpaces = 'true';
+            p.dataset.hwpInlineTableSpaces = inlineSpaces === '2' ? 'after' : 'true';
         }
         if (storedBodyLine && storedBodyLine.length < 500) {
           try {

@@ -13,7 +13,7 @@ export class HwpCellParagraph extends Paragraph {
   constructor(options: IParagraphOptions & { wordBreak?: unknown }, private readonly policy?: string, private readonly bodyPolicy?: string,
     private readonly autoSpacing?: { de?: unknown; dn?: unknown }, private readonly textAlignment?: unknown,
     private readonly paragraphReflection?: unknown, private readonly sourceSpaces = false, private readonly sourceWrap?: unknown,
-    private readonly inlineTableSpaces = false,
+    private readonly inlineTableSpaces: boolean | 'after' = false,
     private readonly revisionBreak?: {serial:number;author:string;date:string;deleted:boolean},
     private readonly columnLines?:string, private readonly flowLine?:string) {
     // docx 9.x emits w:wordWrap=0 for its true option and omits false.
@@ -90,7 +90,7 @@ export class HwpCellParagraph extends Paragraph {
         ...(this.policy ? { 'xmlns:wsh': hwpCellLineNamespace, 'wsh:cellLine': this.policy } : {}),
         ...(this.bodyPolicy || this.inlineTableSpaces ? { 'xmlns:wsb': hwpBodyLineNamespace } : {}),
         ...(this.bodyPolicy ? { 'wsb:bodyLine': this.bodyPolicy } : {}),
-        ...(this.inlineTableSpaces ? { 'wsb:inlineTableSpaces': '1' } : {}),
+        ...(this.inlineTableSpaces ? { 'wsb:inlineTableSpaces': this.inlineTableSpaces === 'after' ? '2' : '1' } : {}),
         ...(this.sourceSpaces || this.columnLines || this.flowLine || wrap ? { 'xmlns:wsa': hwpSourceSpacesNamespace } : {}),
         ...(this.sourceSpaces ? { 'wsa:fixed': '1' } : {}),
         ...(this.columnLines ? { 'wsa:columnLines': this.columnLines } : {}),

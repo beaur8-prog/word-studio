@@ -52,6 +52,25 @@ import { measuredSplitTableGaps, type SplitTableGap } from './export-table-gap';
 import { recordCellStrokes, captureNativeTables } from './table-design';
 import { measuredEmptyTableRows, type EmptyTableRows } from './export-empty-table-rows';
 
+// The standalone Word paragraph represents trailing spaces on one native
+// inline-object line. Rejoin only the measured tail, using this section's
+// actual column width, not the size of the document's first sheet.
+function measureInlineTableTails(content: Element) {
+  for (const p of content.querySelectorAll<HTMLElement>('table[data-hwp-inline-table-top] + p[data-hwp-inline-table-spaces="after"]')) {
+    const table = p.previousElementSibling as HTMLTableElement;
+    const text = p.textContent || '';
+    if (!/^ {1,256}$/.test(text) || p.closest('td,th') || Math.round((cssPixels(p.style.lineHeight) ?? 0) * 15) !== 2 ||
+        p.querySelector('br,img,svg,a,[data-document-field],[data-note-reference],[data-docx-tab]')) continue;
+    // One terminal separator does not print. A longer run can wrap if
+    // there is insufficient room for its half-em spaces beside the grid.
+    const right = Math.min(content.getBoundingClientRect().right, p.parentElement!.getBoundingClientRect().right);
+    const available = right - table.getBoundingClientRect().right;
+    const size = parseFloat(getComputedStyle(p).fontSize);
+    if (text.length === 1 || text.length * size / 2 <= available)
+      table.dataset.exportTableTail = String(text.length);
+  }
+}
+
 async function renderedBody(root: HTMLElement, doc: StudioDocument, checkpoint?: LayoutCheckpoint) {
   // HTML does not carry editor CSS. Resolve the document defaults and heading
   // appearance before handing it to a parser that understands inline styles.
@@ -1120,6 +1139,7 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
         const centered = Math.abs(x * 2 + bounds.width - paper.width) < .3 && Math.abs(y * 2 + bounds.height - paper.height) < .3;
         box.setAttribute(nativeBoxAnchor, `${x} ${y} ${Number(centered)}`);
       }
+      if (content) measureInlineTableTails(content);
       const terminalTable = content?.lastElementChild;
       if (content && terminalTable instanceof HTMLTableElement) markHwpNativeCompactRow(terminalTable, content);
       if (content) clearHwpSingleCellLineProjection(content);
@@ -1176,6 +1196,7 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
     const anchors = [...root.querySelectorAll<HTMLElement>('[data-document-textbox]')].map(box =>
       [box.dataset.documentTextbox, box.getAttribute(nativeBoxAnchor)] as const);
     const tableProofs = [...root.querySelectorAll<HTMLTableElement>('table')].map(table => ({
+      tail: table.dataset.exportTableTail,
       anchor: table.hasAttribute(nativeContinuedTableAttribute) ? table.dataset.tableAnchor : undefined,
       flow: table.dataset.exportFlowGrid ? table.dataset.hwpTableContinuation || table.dataset.hwpFlowGrid : undefined,
       source: table.hasAttribute(nativeOverhangOriginAttribute) ? table.dataset.hwpTableContinuation : undefined,
@@ -1195,7 +1216,9 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
     }
     const tables = root.querySelectorAll<HTMLTableElement>('table');
     if (tables.length === tableProofs.length) tables.forEach((table, index) => {
-      const { anchor, source, flow } = tableProofs[index];
+      const { anchor, source, flow, tail } = tableProofs[index];
+      if (tail && Number(tail) > 0 && Number(tail) <= 256 && table.nextElementSibling?.matches('p[data-hwp-inline-table-spaces="after"]') &&
+          table.nextElementSibling.textContent === ' '.repeat(Number(tail))) table.dataset.exportTableTail = tail;
       if (flow && (table.dataset.hwpTableContinuation || table.dataset.hwpFlowGrid) === flow) table.dataset.exportFlowGrid = 'true';
       if (anchor && table.dataset.tableAnchor === anchor) table.setAttribute(nativeContinuedTableAttribute, '');
       if (source && table.dataset.hwpTableContinuation === source) table.setAttribute(nativeOverhangOriginAttribute, 'true');

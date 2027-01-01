@@ -1898,6 +1898,16 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
           // may still require the full final-line advance.
           simple: !/<(?:img|table)\b|<!--\s*rhwp:(?!\s*셀 안 PageHide\b)/i.test(text),
         };
+        // Honor a manual break after a space even if the native line
+        // API lacks stored segments and says this is a one-line cell.
+        // Do not bake the extra empty paint run into the line spacing.
+        const firstAdvance = pitches.get('break-pitch:' + key);
+        if (firstAdvance && cellLineOptions.simple && cellLineOptions.lines === 1 && !c.textDirection &&
+            /<br\b/i.test(text) && properties.lineSpacingType === 'Percent' &&
+            Math.abs(firstAdvance - physicalLineHeight(properties, char)) <= sourceCellBoundsTolerance) {
+          cellLineOptions.pitch = physicalLineHeight(properties, char);
+          cellLineOptions.lines = pitches.get('lines:' + key) ?? 2;
+        }
         // A tall inline image can set the first baseline advance. It does
         // not set the leading for the remaining text-only lines.
         if (pitch && cellLineOptions.lines > 1 && !c.textDirection && /<img\b/i.test(text) &&
@@ -3951,7 +3961,7 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
       const onlyWhitespace = (html: string) => !/<(?:br|img|table|svg)\b|data-(?:note-reference|page-number|symbol-font)/i.test(html) &&
         !entities(html.replace(/<[^>]*>/g, '')).trim();
       let cursor = 0, content = '', contentBytes = 0, lastInlineTable = false, firstBodyControl = true;
-      let pictureTableSpacesShareSourceLine = false;
+      let tableSpacesShareSourceLine = false;
       let tableFollowingHost: number | undefined;
       let hostOnPriorPage: ReturnType<typeof sourceHostOnPriorPage>;
       let inlineTail: { piece: number; line: number; width: number; left: number; available: number; wrapping: boolean; right: number; top?: number; bottom: number } | undefined;
@@ -4449,14 +4459,13 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
           if (fullWidth) { append('</div>'); openColumns(); }
           content = ''; contentBytes = 0;
           lastInlineTable = inlineTable;
-          pictureTableSpacesShareSourceLine = inlineTable && paragraphControls.length === 1 &&
-            controlHtml.includes('data-word-text-alignment="top"') &&
-            /^ +$/.test(doc.getTextRange(section, para, 0, 0xffffffff)) &&
+          tableSpacesShareSourceLine = inlineTable && paragraphControls.length === 1 &&
+            pos === 0 && /^ {1,256}$/.test(doc.getTextRange(section, para, 0, 0xffffffff)) &&
             JSON.parse(doc.getLineInfo(section, para, 0)).lineCount === 1;
         } else {
           appendInline(controlHtml.replace(/<img /g, '<img data-inline-image="true" '));
           lastInlineTable = false;
-          pictureTableSpacesShareSourceLine = false;
+          tableSpacesShareSourceLine = false;
         }
       }
       appendInline(inline(range(cursor, 0xffffffff)));
@@ -4557,9 +4566,9 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
         if (clearance && !properties.spacingAfter && !startsNewFlow && !lastInlineTable && !textLength)
           open = cssStyle(open, `margin-bottom:${clearance}px;`);
         if (lastInlineTable && onlyWhitespace(content)) {
-          open = pictureTableSpacesShareSourceLine && /^ +$/.test(entities(content.replace(/<[^>]*>/g, '')))
+          open = tableSpacesShareSourceLine && /^ +$/.test(entities(content.replace(/<[^>]*>/g, '')))
             ? cssStyle(open, 'line-height:0.1pt;margin-top:0px;margin-bottom:0px;')
-              .replace(/>$/, ' data-hwp-inline-table-spaces="true">')
+              .replace(/>$/, ' data-hwp-inline-table-spaces="after">')
             : cssStyle(open, 'line-height:0.1px;margin-top:0px;');
         }
         else if (onlyFloating(content))

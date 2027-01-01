@@ -271,7 +271,7 @@ function layoutStoredMixedPair(paragraph: HTMLElement, line: HwpBodyLine) {
 /** Static print/measurement DOM only. The editor uses decorations below, so
  * neither wrapping spans nor measured line boundaries enter the document. */
 export function layoutHwpBodyLines(root: HTMLElement, paintSourcePairs = false) {
-  for (const p of root.querySelectorAll<HTMLElement>('p[data-hwp-inline-table-spaces="true"]')) {
+  for (const p of root.querySelectorAll<HTMLElement>('p[data-hwp-inline-table-spaces="true"],p[data-hwp-inline-table-spaces="after"]')) {
     p.toggleAttribute('data-hwp-inline-table-spaces-layout', /^ +$/.test(p.textContent ?? ''));
   }
   for (const p of root.matches('[data-hwp-body-line]') ? [root] : root.querySelectorAll<HTMLElement>('[data-hwp-body-line]')) {
@@ -914,8 +914,9 @@ export const HwpBodyLineMetrics = Extension.create({
     },
   } }, { types: ['paragraph'], attributes: {
     hwpInlineTableSpaces: { default: false,
-      parseHTML: el => el.dataset.hwpInlineTableSpaces === 'true',
-      renderHTML: attrs => attrs.hwpInlineTableSpaces ? { 'data-hwp-inline-table-spaces': 'true' } : {},
+      parseHTML: el => el.dataset.hwpInlineTableSpaces === 'after' ? 'after' : el.dataset.hwpInlineTableSpaces === 'true',
+      renderHTML: attrs => attrs.hwpInlineTableSpaces
+        ? { 'data-hwp-inline-table-spaces': attrs.hwpInlineTableSpaces === 'after' ? 'after' : 'true' } : {},
     },
   } }],
   addProseMirrorPlugins: () => [new Plugin({
