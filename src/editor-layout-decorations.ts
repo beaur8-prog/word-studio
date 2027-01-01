@@ -1,3 +1,4 @@
+import { layoutTextBoxes } from './textbox-frame';
 import { TextSelection, type PluginKey } from '@tiptap/pm/state';
 import type { DecorationSet, EditorView } from '@tiptap/pm/view';
 
@@ -18,4 +19,10 @@ export function dispatchLayoutDecorations(view: EditorView, key: PluginKey, deco
     }
   }
   view.dispatch(tr);
+  // A new line strut or a page gap moves zero-height paragraph anchors.
+  // Layout plugins often dispatch inside requestAnimationFrame. Waiting for
+  // the next frame then exposes the old offset on the new paragraph for one
+  // paint. Realign only documents that actually contain floating text boxes.
+  if (!view.composing && view.dom.isConnected && view.dom.querySelector('.document-textbox[data-textbox-position="floating"]'))
+    layoutTextBoxes(view.dom);
 }
