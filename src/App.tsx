@@ -4,6 +4,7 @@ import { visibleEditorPages } from './editor-visible-pages';
 import { layoutTextBoxes } from './textbox-frame';
 import { layoutFurnitureImages, storyExtraSpace, updateUniformTablePageBody } from './furniture-layout';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ReferencesDialog } from './ReferencesDialog';
 import { DocumentCompare } from './DocumentCompare';
 import { GitCompare } from 'lucide-react';
 import { ReviewChanges, setTracking } from './ReviewChanges';
@@ -419,7 +420,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     [saved, setSaved] = useState("새 문서"),
     [toast, setToast] = useState(""),
     [modal, setModal] = useState<
-      "new" | "link" | "fonts" | "compare" | "review" | "section" | "header" | "comment" | "stats" | "about" | "keys" | Conversion | null
+      "new" | "link" | "fonts" | "compare" | "review" | "references" | "section" | "header" | "comment" | "stats" | "about" | "keys" | Conversion | null
     >(null),
     [modalValue, setModalValue] = useState(""),
     [linkError, setLinkError] = useState(false),
@@ -1566,6 +1567,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       { name: '밑줄', hint: 'Ctrl+U', icon: Underline, action: () => editor.chain().focus().toggleUnderline().run() },
       { name: '줄 간격', hint: '홈', terms: '단락', icon: ListCollapse, action: () => goToTool('홈', '줄 간격', true) },
       { name: '표 삽입', hint: '삽입', icon: Table2, action: () => goToTool('삽입', '표', true) },
+      { name: '목차·참조', hint:'삽입', terms:'캡션 각주 미주 상호 참조 갱신 번호 F9', icon:ListChecks, action:()=>setModal('references') },
       { name: '문서 비교', hint:'검토', terms:'대조 차이 diff', icon:GitCompare, action:()=>setModal('compare') },
       { name: '변경 검토', hint:'검토', terms:'이력 삽입 삭제 수락 거절', icon:ListChecks, action:()=>setModal('review') },
       { name: '변경 내용 추적', hint:'검토', terms:'기록 이력', icon:FilePenLine, action:()=>setTracking(editor,!wordTrackRevisions) },
@@ -2089,6 +2091,8 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                 />
               </Group>
               <Group label="링크">
+                <Tool label="목차·참조" title="목차, 캡션, 상호 참조, 각주 및 미주" icon={<ListChecks size={26}/>}
+                  disabled={readOnly} onClick={()=>setModal('references')}/>
                 <Tool
                   label="링크"
                   icon={<Link size={26} />}
@@ -3038,6 +3042,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                   {
                     new: "새 문서",
                     link: "링크 삽입",
+                    references: "목차 및 참조",
                     compare: "두 문서 비교",
                     review: "변경 검토",
                     fonts: "누락 글꼴 확인 및 치환",
@@ -3166,6 +3171,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                 </div>
               </>
             )}
+            {modal==='references' && <ReferencesDialog editor={editor} page={page} notify={notify} close={()=>setModal(null)}/>}
             {modal === 'compare' && <DocumentCompare snapshot={()=>currentRef.current} close={()=>setModal(null)}/>}
             {modal === 'review' && <ReviewChanges editor={editor} readOnly={readOnly} close={()=>setModal(null)}/>}
             {modal === 'fonts' && <FontPanel audit={fonts} page={page} editor={editor} readOnly={readOnly}

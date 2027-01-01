@@ -1,3 +1,4 @@
+import { extractWordContents, parseReference, referenceAttribute, tocAttribute } from './reference-data';
 import { inlineWordRevisions, deletedTextAttribute, deletionAttribute, insertionAttribute, deletionPieces } from './revision-data';
 import { activeHwpWordSpace, hwpWordSpace, hwpWordSpaceAttribute, hwpWordSpaceNamespace, quarterEmSpaceFace } from './hwp-word-space';
 import { columnEndRuns } from './hwp-column-runs';
@@ -168,9 +169,20 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
     fragment.append(start, end);
     return fragment;
   };
-  for (const p of all(body, 'p')) {
+  const contents = extractWordContents(body,W);
+  for (const p of [...all(body,'hyperlink'),...all(body,'p')]) {
     let field: Element[] = [], depth = 0;
     const replace = (elements: Element[], instruction: string) => {
+      const reference=parseReference(instruction);
+      if (reference) {
+        const result=elements.flatMap(el=>all(el,'t'));
+        const display=result.map(el=>el.textContent).join('');
+        if(display.length>8000)return;
+        const run=result[0]?.parentElement;
+        const name='ws_marker_'+sequence;
+        markers.set(name,{kind:'reference',id:reference.code,parts:[display],style:run?format.run(run):''});
+        elements[0].before(bookmark(name));elements.forEach(el=>el.remove());return;
+      }
       const pageField = instruction.trim().match(/^(PAGE|NUMPAGES)\b/i);
       if (pageField) {
         const name = `ws_marker_${sequence}`; markers.set(name, { kind: 'pageField', id: pageField[1].toUpperCase() });
@@ -501,6 +513,8 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
           const reflection = readWordReflection(wordChild(wordChild(marker.paragraph, 'pPr'), 'rPr'));
           if (reflection) p.setAttribute(wordParagraphReflectionAttribute, reflection);
         }
+        const toc=contents.get(marker.paragraph);
+        if (toc) p.setAttribute(tocAttribute,toc);
         p.dataset.wordParagraphStyle = format.paragraphStyle(marker.paragraph);
         p.dataset.wordParagraphStyleName = format.paragraphStyleName(marker.paragraph);
         const outline = format.outlineLevel(marker.paragraph);
@@ -837,6 +851,10 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
             const span = document.createElement('span'); span.dataset.wordOverlap = JSON.stringify(marker.parts);
             span.style.cssText = marker.style || ''; span.textContent = marker.parts!.join('');
             item.replaceWith(span); continue;
+          }
+          if(marker.kind==='reference') {
+            const span=document.createElement('span');span.setAttribute(referenceAttribute,marker.id!);
+            span.style.cssText=marker.style||'';span.textContent=marker.parts![0];item.replaceWith(span);continue;
           }
           if (marker.kind === 'pageField') {
             const span = document.createElement('span'); span.dataset.pageNumber = marker.id; span.textContent = '1'; item.replaceWith(span); continue;

@@ -1,3 +1,4 @@
+import { parseReference, referenceAttribute } from './reference-data';
 import { layoutHwpReservedHeader } from './hwp-reserved-header';
 import { layoutHwpMergedTails } from './hwp-row-reserve';
 import { layoutTallCellBreaks } from './hwp-tall-cell-lines';
@@ -1168,6 +1169,24 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
     }
     for (const story of changedStories) layoutStoryTabs(story);
     for (const field of host.querySelectorAll<HTMLElement>('[data-page-number="PAGE"]')) field.textContent = field.closest<HTMLElement>('.print-page')!.dataset.printedNumber!;
+    const pageRefs=host.querySelectorAll<HTMLElement>('[data-word-reference^="PAGEREF "]');
+    if(pageRefs.length){
+      const locations=new Map<string,string>();
+      for(const anchor of host.querySelectorAll<HTMLElement>('[data-docx-bookmark]')){
+        const printed=anchor.closest<HTMLElement>('.print-page')?.dataset.printedNumber;
+        if(printed)locations.set(anchor.dataset.docxBookmark!,printed);
+      }
+      const changed=new Set<HTMLElement>();
+      for(const field of pageRefs){
+        const value=locations.get(parseReference(field.getAttribute(referenceAttribute))?.target||'');
+        if (value && value!==field.textContent){
+          field.textContent=value;
+          const paragraph=field.closest<HTMLElement>('p');
+          if(paragraph?.parentElement && paragraph.querySelector('[data-docx-tab]'))changed.add(paragraph.parentElement);
+        }
+      }
+      for(const parent of changed)layoutTabs(parent);
+    }
     // Named @page rules affect output paper, not screen measurement. Publish
     // them once so every new sheet does not invalidate the live editor's styles.
     style.textContent = [...new Set(pageStyles)].join('\n');

@@ -113,7 +113,7 @@ export function paragraphStyleReader(doc: HwpDocument) {
         const spacing = 'line-height:' + height + 'pt;margin-top:' + (props.spacingBefore || 0) / 2 +
           'px;margin-bottom:' + (props.spacingAfter || 0) / 2 + 'px;';
         attrs += ' data-word-line-rule="exact" data-exact-line-height="true"';
-        open = open.replace(/style="([^"]*)"/, (_, css) => 'style="' + css + ';' + spacing + '"');
+        open = open.replace(/(?<=\s)style="([^"]*)"/, (_, css) => 'style="' + css + ';' + spacing + '"');
       }
     }
     return '<' + tag + attrs + open.slice(2) + content + '</' + tag + '>';

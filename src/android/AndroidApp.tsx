@@ -8,6 +8,7 @@ import { version } from '../../package.json';
 import { editorExtensions, parseDocumentHtml } from '../extensions';
 import { TableRowResize } from '../table-row-resize';
 import { selectContextCell } from '../table-format';
+import { ReferencesDialog } from '../ReferencesDialog';
 import { DocumentCompare } from '../DocumentCompare';
 import { ReviewChanges, setTracking } from '../ReviewChanges';
 import { useDocumentFonts, FontPanel, FontNotice } from '../DocumentFonts';
@@ -46,7 +47,7 @@ const blank = (): StudioDocument => ({ id: crypto.randomUUID(), format: 'word-st
 const androidEditorExtensions = editorExtensions.map(extension => extension.name === 'tableRowResize'
   ? TableRowResize.extend({ addProseMirrorPlugins() { return []; } }) : extension);
 
-type Panel = 'menu' | 'compare' | 'review' | 'fonts' | 'find' | 'pages' | 'view' | 'share' | 'table' | 'recent' | 'leave' | null;
+type Panel = 'references' | 'menu' | 'compare' | 'review' | 'fonts' | 'find' | 'pages' | 'view' | 'share' | 'table' | 'recent' | 'leave' | null;
 
 export default function AndroidApp() {
   const [documentState, setDocumentState] = useState(blank);
@@ -505,14 +506,16 @@ export default function AndroidApp() {
       tabletFileBusy.current = false;
       resumeIncoming();
     }}/>}
-    {panel && <Sheet title={panel === 'compare' ? '두 문서 비교' : panel === 'review' ? '변경 검토' : panel === 'fonts' ? '누락 글꼴 확인 및 치환' : panel === 'menu' ? '문서 메뉴' : panel === 'find' ? '문서에서 찾기' : panel === 'pages' ? '쪽 이동' : panel === 'view' ? '보기 설정' : panel === 'share' ? '공유·사본 저장' : panel === 'table' ? '표 도구' : panel === 'recent' ? '최근 문서·복구본' : '변경 내용 보관'} onClose={() => setPanel(null)}>
+    {panel && <Sheet title={panel === 'references'?'목차 및 참조':panel === 'compare' ? '두 문서 비교' : panel === 'review' ? '변경 검토' : panel === 'fonts' ? '누락 글꼴 확인 및 치환' : panel === 'menu' ? '문서 메뉴' : panel === 'find' ? '문서에서 찾기' : panel === 'pages' ? '쪽 이동' : panel === 'view' ? '보기 설정' : panel === 'share' ? '공유·사본 저장' : panel === 'table' ? '표 도구' : panel === 'recent' ? '최근 문서·복구본' : '변경 내용 보관'} onClose={() => setPanel(null)}>
       {message && <p role="status">{message}</p>}
+      {panel==='references' && <ReferencesDialog editor={editor} page={documentState.page} notify={setMessage} close={()=>setPanel(null)}/>}
       {panel === 'compare' && <DocumentCompare snapshot={snapshot} close={()=>setPanel(null)}/>}
       {panel === 'review' && <ReviewChanges editor={editor} readOnly={!editing || !!operation || !!tabletSource} close={()=>setPanel(null)}/>}
       {panel === 'fonts' && <FontPanel editor={editor} page={documentState.page} audit={fonts} notify={setMessage}
         close={()=>setPanel(null)} readOnly={!editing || !!operation || !!tabletSource}/>}
       {panel === 'menu' && <><button onClick={openFile}>다른 파일 열기</button><button onClick={newDocument}>새 문서</button>
         <button onClick={() => setPanel('recent')}>최근 문서·복구본</button>
+        {opened && editing && !tabletSource && <button onClick={()=>setPanel('references')}>목차·참조</button>}
         {opened && <button onClick={()=>setPanel('compare')}>문서 비교</button>}
         {opened && !tabletSource && <><button onClick={()=>setPanel('review')}>변경 검토</button>
           {editing && <button aria-pressed={!!documentMetadata.getState(editor.state)?.wordTrackRevisions}

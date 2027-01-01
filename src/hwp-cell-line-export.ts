@@ -1,3 +1,4 @@
+import { wordLayoutOptions } from './word-trailing-spaces';
 import { withoutEditorReflow } from './editor-layout-task';
 import { generateHTML } from '@tiptap/core';
 import type { JSONContent } from '@tiptap/core';
@@ -62,8 +63,11 @@ export async function measureHwpExportLayout(doc: StudioDocument, interactive = 
   const rasterCells = new WeakMap<JSONContent, { width: number; height: number; paragraphOffset: number }>();
   const runTracking = new WeakMap<JSONContent, number>();
   const questionPairs = new WeakSet<JSONContent>();
-  const result = { heights, positionedPairs, rasterCells, runTracking, questionPairs };
+  const pageReferences=new Map<string,string>();
+  let hasPageReferences=false;
+  const result = { heights, positionedPairs, rasterCells, runTracking, questionPairs, pageReferences };
   const walk = (node: JSONContent) => {
+    if(node.type==='referenceField' && /^PAGEREF /i.test(node.attrs?.code))hasPageReferences=true;
     const body = activeHwpBodyLine(node.attrs);
     if (activeHwpCellLine(node.attrs) || body?.terminalPage || body?.terminalColumn || body?.questionPair || body?.columnFit) nodes.push(node);
     if (node.type === 'table' && tableAnchor(node.attrs?.tableAnchor)?.overlay) tables.push(node);
@@ -72,7 +76,7 @@ export async function measureHwpExportLayout(doc: StudioDocument, interactive = 
     node.content?.forEach(walk);
   };
   walk(doc.content);
-  if (!nodes.length && !tables.length && !pairs.length && !filledCells.length) return result;
+  if (!nodes.length && !tables.length && !pairs.length && !filledCells.length && !hasPageReferences) return result;
   const root = document.createElement('div'); root.innerHTML = generateHTML(doc.content, editorExtensions);
   const paragraphs = [...root.querySelectorAll<HTMLElement>('[data-hwp-cell-line], [data-hwp-body-line^="8 "], [data-hwp-body-line^="15 "], [data-hwp-body-line^="16 "], [data-hwp-body-line^="17 "]')];
   if (paragraphs.length !== nodes.length) return result;
@@ -95,8 +99,13 @@ export async function measureHwpExportLayout(doc: StudioDocument, interactive = 
   return withoutEditorReflow(async () => {
     // Menu-driven DOCX saves use the same row-group checkpoints as live
     // print. The detached tree stays intact when the renderer yields.
-    const layout = await createPrintLayout(root.innerHTML, doc.page, undefined, undefined, { paintHwpCellLines: false, interactive });
+    const layout = await createPrintLayout(root.innerHTML, doc.page, undefined, undefined, {
+      ...(hasPageReferences ? wordLayoutOptions(doc):{}),paintHwpCellLines:false,interactive });
     try {
+      if(hasPageReferences)for(const anchor of layout.element.querySelectorAll<HTMLElement>('[data-docx-bookmark]')){
+        const printed=anchor.closest<HTMLElement>('.print-page')?.dataset.printedNumber;
+        if(printed)pageReferences.set(anchor.dataset.docxBookmark!,printed);
+      }
       const fragments = new Map<number, HTMLElement[]>();
       for (const cell of layout.element.querySelectorAll<HTMLElement>('[data-hwp-export-raster-cell]')) {
         const index = Number(cell.dataset.hwpExportRasterCell), entries = fragments.get(index) ?? [];

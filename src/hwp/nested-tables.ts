@@ -231,7 +231,7 @@ export function nestedTableGeometry(doc: HwpDocument, section: number, paragraph
     try { diagonal = hwpCellDiagonals(doc, JSON.parse(doc.getTableCellBboxesByPath(section, paragraph, json))); }
     catch { /* A drawing without verified geometry stays unpainted. */ }
   }
-  const style = (tag: string, css: string) => tag.includes('style="') ? tag.replace(/style="([^"]*)"/, (_, old) => `style="${old};${css}"`) : tag.replace(/>$/, ` style="${css}">`);
+  const style = (tag: string, css: string) => /\sstyle="/.test(tag) ? tag.replace(/(?<=\s)style="([^"]*)"/, (_, old) => `style="${old};${css}"`) : tag.replace(/>$/, ` style="${css}">`);
   return html.replace(/<\/?(?:table|tr|td|p)\b[^>]*>/g, (tag, offset: number) => {
     if (/^<table\b/.test(tag)) {
       depth++;

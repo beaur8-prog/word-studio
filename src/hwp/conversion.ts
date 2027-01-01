@@ -1,3 +1,4 @@
+import { parseReference } from '../reference-data';
 import { sourceTabbedColumnTail } from '../hwp-tabbed-column-tail';
 import { clippedShadowGroup, restoreTextFrame } from './inline-group-bounds';
 import { sourceMergedTailHeight } from './source-merge-tail';
@@ -125,7 +126,7 @@ type PageDef = { width: number; height: number; landscape: boolean; marginTop: n
 const mm = (value: number) => Math.round(value * 25.4 / 7200 * 100) / 100;
 const hu = (value: number) => Math.round(value * 7200 / 25.4);
 const px = (value: number) => Math.round(value / 75 * 100) / 100;
-const cssStyle = (tag: string, css: string) => tag.includes('style="') ? tag.replace(/style="([^"]*)"/, (_, old) => `style="${old};${css}"`) : tag.replace(/>$/, ` style="${css}">`);
+const cssStyle = (tag: string, css: string) => /\sstyle="/.test(tag) ? tag.replace(/(?<=\s)style="([^"]*)"/, (_, old) => `style="${old};${css}"`) : tag.replace(/>$/, ` style="${css}">`);
 
 
 function tableGeometry(doc: HwpDocument, section: number, para: number, control: number, paragraphControls: Control[], html: string, pitches: Map<string, number>, splitCellLines: Map<string, HwpPaintedLine[]>, nextPageBreak: boolean, whiteFills: ReadonlySet<number>, tabs?: (cell: number, paragraph: number) => string, hwpxFontSpace?: readonly boolean[], rasterFills?: Readonly<Record<number, HwpCellRasterPicture>>, fixedSpaces?: (cell: number, p: number) => readonly number[] | undefined, paired = false, windowsMetrics = false, measureFlow = false): string {
@@ -1467,7 +1468,7 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
       }
     }
   }
-  const style = (tag: string, css: string) => tag.includes('style="') ? tag.replace(/style="([^"]*)"/, (_, old) => `style="${old}${css}"`) : tag.replace(/>$/, ` style="${css}">`);
+  const style = (tag: string, css: string) => /\sstyle="/.test(tag) ? tag.replace(/(?<=\s)style="([^"]*)"/, (_, old) => `style="${old}${css}"`) : tag.replace(/>$/, ` style="${css}">`);
   if (centerBorders === 'continuation' && declaredCellBreak && tableProperties.repeatHeader &&
       !tableProperties.hasCaption && !tableProperties.cellSpacing && tableProperties.restrictInPage && !tableProperties.allowOverlap) {
     for (const [row, cellsInRow] of cellsByRow) {
@@ -3750,6 +3751,15 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
           if (field?.fieldId) {
             const entries = equationMetadata().get(wrapKey)!.controls;
             const end = entries[entries.indexOf(field) + 1];
+            if(field.referenceName && end?.kind==='fieldEnd' && end.fieldId===field.fieldId && end.offset>pos && end.offset<=textLength){
+              const display=doc.getTextRange(section,para,pos,end.offset-pos);
+              const reference=parseReference('PAGEREF '+field.referenceName+' \\h');
+              if(reference && /^\d{1,8}$/.test(display)){
+                appendInline('<span data-word-reference="'+escape(reference.code)+'">'+display+'</span>');
+                cursor=end.offset;
+                continue;
+              }
+            }
             if (field.fieldType === 'HYPERLINK' && end?.kind === 'fieldEnd' && end.fieldId === field.fieldId && end.offset > pos && end.offset <= textLength) {
               const url = doc.getTextRange(section, para, pos, end.offset - pos);
               const label = inline(range(pos, end.offset));
@@ -3800,7 +3810,11 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
         }
         if (c.ctrlId === 'atno') {
           const ordinal = paragraphControls.filter(c => c.ctrlId === 'atno').indexOf(c);
-          const type = equationMetadata().get(`${section}:${para}`)?.controls.filter(c => c.kind === 'autoNum')[ordinal]?.numberType;
+          const numeral=equationMetadata().get(wrapKey)?.controls.filter(c=>c.kind==='autoNum')[ordinal];
+          const type=numeral?.numberType;
+          const sequence = type==='PICTURE'?'그림':type==='TABLE'?'표':type==='EQUATION'?'수식':undefined;
+          if(sequence && numeral?.number && Number.isInteger(numeral.number) && numeral.number>0)
+            controlHtml='<span data-word-reference="SEQ '+sequence+' \\* ARABIC">'+numeral.number+'</span>';
           if (type === 'PAGE' || type === 'TOTAL_PAGE') controlHtml = `<span data-page-number="${type === 'PAGE' ? 'PAGE' : 'NUMPAGES'}">1</span>`;
         }
         if (c.ctrlId === 'gso') {
@@ -4413,7 +4427,7 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
   });
   // A paragraph's CSS strut otherwise inherits Word's 11pt font even when every
   // HWP run is 9pt, inflating line-height percentages throughout long tables.
-  html = html.replace(/<p\b([^>]*?)style="([^"]*)"([^>]*)>(\s*<span (?:data-hwp-source-tracking="[^"]*" )?style="([^"]*)">)/g, (_, before: string, css: string, after: string, span: string, runCss: string) => {
+  html = html.replace(/<p\b([^>]*?\s)style="([^"]*)"([^>]*)>(\s*<span (?:data-hwp-source-tracking="[^"]*" )?style="([^"]*)">)/g, (_, before: string, css: string, after: string, span: string, runCss: string) => {
     const font = ['font-size', 'font-family'].map(key => runCss.match(new RegExp(`(?:^|;)${key}:([^;]+)`))?.[0]).filter(Boolean).join(';');
     return `<p${before}style="${css}${font};"${after}>${span}`;
   });

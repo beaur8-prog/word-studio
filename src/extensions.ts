@@ -33,6 +33,7 @@ import { HwpBodyLineMetrics } from './hwp-body-line-metrics';
 import { WordOverlap } from './word-overlap';
 import { Insertion, DeletedText } from './revisions';
 import { DocumentBookmark } from './document-anchors';
+import { ReferenceField } from './reference-fields';
 import { NoteReference, DocumentNote, DocumentField, ColumnGroup, SectionContent } from './document-stories';
 import { DocumentSymbol } from './document-symbols';
 import { ColumnLayout } from './column-layout';
@@ -155,7 +156,7 @@ export const editorExtensions = [
     // These containers already have an editable end. A synthetic paragraph
     // after a full final table/column otherwise creates an extra blank page.
     // The gap cursor can insert a following paragraph when the user types.
-    trailingNode: { notAfter: ['columnGroup', 'sectionContent', 'table'] },
+    trailingNode: { notAfter: ['columnGroup', 'sectionContent', 'table', 'documentNote'] },
   }),
   Underline.extend({ parseHTML() { return [...(this.parent?.() || []), { style: 'text-decoration-line', consuming: false, getAttrs: value => String(value).includes('underline') ? {} : false }]; } }),
   Strike.extend({ parseHTML() { return [...(this.parent?.() || []), { style: 'text-decoration-line', consuming: false, getAttrs: value => String(value).includes('line-through') ? {} : false }]; } }),
@@ -177,7 +178,7 @@ export const editorExtensions = [
   InlineImage, DocumentDrawingAnchor,
   DocumentTab,
   DocumentBookmark, Insertion, DeletedText,
-  NoteReference, DocumentNote, DocumentField, ColumnGroup, SectionContent,
+  ReferenceField, NoteReference, DocumentNote, DocumentField, ColumnGroup, SectionContent,
   DocumentSymbol,
   WordOverlap,
   HwpBoxedDigit,

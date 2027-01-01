@@ -121,7 +121,7 @@ export function sanitizeImportedHtml(source: string): {
       "data-word-row-rule", "data-word-row-split",
       "data-row-split", "data-cell-split",
       "data-word-overlap", hwpBoxedDigitAttribute,
-      "data-docx-bookmark", "id", "data-word-insertion", "data-word-deletion", "data-word-deleted-text",
+      "data-docx-bookmark", "data-word-reference", "data-word-toc", "id", "data-word-insertion", "data-word-deletion", "data-word-deleted-text",
       "data-list-id", "data-list-level", "data-list-format", "data-list-pattern", "data-list-label", "data-list-suffix", "data-list-font", "data-list-start",
       "data-document-note", "data-note-reference", "data-note-kind", "data-note-label",
       hwpFootnoteLayoutAttribute, hwpFootnoteMarkAttribute, "data-page-number",

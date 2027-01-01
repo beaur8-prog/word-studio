@@ -1,3 +1,4 @@
+import { markContents, restoreHancomReferences } from './reference-bridge';
 import { nativeOverhangOriginAttribute } from '../hwp-table-continuation';
 import { clearHwpSingleCellLineProjection } from '../hwp-source-cell-lines';
 import { hwpCenteredCellLabelsAttribute, hwpNativeCompactRowAttribute, markHwpNativeCompactRow } from '../hwp-centered-cell-labels';
@@ -147,7 +148,7 @@ async function renderedBody(root: HTMLElement, doc: StudioDocument, checkpoint?:
     // original Unicode character from the DOM serialization instead.
     // Single quotes also keep font family names readable to its CSS reader.
     const html = root.innerHTML.replaceAll('&nbsp;', '\u00a0')
-      .replace(/style="([^"]*)"/g, (_, css: string) => `style="${css.replace(/&quot;/g, "'")}"`) || '<p></p>';
+      .replace(/(?<=\s)style="([^"]*)"/g, (_, css: string) => `style="${css.replace(/&quot;/g, "'")}"`) || '<p></p>';
     const cells = emptyCells && emptyCellText ? { text: emptyCellText, count: emptyCells } : undefined;
     return { html, ...textBoxes, emptyParagraphs: emptyCount || cells ? { text: emptyText, count: emptyCount, cells } : undefined };
   } finally { root.remove(); }
@@ -711,6 +712,7 @@ export function importEditableHwp(source: EditableHwp, name: string): StudioDocu
       placeSectionFrames(root, root, pages, 'hwp');
     }
   }
+  restoreHancomReferences(root);
   const content = parseDocumentHtml(root.innerHTML);
   return { format: 'word-studio', version: 1, id: crypto.randomUUID(), title: name.replace(/\.(hwp|hwpx)$/i, ''),
     ...(hasJustifiedManualBreak(content) ? { wordDoNotExpandShiftReturn: true } : {}),
@@ -856,6 +858,7 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
   warn('[data-image-floating]', '떠 있는 그림은 현재 인쇄 위치를 용지 기준 좌표로 저장합니다. 원래 문단·단에 연결된 이동 규칙은 바뀝니다.');
   if ([...root.querySelectorAll<HTMLElement>('[data-image-floating]')].some(el => { const g = imageFloating(el.dataset.imageFloating); return g?.polygon || g?.wrap?.type === 2 || g?.wrap?.type === 4; })) warnings.push('그림 윤곽을 따르는 감싸기는 사각형 감싸기로 저장합니다. 표시된 그림과 쪽 위치는 유지합니다.');
   warn('[data-hwp-boxed-digit]', '네모 숫자는 한글로 저장할 때 숫자 텍스트로 유지됩니다. 네모 서식은 DOCX 또는 백업으로 보관하세요.');
+  warn('[data-word-reference],[data-word-toc]', '목차와 캡션은 편집 가능한 문구로, 연결 가능한 쪽 참조는 한글 참조로 저장합니다. 한글에서 자동 갱신되지 않는 번호가 있을 수 있습니다.');
   warn('[data-word-overlap]', '겹쳐 쓰기와 특수 문자는 표시된 텍스트로 저장합니다.');
   warn('table', '표의 병합과 내용은 저장하지만 복잡한 셀 너비·테두리·쪽 나눔은 달라질 수 있습니다.');
   if (doc.comments.length) warnings.push(`검토 메모 ${doc.comments.length}개는 한글 파일에 저장되지 않습니다. Word Studio 백업을 함께 보관하세요.`);
@@ -961,6 +964,7 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
     }
     root.innerHTML = pages.join('');
     logicalTables.restore(root, warnings);
+    markContents(root);
     root.querySelectorAll('[data-flow-widget]').forEach(widget => widget.remove());
     unwrapHwpCellPrefixes(root);
     clearHwpNestedCellFaceProjection(root);

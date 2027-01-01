@@ -5,3 +5,10 @@
 .section-setup .section-check { display: flex; align-items: center; }
 .section-setup [role=alert] { margin: 0; color: #a32e25; }
 @media(max-width:410px){ .section-pair {grid-template-columns:1fr;} }
+.reference-setup :is(label,select,textarea){min-width:0;max-width:100%}
+.reference-setup textarea{resize:vertical;font:inherit;padding:8px;border:1px solid var(--line,#ced5df);border-radius:5px}
+.reference-setup p{line-height:1.6;margin:0}
+.ProseMirror [data-word-reference]{cursor:default}
+.ProseMirror [data-word-reference^="PAGEREF "],.ProseMirror [data-word-reference^="REF "]{cursor:pointer}
+.ProseMirror [data-word-reference]:is(:hover,.ProseMirror-selectednode){background:rgba(53,114,205,.13);border-radius:2px}
+@media print{.ProseMirror [data-word-reference]:is(:hover,.ProseMirror-selectednode){background:none}}

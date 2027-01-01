@@ -12,7 +12,7 @@ import { restoreHwpFixedSpaces } from './fixed-spaces';
 export type CellPath = { controlIndex: number; cellIndex: number; cellParaIndex: number }[];
 type Equation = { script: string; fontSize: number; color: number; width: number; height: number };
 type PageReference = { target: string; start: number; end: number };
-export type SerializedControl = { offset: number; kind: string; numberType?: string; emptyHeader?: boolean; binaryItem?: string; textFlow?: string; noteId?: string; noteLabel?: string; bookmarkName?: string; fieldType?: string; fieldId?: string; boxedDigit?: string; circledNumber?: string; fieldArgument?: string };
+export type SerializedControl = { offset: number; kind: string; numberType?: string; number?: number; referenceName?: string; emptyHeader?: boolean; binaryItem?: string; textFlow?: string; noteId?: string; noteLabel?: string; bookmarkName?: string; fieldType?: string; fieldId?: string; boxedDigit?: string; circledNumber?: string; fieldArgument?: string };
 export type SerializedTablePolicy = { pageBreak: 'NONE' | 'TABLE' | 'CELL'; repeatHeader: boolean; treatAsChar?: boolean; outerLeft?: number };
 type CellContent = { equations: Equation[]; controls: SerializedControl[]; breaks: number[]; pageReference?: PageReference; fixedSpaces?: number[]; tabStops?: DocumentTabStop[]; tablePolicies?: (SerializedTablePolicy | undefined)[] };
 type Paragraph = { key: string; tables: number; cell: boolean; offset: number; tabRef: string; width: number; tabCell?: Cell };
@@ -241,7 +241,7 @@ export function cellContents(doc: HwpDocument, files = serializedParts(doc)): Ma
       if (parent?.control?.kind === 'header' && ['rect', 'line', 'pic', 'ellipse', 'polygon', 'container', 'tbl', 'equation', 'ole', 'autoNum', 'fieldBegin'].includes(name)) parent.control.emptyHeader = false;
       if (parent?.paragraph && ((parent.name === 'run' && !['t', 'ctrl'].includes(name)) || parent.name === 'ctrl')) {
         const control: SerializedControl = { offset: parent.paragraph.offset, kind: name };
-        if (name === 'autoNum') control.numberType = attr('numType');
+        if (name === 'autoNum') {control.numberType = attr('numType'); control.number=Number(attr('num'));}
         if (name === 'header') control.emptyHeader = true;
         if (name === 'pic') control.textFlow = attr('textFlow');
         if (name === 'ole') control.binaryItem = attr('binaryItemIDRef');
@@ -280,6 +280,10 @@ export function cellContents(doc: HwpDocument, files = serializedParts(doc)): Ma
     if (name) destinations.set(name, (destinations.get(name) ?? 0) + 1);
   }
   for (const [key, value] of result) {
+    for(const control of value.controls)if(control.kind==='fieldBegin' && control.fieldType==='CROSSREF'){
+      const name=/^\?([^;\u0000-\u001f]{1,100});6;0;1;0;$/.exec(control.fieldArgument||'')?.[1];
+      if(name && destinations.get(name)===1)control.referenceName=name;
+    }
     const [begin, end] = value.controls;
     if (!key.includes('/c') || value.controls.length !== 2 || begin.kind !== 'fieldBegin' ||
         begin.fieldType !== 'CROSSREF' || end.kind !== 'fieldEnd' || !begin.fieldId ||

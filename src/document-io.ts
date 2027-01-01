@@ -1,3 +1,4 @@
+import { parseReference, parseTocInstruction, tocInfo } from './reference-data';
 import { readRevision, type RevisionInfo } from './revision-data';
 import { appendStoryRule } from './docx-story-rule';
 import { parseStoryRule, storyRuleAttribute } from './word-story-rule';
@@ -146,7 +147,7 @@ const MAX_FILE_BYTES = documentLimits.documentFileBytes;
 export function documentFileLimit(extension: string | undefined): number {
   return extension === 'wordstudio' ? documentLimits.studioDocumentBytes : extension === 'html' || extension === 'htm' ? documentLimits.hwpEditableHtmlBytes : MAX_FILE_BYTES;
 }
-const INLINE = new Set(["text", "deletedText", "hardBreak", "inlineImage", "documentTab", "wordOverlap", "hwpBoxedDigit", "documentBookmark", "noteReference", "documentField", "documentSymbol", "documentDrawingAnchor"]);
+const INLINE = new Set(["text", "deletedText", "hardBreak", "inlineImage", "documentTab", "wordOverlap", "hwpBoxedDigit", "documentBookmark", "noteReference", "referenceField", "documentField", "documentSymbol", "documentDrawingAnchor"]);
 const BLOCKS = new Set([
   "paragraph",
   "heading",
@@ -395,6 +396,8 @@ export function validateDocument(input: unknown): StudioDocument {
     if (attrs?.hwpCellLine != null && !parseHwpCellLine(attrs.hwpCellLine)) fail('한글 셀의 줄 간격 정보가 올바르지 않습니다.');
     if (type === 'documentSymbol' && (!boundedString(attrs?.font, 100) || !attrs?.font || !/^\d{1,5}$/.test(String(attrs?.code)) || !finite(Number(attrs?.code), 0, 65535) || !boundedString(attrs?.glyph, 100))) fail('기호 글자가 올바르지 않습니다.');
     if (type === 'documentBookmark' && (!boundedString(attrs?.name, 1000) || !attrs?.name)) fail('책갈피 이름이 올바르지 않습니다.');
+    if (type === 'referenceField' && (!parseReference(attrs?.code) || !boundedString(attrs?.display,8000)))fail('참조 필드가 올바르지 않습니다.');
+    if (attrs?.wordToc!=null && (type!=='paragraph' || !tocInfo(attrs.wordToc)))fail('목차 형식이 올바르지 않습니다.');
     if (type === 'documentField' && !['PAGE','NUMPAGES'].includes(String(attrs?.kind))) fail('페이지 필드가 올바르지 않습니다.');
     if ((type === 'documentNote' || type === 'noteReference') && (!boundedString(attrs?.id, 128) || !attrs?.id || !['footnote','endnote'].includes(String(attrs?.kind)) || !boundedString(attrs?.label, 100))) fail('각주·미주 정보가 올바르지 않습니다.');
     if (attrs?.hwpFootnoteLayout != null && (type !== 'documentNote' || attrs.kind !== 'footnote' ||
@@ -523,7 +526,7 @@ export function validateDocument(input: unknown): StudioDocument {
       "wordOverlap",
       "hwpBoxedDigit",
       "documentBookmark",
-      "noteReference", "documentField",
+      "noteReference", "referenceField", "documentField",
       "documentSymbol",
     ].includes(type);
     if (value.content !== undefined && (!Array.isArray(value.content) || leaf))
@@ -777,8 +780,8 @@ async function readDocxPage(
 // Only these codes have matching editable nodes and an export path. A cached
 // result (for example a date or a mail-merge name) is not the field itself.
 function hasUnsupportedField(doc: Document) {
-  const supported = (code: string) => /^(?:PAGE|NUMPAGES)$/i.test(code.trim()) || overlapInstruction(code).length > 0;
-  if (elements(doc, 'fldSimple').some(el => !supported(attr(el, 'instr') ?? ''))) return true;
+  const supported = (code: string) => /^(?:PAGE|NUMPAGES)$/i.test(code.trim()) || !!parseReference(code) || !!parseTocInstruction(code) || overlapInstruction(code).length > 0;
+  if (elements(doc, 'fldSimple').some(el => parseTocInstruction(attr(el,'instr')) || !supported(attr(el, 'instr') ?? ''))) return true;
   // Word can split a complex instruction across several runs.
   let code: string | undefined;
   for (const el of doc.querySelectorAll('*|fldChar, *|instrText')) {
@@ -1112,6 +1115,16 @@ class DocumentTextRun extends TextRun {
   }
 }
 
+// A multi-paragraph field needs one outer begin/separate/end triplet.
+// Preserve cached entries even in readers that do not evaluate a TOC.
+class TocControl extends TextRun {
+  constructor(private readonly kind:'begin'|'separate'|'end'|'instruction',private readonly value=''){super('');}
+  prepForXml():ReturnType<TextRun['prepForXml']> {
+    if(this.kind==='instruction')return {'w:r':[{'w:instrText':[{_attr:{'xml:space':'preserve'}},' '+this.value+' ']}]};
+    return {'w:r':[{'w:fldChar':[{_attr:{'w:fldCharType':this.kind}}]}]};
+  }
+}
+
 // Keep ordinary run formatting (including explicit zero spacing and extended
 // script fonts) inside the native OOXML revision instead of retyping plain text.
 class ReviewedText extends TextRun {
@@ -1408,7 +1421,7 @@ function rebaseHeaderFields(page: PageSettings): PageSettings {
 export async function exportDocx(document: StudioDocument, { interactive = false }: { interactive?: boolean } = {}): Promise<Blob> {
   validateDocument(document);
   checkWordText(document);
-  const { heights: cellLineHeights, positionedPairs, rasterCells, runTracking, questionPairs } = await measureHwpExportLayout(document, interactive);
+  const { heights: cellLineHeights, positionedPairs, rasterCells, runTracking, questionPairs, pageReferences } = await measureHwpExportLayout(document, interactive);
   const page = document.page;
   const geometries = new Map<string, ImageGeometryRecord>();
   const [portraitWidth, portraitHeight] = paperSize(page);
@@ -1436,7 +1449,16 @@ export async function exportDocx(document: StudioDocument, { interactive = false
     }
   };
   const listStarts = new Map<string, Map<number, number>>();
+  const startsOfContents=new WeakMap<JSONContent,string>(), endsOfContents=new WeakSet<JSONContent>();
   const scan = (node: JSONContent) => {
+    node.content?.forEach((child,index,list)=>{
+      const descriptor=child.attrs?.wordToc;
+      if(!descriptor)return;
+      const info=tocInfo(descriptor);
+      if(!info)return;
+      if(list[index-1]?.attrs?.wordToc!==descriptor)startsOfContents.set(child,info.code);
+      if(list[index+1]?.attrs?.wordToc!==descriptor)endsOfContents.add(child);
+    });
     if (node.type === 'orderedList') {
       const item = node.content?.[0]?.attrs;
       if (item?.wordListId) {
@@ -1547,6 +1569,14 @@ export async function exportDocx(document: StudioDocument, { interactive = false
       // The actual picture run below becomes the one standard inline group.
       else if(node.type==='documentDrawingAnchor')continue;
       else if (node.type === 'documentBookmark') runs.push(new Bookmark({ id: bookmarkName(String(node.attrs?.name || '')), children: [] }));
+      else if (node.type==='referenceField'){
+        const ref=parseReference(node.attrs?.code)!;
+        const name=ref.kind==='SEQ'?ref.target:bookmarkName(ref.target);
+        const field=new SimpleField([ref.kind,name,ref.switches].filter(Boolean).join(' '));
+        const display=ref.kind==='PAGEREF'?pageReferences.get(ref.target)??node.attrs?.display:node.attrs?.display;
+        field.addChildElement(new TextRun({...defaults,...runOptions(node),text:display}));
+        runs.push(field);
+      }
       else if (node.type === 'documentField') runs.push(new TextRun({ ...defaults, children: [node.attrs?.kind === 'NUMPAGES' ? PageNumber.TOTAL_PAGES : PageNumber.CURRENT] }));
       else if (node.type === 'documentSymbol') runs.push(new SymbolRun({ ...defaults, ...runOptions(node), symbolfont: String(node.attrs?.font || 'Symbol'), char: Number(node.attrs?.code).toString(16).padStart(4, '0') }));
       else if (node.type === 'noteReference') {
@@ -1702,6 +1732,9 @@ export async function exportDocx(document: StudioDocument, { interactive = false
           ...(wordHeadingMarks(node.attrs?.wordHeadingMarks) ? { bold: false, italics: false, strike: false,
             underline: { type: UnderlineType.NONE } } : {}),
         });
+        const toc=startsOfContents.get(node);
+        if(toc)runs.unshift(new TocControl('begin'),new TocControl('instruction',toc),new TocControl('separate'));
+        if(endsOfContents.has(node))runs.push(new TocControl('end'));
         if (context.cellRaster?.anchor === node) runs.unshift(context.cellRaster.run);
         output.push(
           new HwpCellParagraph({
@@ -2287,6 +2320,14 @@ export async function exportDocx(document: StudioDocument, { interactive = false
         if (!bookmarkNames.has(attr(start, 'name') || '')) continue;
         const end = ends.get(attr(start, 'id'));
         if (!end || start.nextElementSibling !== end || start.parentElement?.localName !== 'p') continue;
+        const anchor=attr(start,'name')||'';
+        if(/^WSH_[a-f0-9]{32}$/.test(anchor)){
+          start.parentElement.append(end);changed=true;continue;
+        }
+        if(/^WSC_[a-f0-9]{32}$/.test(anchor)){
+          const seq=Array.from(start.parentElement.children).find(c=>c.localName==='fldSimple' && parseReference(attr(c,'instr'))?.kind==='SEQ');
+          if(seq){seq.after(end);changed=true;continue;}
+        }
         let next = end.nextElementSibling;
         while (next && ['bookmarkStart', 'bookmarkEnd', 'commentRangeStart', 'commentRangeEnd'].includes(next.localName)) next = next.nextElementSibling;
         if (!next || !['r', 'hyperlink'].includes(next.localName)) continue;
