@@ -1707,3 +1707,28 @@ test('a single page folio only gives up leading witnessed below the HWP footer b
   const protectedLine = line + '<p id="end"></p>';
   assert.equal(fitPageNumberFooter(protectedLine, source, 15.1), protectedLine);
 });
+
+test('only a stored full-sheet HWPX object line can replace the missing page constraint for dissimilar paired grids', async () => {
+  const { hwpSideBySideTableAnchor } = await setup;
+  const positions = [42, 213].map((x, i) => ({ type: 'table', page: 1, x, y: 32, w: 150, h: i ? 494 : 490 }));
+  const props = { treatAsChar: true, restrictInPage: false, vertRelTo: 'Para', vertAlign: 'Top',
+    horzRelTo: 'Para', horzAlign: 'Left', textWrap: 'TopAndBottom', outerTop: 150, outerBottom: 150 };
+  const from = (format, height, inline = true, changes = {}) => hwpSideBySideTableAnchor({
+    getSourceFormat: () => format,
+    getPageInfo: () => JSON.stringify({ columns: [{}], bodyLeft: 40, bodyRight: 385, marginTop: 20,
+      marginHeader: 10, footerArea: { y: 570 } }),
+    getParagraphLineMetrics: () => JSON.stringify({ stored: true, controlCount: 2, tables: [{ inline: true }, { inline }],
+      lines: [{ width: 345, verticalPosition: 0, height }] }),
+    getTableProperties: () => JSON.stringify({ ...props, ...changes }),
+    getTableDimensions: () => JSON.stringify({ rowCount: 2, colCount: 2, cellCount: 4 }),
+    getTableCellBboxes: (_s, _p, c) => JSON.stringify(Array.from({length: 4}, (_, i) => ({
+      cellIdx: i, pageIndex: 1, x: positions[c].x + 75 * (i % 2), y: 32 + positions[c].h / 2 * Math.floor(i / 2),
+      w: 75, h: positions[c].h / 2,
+    }))),
+  }, 0, 1, [0, 1], positions);
+  assert.equal(from('hwpx', 498)?.right, 21);
+  assert.equal(from('hwpx', 490), undefined);
+  assert.equal(from('hwp', 498), undefined);
+  assert.equal(from('hwpx', 498, false), undefined);
+  assert.equal(from('hwpx', 498, true, { allowOverlap: true }), undefined);
+});

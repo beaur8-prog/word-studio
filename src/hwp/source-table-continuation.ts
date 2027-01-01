@@ -488,7 +488,7 @@ export function sourceFirstTableOverhang(doc: HwpDocument, section: number, para
     const host = JSON.parse(doc.getParaPropertiesAt(section, paragraph));
     const defaultHostOrigin = heads.length === fingerprints.length && !style.treatAsChar && !style.hasCaption &&
       style.horzRelTo === 'Column' && style.horzAlign === 'Left' && style.horzOffset === 0 && style.outerLeft === 283 &&
-      style.textWrap === 'TopAndBottom' && style.restrictInPage && !style.allowOverlap &&
+      style.textWrap === 'TopAndBottom' && (style.restrictInPage || doc.getSourceFormat?.() === 'hwpx') && !style.allowOverlap &&
       Math.abs(shapes[0].x - paper.bodyLeft - style.outerLeft / 75) <= tolerance &&
       host.marginLeft === 0 && host.marginRight === 0 && host.indent === 0 &&
       doc.getParagraphLength(section, paragraph) === 0 &&

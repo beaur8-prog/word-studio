@@ -607,8 +607,10 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
     tableProperties.vertAlign === 'Top' && tableProperties.textWrap === 'TopAndBottom' &&
     dims.colCount >= 2 && dims.colCount <= 6
     ? sourceTableContinuation(doc, section, para, control, dims.rowCount, cells, pageBoxes) : undefined;
+  // HWPX may not return the binary restrictInPage bit. Still require
+  // the painted first cut, both partial cell heads and a single owner.
   const firstTableOverhang = !firstTableFragment && declaredCellBreak && tableProperties.repeatHeader &&
-    tableProperties.restrictInPage && !tableProperties.allowOverlap && !tableProperties.hasCaption &&
+    (tableProperties.restrictInPage || doc.getSourceFormat?.() === 'hwpx') && !tableProperties.allowOverlap && !tableProperties.hasCaption &&
     tableProperties.textWrap === 'TopAndBottom' && tableProperties.vertRelTo === 'Para' &&
     tableProperties.vertAlign === 'Top' && tableProperties.horzRelTo === 'Column' && tableProperties.horzAlign === 'Left' &&
     dims.colCount >= 2 && dims.colCount <= 6
@@ -3553,12 +3555,13 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
       let relatedTableLayout: string | undefined;
       let sideBySideAnchor: ReturnType<typeof hwpSideBySideTableAnchor>;
       const pair = paragraphControls.filter(c => c.ctrlId !== 'secd' && c.ctrlId !== 'cold');
-      if (para > 0 && !noteStory && !hasColumns && !startsNewFlow && !stories &&
+      if (para > 0 && !noteStory && !hasColumns && !stories &&
+        (!startsNewFlow || (pageStart && !structure?.columns && !structure?.columnBreak)) &&
         paragraphControls.length === 2 && paragraphControls.every(c => c.ctrlId === 'tbl') &&
         !doc.getTextRange(section, para, 0, 0xffffffff).trim()) {
         const previous = byParagraph.get(globalPara - 1);
         const [left, right] = paragraphControls.map(c => controlPosition(section, para, c.controlIndex));
-        if (previous?.length === 1 && previous[0].ctrlId === 'tbl' && left && right &&
+        if (!startsNewFlow && previous?.length === 1 && previous[0].ctrlId === 'tbl' && left && right &&
           !doc.getTextRange(section, para - 1, 0, 0xffffffff).trim()) {
           relatedTableLayout = sourceRelatedTableLayout(doc, section, para, previous[0].controlIndex,
             [paragraphControls[0].controlIndex, paragraphControls[1].controlIndex], [left, right], splitCellLines);

@@ -20,6 +20,9 @@ export type FlowTable = [
   innerBottom: number,
   x: number,
   y: number,
+  // Empty host of a floating continued grid. Older measurements
+  // recorded the frame but did not include these paragraph lengths.
+  ...host: [] | [indent: number, left: number, right: number, before: number, after: number],
 ];
 export type FlowCell = [
   row: number,
@@ -110,7 +113,12 @@ function valid(input: unknown): input is FlowGrid {
   for (const item of tables) {
     if (
       !Array.isArray(item) ||
-      item.length !== 14 ||
+      (item.length !== 14 &&
+        (item.length !== 19 ||
+          item !== tables[0] ||
+          inline !== undefined ||
+          item.slice(14, 17).some((n) => !int(n, -width, width)) ||
+          item.slice(17).some((n) => !int(n, 0, height)))) ||
       !int(item[0], 1, 4096) ||
       !int(item[1], 1, 512) ||
       !size(item[2]) ||

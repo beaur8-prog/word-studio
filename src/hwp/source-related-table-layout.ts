@@ -1,4 +1,5 @@
 import type { HwpDocument } from '@rhwp/core';
+import { hwpxFullHeightPair } from './table-position';
 import {
   hwpRelatedParagraphToken, hwpRelatedTableToken, parseHwpRelatedTableLayout, type HwpRelatedTableLayout,
 } from '../hwp-related-table-layout';
@@ -27,12 +28,12 @@ function readCellParagraphs(doc: HwpDocument, address: [number, number, number, 
     doc.getTextInCellByPath(section, paragraph, JSON.stringify([{ controlIndex, cellIndex, cellParaIndex: i }]), 0, 0xffffffff));
 }
 
-function inlineTableProof(doc: HwpDocument, section: number, paragraph: number, control: number, position: Position) {
+function inlineTableProof(doc: HwpDocument, section: number, paragraph: number, control: number, position: Position, fullLine: boolean) {
   const address = [section, paragraph, control] as const;
   const properties = JSON.parse(doc.getTableProperties(...address));
   const dims = JSON.parse(doc.getTableDimensions(...address));
   if (position.type !== 'table' || !properties.treatAsChar || properties.pageBreak !== 2 || properties.hasCaption ||
-    properties.allowOverlap || !properties.restrictInPage || properties.cellSpacing || properties.textWrap !== 'TopAndBottom' ||
+    properties.allowOverlap || (!properties.restrictInPage && !fullLine) || properties.cellSpacing || properties.textWrap !== 'TopAndBottom' ||
     properties.vertRelTo !== 'Para' || properties.vertAlign !== 'Top' || properties.horzRelTo !== 'Para' ||
     dims.colCount !== 1 || dims.rowCount !== dims.cellCount || dims.rowCount < 1 || dims.rowCount > 48) return;
   const boxes = JSON.parse(doc.getTableCellBboxes(...address)) as Box[];
@@ -57,9 +58,10 @@ export function sourceRelatedTableLayout(doc: HwpDocument, section: number, para
     const height = paper.bottom - paper.top, width = paper.right - paper.left;
     if (paper.columns !== 1 || !positions.every(pos => pos.x >= paper.left && pos.x + pos.w <= paper.right &&
       pos.y >= paper.top && pos.y - paper.top <= 6 && pos.h >= height * .8 && pos.y + pos.h <= paper.bottom + tolerance)) return;
+    const fullLine = hwpxFullHeightPair(doc, section, paragraph, controls, positions);
     const pair = controls.map((control, i) => {
       const position = positions[i];
-      const proof = inlineTableProof(doc, section, paragraph, control, position);
+      const proof = inlineTableProof(doc, section, paragraph, control, position, fullLine);
       return proof && { ...proof, left: round(position.x - paper.left), width: round(position.w) };
     });
     if (!pair[0] || !pair[1]) return;
@@ -69,7 +71,7 @@ export function sourceRelatedTableLayout(doc: HwpDocument, section: number, para
     const previous = JSON.parse(doc.getTableProperties(...prior));
     if (dims.colCount !== 2 || dims.rowCount < 3 || dims.rowCount > 2000 || dims.cellCount > dims.rowCount * 2 ||
       previous.treatAsChar || previous.pageBreak !== 2 || previous.hasCaption || previous.allowOverlap ||
-      !previous.restrictInPage || previous.cellSpacing || previous.textWrap !== 'TopAndBottom') return;
+      (!previous.restrictInPage && !fullLine) || previous.cellSpacing || previous.textWrap !== 'TopAndBottom') return;
     const boxes = JSON.parse(doc.getTableCellBboxes(...prior)) as Box[];
     if (Math.max(...boxes.map(box => box.pageIndex)) !== left.page - 1) return;
     const byRow = new Map<number, Box[]>();

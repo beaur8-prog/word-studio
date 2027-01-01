@@ -40,6 +40,8 @@ test('bounded grid measurements contain numeric geometry and text keys only', ()
     ]),
     untrusted([...example.slice(0, 5), [[['<hp:t>content</hp:t>', [], []], 0, 0]], example[6]]),
     untrusted([1e9, ...example.slice(1)]),
+    untrusted([...example.slice(0, 3), [[...example[3][0], 0, 400000, 0, 0, 0]], ...example.slice(4)]),
+    untrusted([...example.slice(0, 3), [[...example[3][0], 0, 0, 0, -1, 0]], ...example.slice(4)]),
   ])
     expect(parseFlowGrid(bad)).toBeUndefined();
 });
@@ -142,9 +144,15 @@ test('native grid recovery checks every cell and never reuses line starts for ed
       if (input !== output) output.free();
       input.free();
     }
-    return { cases, paragraphs: lines[5].length, cells: lines[4].length, pages: lines[6][0][3] + 1 };
+    return {
+      cases,
+      host: lines[3][0].slice(14),
+      paragraphs: lines[5].length,
+      cells: lines[4].length,
+      pages: lines[6][0][3] + 1,
+    };
   }, template.toString('base64'));
-  expect(result).toEqual({ cases: [true, false], paragraphs: 50, cells: 50, pages: 4 });
+  expect(result).toEqual({ cases: [true, false], host: [0, 0, 0, 0, 0], paragraphs: 50, cells: 50, pages: 4 });
 });
 
 test('side-by-side tall tables share the original line in either format, with a live separator and cell edit veto', async ({
@@ -189,6 +197,22 @@ test('side-by-side tall tables share the original line in either format, with a 
       zip.file(key, xml.replace(grid, '').replace('</hs:sec>', body + '</hs:sec>'));
       return new HwpDocument(await zip.generateAsync({ type: 'uint8array' }));
     };
+    // An explicit empty footer clears inheritance at a section boundary.
+    // Only an empty story may be ignored in the line measurement.
+    const footer =
+      '<hp:ctrl><hp:footer id="42" applyPageType="EVEN"><hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="BOTTOM" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="3035" hasTextRef="0" hasNumRef="0"><hp:p id="72" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"></hp:p></hp:subList></hp:footer></hp:ctrl>';
+    const inline = left + blank + right;
+    const empty = await get(run(footer + inline, lines));
+    const present = await get(
+      run(footer.replace('</hp:p>', '<hp:run charPrIDRef="0"><hp:t>NOTE</hp:t></hp:run></hp:p>') + inline, lines),
+    );
+    const control = (doc: typeof empty) =>
+      JSON.parse(doc.getPageControlLayout(0)).controls.find((x: any) => x.type === 'table' && !x.headerFooter)
+        ?.controlIdx;
+    if (!readFlowGrids(empty)(0, 1, control(empty), 0) || readFlowGrids(present)(0, 1, control(present), 0))
+      throw Error('footer presence changed the body grid classification');
+    empty.free();
+    present.free();
     const source = await get(run(left + blank + right, lines));
     const read = readFlowGrids(source);
     const proofs = [read(0, 1, 0, 0), read(0, 1, 1, 1)];

@@ -184,6 +184,7 @@ function read(
   size: [number, number],
   cuts: FlowGrid[6],
   inline?: FlowInline,
+  host?: FlowShape,
 ) {
   if (
     !bodyLines.test(owner) ||
@@ -194,6 +195,11 @@ function read(
     return;
   const tables = Array.from(grid.matchAll(framePattern), (m) => frame(m[0]));
   if (!tables.length || tables.length !== (grid.match(/<hp:tbl\b/g) ?? []).length || tables.length > 128) return;
+  if (host && !inline) {
+    // A Word grid can have a small left indent that belongs to its
+    // exterior stroke. Do not add that width to its carrier on every save.
+    tables[0].push(...host.slice(0, 5));
+  }
   const cells: FlowCell[] = [],
     paragraphs: FlowGrid[5] = [];
   walk(grid, 'hp:tc', (open, body, i) => {
@@ -252,11 +258,18 @@ export function readFlowGrids(doc: HwpDocument, source = layoutSource(doc)) {
       const record = source(s, p);
       if (!record) return;
       const { owner, definitions, size } = record;
-      const inner = owner.inner;
+      // The writer emits explicit blank stories to stop a preceding
+      // section's odd/even header or footer from leaking into this one.
+      // Ignore just empty control wrappers when measuring the body line.
+      // The actual stories stay attached to their unmodified owner.
+      const inner = owner.inner.replace(
+        /<hp:ctrl><hp:(header|footer)\b[^>]*><hp:subList\b[^>]*><hp:p\b[^>]*><\/hp:p><\/hp:subList><\/hp:\1><\/hp:ctrl>/g,
+        '',
+      );
       const grids = elementRanges(inner, 'hp:tbl');
       const inline =
         !multiple && ordinal !== undefined
-          ? inlineInfo(doc, s, p, c, owner, grids, ordinal, definitions, size[1])
+          ? inlineInfo(doc, s, p, c, { open: owner.open, inner }, grids, ordinal, definitions, size[1])
           : undefined;
       if (!inline && (grids.length !== 1 || /<hp:(?:secPr|header|footer|pic|footNote|endNote)\b/.test(inner)))
         return;
@@ -264,7 +277,16 @@ export function readFlowGrids(doc: HwpDocument, source = layoutSource(doc)) {
       if (!grid) return;
       const outside = inner.slice(0, grid.start) + inner.slice(grid.end);
       if (!inline && /<hp:t\b[^>]*>\s*[^<\s]/.test(outside)) return;
-      const data = read(outside, grid.open + grid.inner + '</hp:tbl>', definitions, size, cuts, inline);
+      const host = !inline && definitions.get(integer(owner.open, 'paraPrIDRef'));
+      const data = read(
+        outside,
+        grid.open + grid.inner + '</hp:tbl>',
+        definitions,
+        size,
+        cuts,
+        inline,
+        host ? flowShape(host) : undefined,
+      );
       if (data) total += data.length;
       return data;
     } catch {
@@ -588,7 +610,8 @@ function restoreLine(
     if (ordinal && last - paragraph === 2) body += owners[paragraph + 1].inner.replace(bodyLines, '');
     body += before + edited + after.replace(bodyLines, '');
   }
-  const open = inline ? styles.apply(first.open, inline[7], inline[8], inline.slice(4, 7) as number[]) : first.open;
+  const host = inline ? (inline.slice(4, 9) as number[]) : grid[3][0].slice(14);
+  const open = host.length === 5 ? styles.apply(first.open, host[3], host[4], host.slice(0, 3)) : first.open;
   return { last, open, body: body + lineArray(grid[2][2]), plans, used };
 }
 

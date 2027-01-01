@@ -35,6 +35,32 @@ function repeatedInlineGap(doc: HwpDocument, section: number, paragraph: number,
   } catch { /* Either neighbour can be absent. Keep ordinary table flow. */ }
 }
 
+// HWPX does not always reconstruct the binary page restriction bit.
+// For a full-height pair, require the single saved object line and the
+// two complete physical frames instead. A genuine overlap still needs
+// independent matching measurements on both neighboring sheets.
+export function hwpxFullHeightPair(doc: HwpDocument, section: number, paragraph: number,
+  controls: readonly [number, number], positions: readonly [InlinePosition, InlinePosition]) {
+  if (doc.getSourceFormat?.() !== 'hwpx') return false;
+  const [left, right] = positions;
+  if (left.page !== right.page || !close(left.y, right.y) || controls[1] !== controls[0] + 1) return false;
+  const page = JSON.parse(doc.getPageInfo(left.page));
+  const top = page.marginTop + page.marginHeader;
+  const metrics = JSON.parse(doc.getParagraphLineMetrics(section, paragraph, '[]'));
+  if (page.columns?.length !== 1 || !metrics.stored || metrics.lines?.length !== 1 ||
+      metrics.lines[0].verticalPosition !== 0 || !close(metrics.lines[0].width, page.bodyRight - page.bodyLeft) ||
+      metrics.controlCount !== controls[1] + 1 || metrics.tables?.length !== 2 ||
+      !metrics.tables.every((table: { inline: boolean }) => table.inline)) return false;
+  const extent = positions.map((pos,i) => {
+    const props = JSON.parse(doc.getTableProperties(section, paragraph, controls[i]));
+    if (!props.treatAsChar || props.hasCaption || props.allowOverlap || props.textWrap !== 'TopAndBottom' ||
+        !close(pos.y, top + props.outerTop / 75) || pos.h < (page.footerArea?.y - top) * .8 ||
+        pos.y + pos.h > page.footerArea?.y + tolerance) return NaN;
+    return pos.h + (props.outerTop + props.outerBottom) / 75;
+  });
+  return close(metrics.lines[0].height, Math.max(...extent));
+}
+
 /** An inline Word table occupies a block. Float the first grid only when both
  * complete native grids are painted side by side on one stored object line. */
 export function hwpSideBySideTableAnchor(doc: HwpDocument, section: number, paragraph: number,
@@ -48,6 +74,7 @@ export function hwpSideBySideTableAnchor(doc: HwpDocument, section: number, para
   if (page.columns?.length !== 1 || !metrics.stored || metrics.lines?.length !== 1 ||
       metrics.controlCount !== controls[1] + 1 || controls[1] !== controls[0] + 1 ||
       !close(metrics.lines[0].width, page.bodyRight - page.bodyLeft)) return;
+  const fullLine = hwpxFullHeightPair(doc, section, paragraph, controls, positions);
   const overlaps = gap < 0;
   if (overlaps && controls[0] === 0 && metrics.tables?.length === 2 && metrics.tables.every((t: { inline: boolean }) => t.inline))
     gap = repeatedInlineGap(doc, section, paragraph, positions, metrics.lines[0].width) ?? gap;
@@ -69,8 +96,8 @@ export function hwpSideBySideTableAnchor(doc: HwpDocument, section: number, para
     // HWPX can omit the page restriction on inline objects. For a matched
     // pair the stored line and the two complete, in-bounds cell grids give
     // us a stronger test than this flag.
-    if (overlaps && (label || props.allowOverlap || !props.restrictInPage)) return;
-    if (pos.type !== 'table' || !props.treatAsChar || props.hasCaption || (!props.restrictInPage && !alignedPair) ||
+    if (overlaps && (label || props.allowOverlap || (!props.restrictInPage && !fullLine))) return;
+    if (pos.type !== 'table' || !props.treatAsChar || props.hasCaption || (!props.restrictInPage && !alignedPair && !fullLine) ||
         (!label && (props.allowOverlap || props.textWrap !== 'TopAndBottom')) || props.vertRelTo !== 'Para' || props.vertAlign !== 'Top' ||
         props.horzRelTo !== 'Para' || props.horzAlign !== 'Left' || props.vertOffset || props.horzOffset ||
         dims.colCount < 2 || dims.rowCount < 2 || !close(pos.y, top + props.outerTop / 75) ||
