@@ -57,3 +57,135 @@ for (const format of ['hwpx', 'hwp'] as const)
         });
     },
   );
+
+for (const format of ['hwpx', 'hwp'] as const)
+  test(
+    'continuous cover flags do not turn a later page break into a hidden ' + format + ' section',
+    async ({ page }) => {
+      await page.goto('/');
+      const result = await page.evaluate(async (format) => {
+        const { exportEditableHwp } = await import('/src/hwp/editing.ts');
+        const { parseDocumentHtml } = await import('/src/extensions.ts');
+        const { defaultPage } = await import('/src/types.ts');
+        const { default: init, HwpDocument } = await import('/node_modules/@rhwp/core/rhwp.js');
+        await init({ module_or_path: new URL('/node_modules/@rhwp/core/rhwp_bg.wasm', location.origin) });
+        const body = { ...defaultPage, pageNumbers: false, header: 'REGULAR', differentFirstPage: false };
+        const section = (settings: object) =>
+          '<div data-section-page="' + JSON.stringify(settings).replaceAll('"', '&quot;') + '"></div>';
+        const cover = {
+          ...body,
+          breakType: 'continuous',
+          differentFirstPage: true,
+          firstHeader: '',
+          firstFooter: '',
+        };
+        const checks = [];
+        for (const change of ['same', 'newHeader', 'landscape']) {
+          const current = change === 'newHeader' ? { ...cover, header: 'NEW' } : cover;
+          const content = parseDocumentHtml(
+            '<p>Start</p>' +
+              section(current) +
+              '<p>Middle</p><div data-page-break="true"></div><p>Next</p>' +
+              (change === 'landscape'
+                ? section({ ...body, orientation: 'landscape', breakType: 'nextPage' }) + '<p>Last</p>'
+                : ''),
+          );
+          const output = await exportEditableHwp(
+            {
+              format: 'word-studio',
+              version: 1,
+              title: 'Title',
+              content,
+              comments: [],
+              page: body,
+              updatedAt: new Date().toISOString(),
+            },
+            format,
+          );
+          const model = new HwpDocument(new Uint8Array(await output.blob.arrayBuffer()));
+          try {
+            const text = Array.from({ length: model.pageCount() }, (_, i) =>
+              new DOMParser()
+                .parseFromString(model.renderPageSvg(i), 'image/svg+xml')
+                .documentElement.textContent?.replace(/\s/g, ''),
+            );
+            checks.push({ pages: model.pageCount(), sections: model.getSectionCount(), text });
+          } finally {
+            model.free();
+          }
+        }
+        return checks;
+      }, format);
+      expect(result.map((r) => [r.pages, r.sections])).toEqual([
+        [2, 1],
+        [2, 2],
+        [3, 2],
+      ]);
+      expect(result[0].text[0]).not.toContain('REGULAR');
+      expect(result[0].text[1]).toContain('REGULAR');
+      expect(result[1].text[1]).toContain('NEW');
+      expect(result[2].text[2]).toContain('Last');
+    },
+  );
+
+test('a continuous restart on a shared sheet keeps its printed number in both editable Hancom formats', async ({
+  page,
+}) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { exportEditableHwp } = await import('/src/hwp/editing.ts');
+    const { parseDocumentHtml } = await import('/src/extensions.ts');
+    const { defaultPage } = await import('/src/types.ts');
+    const { default: init, HwpDocument } = await import('/node_modules/@rhwp/core/rhwp.js');
+    await init({ module_or_path: new URL('/node_modules/@rhwp/core/rhwp_bg.wasm', location.origin) });
+    const marker = JSON.stringify({ ...defaultPage, breakType: 'continuous', pageNumberStart: 8 }).replaceAll(
+      '"',
+      '&quot;',
+    );
+    const br = '<div data-page-break="true"></div>';
+    const content = parseDocumentHtml(
+      '<p>Start</p>' +
+        br +
+        '<p>Before</p><div data-section-page="' +
+        marker +
+        '"></div><p>During</p>' +
+        br +
+        '<p>Next</p>',
+    );
+    const results = [];
+    for (const kind of ['hwpx', 'hwp'] as const) {
+      const output = await exportEditableHwp(
+        {
+          format: 'word-studio',
+          version: 1,
+          title: 'Counter',
+          content,
+          comments: [],
+          page: defaultPage,
+          updatedAt: new Date().toISOString(),
+        },
+        kind,
+      );
+      const model = new HwpDocument(new Uint8Array(await output.blob.arrayBuffer()));
+      try {
+        results.push(
+          Array.from({ length: model.pageCount() }, (_, i) =>
+            new DOMParser()
+              .parseFromString(model.renderPageSvg(i), 'image/svg+xml')
+              .documentElement.textContent?.replace(/\s/g, ''),
+          ),
+        );
+      } finally {
+        model.free();
+      }
+    }
+    return results;
+  });
+  for (const pages of result) {
+    expect(pages).toHaveLength(3);
+    expect(pages[0]).toContain('1');
+    expect(pages[1]).toContain('8');
+    expect(pages[1]).toContain('BeforeDuring');
+    expect(pages[2]).toContain('9');
+  }
+});

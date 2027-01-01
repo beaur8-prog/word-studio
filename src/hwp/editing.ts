@@ -945,8 +945,15 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
   const allSettings = [doc.page, ...[...root.querySelectorAll<HTMLElement>('[data-section-page]')].map(el => JSON.parse(el.dataset.sectionPage!))];
   if (allSettings.some(page => page.differentFirstPage && !canHideFirstStories(page))) warnings.push('첫 쪽만 다른 머리말·꼬리말은 별도의 한글 구역으로 저장해 현재 쪽의 모양을 유지합니다.');
   if (allSettings.some(page => [page.headerHtml, page.footerHtml, page.evenHeaderHtml, page.evenFooterHtml].some(html => html?.includes('data-image-floating')))) warnings.push('머리말·꼬리말의 그림은 저장하지만 떠 있는 개체의 좌표·겹침은 달라질 수 있습니다.');
+  // A continuous section starts on the preceding sheet. Its one-time
+  // cover settings have expired on the next sheet. Comparing those flags
+  // here would insert a new Hancom section, hide another header and shift
+  // the owner of every following row split. Real section starts are handled
+  // separately by the sheet's section-first flag.
   const paperSettings = (page: PageSettings): PageSettings => ({
     ...page, pageNumberStart: undefined, columns: page.columns?.count === 1 ? undefined : page.columns,
+    differentFirstPage: undefined, firstHeader: undefined, firstHeaderHtml: undefined,
+    firstFooter: undefined, firstFooterHtml: undefined, firstPageNumbers: undefined,
   });
   const logicalTables = captureNativeTables();
   const layout = await createPrintLayout(source, doc.page, onProgress, signal, { paintHwpCellLines: false, hwpNativeExport: true,
@@ -1044,7 +1051,7 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
       if (content) clearHwpSingleCellLineProjection(content);
       const body = content?.innerHTML || '<p></p>';
       const original = layout.pageSettings.get(sheet) ?? previousPage;
-      const first = sheet.getAttribute('data-section-first') === 'true';
+      const first = sheet.getAttribute('data-section-first') === 'true' || sheet.hasAttribute('data-number-restart');
       const settings = original.differentFirstPage && !canHideFirstStories(original) ? first ? { ...original, differentFirstPage: false, differentOddEven: false,
         header: original.firstHeader ?? '', footer: original.firstFooter ?? '', headerHtml: original.firstHeaderHtml, footerHtml: original.firstFooterHtml, pageNumbers: original.firstPageNumbers ?? false }
         : { ...original, differentFirstPage: false, pageNumberStart: undefined } : original;
@@ -1055,7 +1062,8 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
       const section = first || settings !== previousPage &&
         !sameSectionFrameSettings(paperSettings(previousPage), paperSettings(settings));
       const marker = document.createElement('div');
-      if (section) marker.dataset.sectionPage = JSON.stringify(settings);
+      if (section) marker.dataset.sectionPage = JSON.stringify(first ? settings :
+        { ...settings, differentFirstPage: false, pageNumberStart: undefined });
       else marker.dataset.pageBreak = 'true';
       previousPage = settings;
       pages.push((index ? marker.outerHTML : '') + body + (sheet.querySelector('.print-footnotes')?.innerHTML || ''));

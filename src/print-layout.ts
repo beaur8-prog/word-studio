@@ -821,6 +821,26 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
         const printedNumber = pageNumber + numberOffset;
         const paper = content.closest<HTMLElement>('.print-page')!, furniture = pageFurniture(settings, printedNumber, true);
         paper.dataset.printedNumber = String(printedNumber);
+        // The active continuous section supplies the stories on this very
+        // sheet. Preserve the geometry at the top of the sheet, including
+        // the width of a running column group. Only a numbering restart
+        // requires a new native section on an ordinary continuation page.
+        const frame = pageSettings.get(paper);
+        if (wordLayout.hwpNativeExport && frame && (paper.dataset.sectionFirst === 'true' || next.pageNumberStart !== undefined)) {
+          const restart = next.pageNumberStart ?? frame.pageNumberStart;
+          const prior = pageFurniture(frame, printedNumber, true);
+          const change = prior.header !== furniture.header || prior.footer !== furniture.footer ||
+            prior.headerHtml !== furniture.headerHtml || prior.footerHtml !== furniture.footerHtml ||
+            prior.pageNumbers !== furniture.pageNumbers;
+          if (change || restart !== frame.pageNumberStart) {
+            pageSettings.set(paper, { ...frame, pageNumberStart: restart, ...(change ? {
+              differentFirstPage: true, firstHeader: furniture.header, firstFooter: furniture.footer,
+              firstHeaderHtml: furniture.headerHtml, firstFooterHtml: furniture.footerHtml,
+              firstPageNumbers: furniture.pageNumbers,
+            } : {}) });
+          }
+          if (next.pageNumberStart !== undefined) paper.dataset.numberRestart = 'true';
+        }
         const header = paper.querySelector<HTMLElement>('.print-header')!, footer = paper.querySelector<HTMLElement>('.print-footer .document-furniture')!;
         if (furniture.headerHtml) header.innerHTML = sanitizeImportedHtml(furniture.headerHtml).html; else header.textContent = furniture.header;
         if (furniture.footerHtml) footer.innerHTML = sanitizeImportedHtml(furniture.footerHtml).html; else footer.textContent = furniture.footer;
