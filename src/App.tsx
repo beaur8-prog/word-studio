@@ -4,6 +4,7 @@ import { visibleEditorPages } from './editor-visible-pages';
 import { layoutTextBoxes } from './textbox-frame';
 import { layoutFurnitureImages, storyExtraSpace, updateUniformTablePageBody } from './furniture-layout';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { FontPanel, FontNotice, useDocumentFonts } from './DocumentFonts';
 import { applyPictureFlow, pictureFlows } from './document-image';
 import { Dropdown, MenuItem, ColorTool, QuickTools } from './RibbonMenu';
 import { CommandSearch, type StudioCommand } from './CommandSearch';
@@ -413,7 +414,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     [saved, setSaved] = useState("새 문서"),
     [toast, setToast] = useState(""),
     [modal, setModal] = useState<
-      "new" | "link" | "section" | "header" | "comment" | "stats" | "about" | "keys" | Conversion | null
+      "new" | "link" | "fonts" | "section" | "header" | "comment" | "stats" | "about" | "keys" | Conversion | null
     >(null),
     [modalValue, setModalValue] = useState(""),
     [linkError, setLinkError] = useState(false),
@@ -1379,6 +1380,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     CSS.highlights.set('word-studio-find', new Highlight(range));
     return () => { CSS.highlights.delete('word-studio-find'); };
   }, [editor, navigation, navTab, matches, findIndex]);
+  const fonts = useDocumentFonts(editor,page,documentId,modal === 'fonts');
   if (!editor) return <div className="loading">Word Studio를 여는 중…</div>;
   const selectMatch = (i: number) => {
     if (!matches.length) return;
@@ -1556,6 +1558,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       { name: '밑줄', hint: 'Ctrl+U', icon: Underline, action: () => editor.chain().focus().toggleUnderline().run() },
       { name: '줄 간격', hint: '홈', terms: '단락', icon: ListCollapse, action: () => goToTool('홈', '줄 간격', true) },
       { name: '표 삽입', hint: '삽입', icon: Table2, action: () => goToTool('삽입', '표', true) },
+      { name: '누락 글꼴', hint: '검토', terms: '폰트 대체 일괄 치환 글자 폭', icon: Type, action: () => setModal('fonts') },
       { name: '그림 삽입', hint: '삽입', terms: '사진 이미지', icon: ImageIcon, action: () => imageInput.current?.click() },
       { name: '구역 설정', hint: '레이아웃', icon: LayoutTemplate, terms: '구역 나누기 다단 페이지 시작 번호 가로 세로 홀짝', action: () => setModal('section') },
       { name: '머리글 및 바닥글', hint: '삽입', icon: LayoutTemplate, terms: '꼬리말 머리말', action: () => setModal('header') },
@@ -2302,6 +2305,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
           {tab === "검토" && (
             <>
               <Group label="문서 검사">
+                <Tool label="누락 글꼴" icon={<Type size={25} />} onClick={() => setModal('fonts')} />
                 <Tool
                   label="단어 개수"
                   icon={<TextCursorInput size={26} />}
@@ -2808,7 +2812,8 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
           {words.toLocaleString()}개 단어
         </button>
         <span className="status-divider" />
-        <span>한국어</span>
+        {!printPreview && !!fonts.report?.missing.length ?
+          <FontNotice report={fonts.report} open={()=>setModal('fonts')} /> : <span>한국어</span>}
         {painter.active
           ? <span role="status" className="painter-status"><Paintbrush size={14}/>
               {painter.repeat ? '서식 복사 반복' : '서식 복사'} · 적용할 글자를 선택하세요 (Esc 종료)
@@ -3015,6 +3020,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                   {
                     new: "새 문서",
                     link: "링크 삽입",
+                    fonts: "누락 글꼴 확인 및 치환",
                     section: "구역 설정",
                     header: "머리글 및 바닥글",
                     comment: "새 메모",
@@ -3140,6 +3146,8 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                 </div>
               </>
             )}
+            {modal === 'fonts' && <FontPanel audit={fonts} page={page} editor={editor} readOnly={readOnly}
+              close={()=>setModal(null)} notify={notify}/>}
             {modal === "section" && <SectionDialog editor={editor} page={page} close={() => setModal(null)}
               apply={(next,tr) => { changeMetadata({page:next},tr); setModal(null); editor.commands.focus(); notify("구역 설정을 적용했습니다."); }} />}
             {modal === "header" && (

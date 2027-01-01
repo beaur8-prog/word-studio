@@ -8,6 +8,7 @@ import { version } from '../../package.json';
 import { editorExtensions, parseDocumentHtml } from '../extensions';
 import { TableRowResize } from '../table-row-resize';
 import { selectContextCell } from '../table-format';
+import { useDocumentFonts, FontPanel, FontNotice } from '../DocumentFonts';
 import { DocumentHistory, documentMetadata } from '../document-history';
 import { wordLayoutOptions } from '../word-trailing-spaces';
 import { importFile, exportDocx, validateDocument, sanitizeImportedHtml, documentFileLimit } from '../document-io';
@@ -43,7 +44,7 @@ const blank = (): StudioDocument => ({ id: crypto.randomUUID(), format: 'word-st
 const androidEditorExtensions = editorExtensions.map(extension => extension.name === 'tableRowResize'
   ? TableRowResize.extend({ addProseMirrorPlugins() { return []; } }) : extension);
 
-type Panel = 'menu' | 'find' | 'pages' | 'view' | 'share' | 'table' | 'recent' | 'leave' | null;
+type Panel = 'menu' | 'fonts' | 'find' | 'pages' | 'view' | 'share' | 'table' | 'recent' | 'leave' | null;
 
 export default function AndroidApp() {
   const [documentState, setDocumentState] = useState(blank);
@@ -102,7 +103,8 @@ export default function AndroidApp() {
     onUpdate({ transaction }) { if (installed.current && state.current.editing && transaction.docChanged) { state.current.dirty = true; setDirty(true); scheduleRecovery(); setContentRevision(value => value + 1); setRevision(value => value + 1); } },
     onSelectionUpdate() { setRevision(value => value + 1); },
   });
-  const snapshot = () => validateDocument(tabletAPI.current?.getDocument() ?? { ...state.current.documentState, content: editor?.getJSON() ?? state.current.documentState.content, updatedAt: new Date().toISOString() });
+  const fonts = useDocumentFonts(!tabletSource && opened ? editor : null,documentState.page,documentState.id,panel==='fonts');
+  const snapshot = () => validateDocument(tabletAPI.current?.getDocument() ?? { ...state.current.documentState, ...(editor && documentMetadata.getState(editor.state)), content: editor?.getJSON() ?? state.current.documentState.content, updatedAt: new Date().toISOString() });
   const hasEdits = () => state.current.dirty || tabletAPI.current?.hasPendingEdits();
   useEffect(() => { editor?.setEditable(editing && !operation && !tabletSource, false); }, [editor, editing, operation, tabletSource]);
   useEffect(() => {
@@ -444,7 +446,9 @@ export default function AndroidApp() {
     <input ref={input} type="file" hidden accept=".docx,.hwp,.hwpx,.wordstudio,.html,.htm,.txt"
       onChange={event => { pickerPending.current = false; const file = event.target.files?.[0]; event.target.value = ''; if (file) protect(() => void readFile(file)); }} />
     <header className="android-topbar"><button aria-label="뒤로" disabled={!!operation || !opened} onClick={() => back()}><ArrowLeft size={22} aria-hidden="true" /></button>
-      <div><strong>{opened ? documentState.title : 'Word Studio'}</strong><small>{opened ? editing ? 'Word 편집본' : dirty ? '편집본 읽기' : '읽기' : '문서 열기 · 원본 보기'}</small></div>
+      <div><strong>{opened ? documentState.title : 'Word Studio'}</strong>{opened && !operation && !tabletSource && !!fonts.report?.missing.length
+        ? <FontNotice report={fonts.report} open={()=>setPanel('fonts')}/>
+        : <small>{opened ? editing ? 'Word 편집본' : dirty ? '편집본 읽기' : '읽기' : '문서 열기 · 원본 보기'}</small>}</div>
       <button aria-label="문서 메뉴" disabled={!!operation} onClick={() => setPanel('menu')}><MoreHorizontal size={23} aria-hidden="true" /></button>
       {opened && <ModeSwitch editing={editing} disabled={!!operation || composing || sharing} onEdit={enterEditing} onView={startPresentation} />}</header>
     {!opened && <main className="android-start"><h1>문서를 열어보세요</h1><p>DOCX · HWP · HWPX</p><button onClick={openFile}>파일 열기</button>
@@ -494,10 +498,13 @@ export default function AndroidApp() {
       tabletFileBusy.current = false;
       resumeIncoming();
     }}/>}
-    {panel && <Sheet title={panel === 'menu' ? '문서 메뉴' : panel === 'find' ? '문서에서 찾기' : panel === 'pages' ? '쪽 이동' : panel === 'view' ? '보기 설정' : panel === 'share' ? '공유·사본 저장' : panel === 'table' ? '표 도구' : panel === 'recent' ? '최근 문서·복구본' : '변경 내용 보관'} onClose={() => setPanel(null)}>
+    {panel && <Sheet title={panel === 'fonts' ? '누락 글꼴 확인 및 치환' : panel === 'menu' ? '문서 메뉴' : panel === 'find' ? '문서에서 찾기' : panel === 'pages' ? '쪽 이동' : panel === 'view' ? '보기 설정' : panel === 'share' ? '공유·사본 저장' : panel === 'table' ? '표 도구' : panel === 'recent' ? '최근 문서·복구본' : '변경 내용 보관'} onClose={() => setPanel(null)}>
       {message && <p role="status">{message}</p>}
+      {panel === 'fonts' && <FontPanel editor={editor} page={documentState.page} audit={fonts} notify={setMessage}
+        close={()=>setPanel(null)} readOnly={!editing || !!operation || !!tabletSource}/>}
       {panel === 'menu' && <><button onClick={openFile}>다른 파일 열기</button><button onClick={newDocument}>새 문서</button>
         <button onClick={() => setPanel('recent')}>최근 문서·복구본</button>
+        {opened && !tabletSource && <button onClick={()=>setPanel('fonts')}>누락 글꼴</button>}
         <button onClick={() => convert('batch')}>폴더 일괄 변환</button>
         {original && /\.(hwp|hwpx)$/i.test(original.name) && <button onClick={() => { setPanel(null); setHwp(original); }}>한글 원본 보기</button>}{opened && <><button onClick={startPresentation}>전체 화면 뷰어</button><button onClick={() => setPanel('share')}>공유·사본 저장</button><button onClick={() => print()}>인쇄·PDF 저장</button></>}
         {opened && <label>문서 제목<input aria-label="문서 제목" value={documentState.title} onChange={event => {
