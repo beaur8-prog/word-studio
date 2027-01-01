@@ -710,7 +710,12 @@ async function readDocxPage(
   page.differentFirstPage = enabled(elements(section, 'titlePg')[0]);
   const settingsFile = zip.file('word/settings.xml');
   const settings = settingsFile ? xml(await settingsFile.async('string')) : undefined;
-  if (page.columns && settings) page.columns.balance = !enabled(elements(settings, 'noColumnBalance')[0]);
+  if (page.columns && settings) {
+    page.columns.balance = !enabled(elements(settings, 'noColumnBalance')[0]);
+    if (!page.columns.balance && page.columns.count > 1 &&
+        columns?.getAttributeNS(exactPaperNamespace, 'balanced') ===
+          page.columns.count + ' ' + Math.round(page.columns.space * 15)) page.columns.balance = true;
+  }
   // This compatibility flag is off when absent. Do not give an imported
   // Word document the native HWP final-line fit policy by default.
   page.suppressBottomSpacing = !!settings && enabled(elements(settings, 'suppressBottomSpacing')[0]);
@@ -2119,7 +2124,10 @@ export async function exportDocx(document: StudioDocument, { interactive = false
   };
   const groups: { page: PageSettings; nodes: JSONContent[] }[] = [{ page, nodes: [] }];
   let sectionPage = page;
-  const columnSignature = (p: PageSettings) => JSON.stringify(p.columns ?? { count: 1, space: 0 });
+  // Full-width HWP groups may flank page breaks. A gap/balance value
+  // cannot affect a single column and is not a new continuous section.
+  const columnSignature = (p: PageSettings) => !p.columns || p.columns.count === 1 ? 'full'
+    : JSON.stringify([p.columns.count, p.columns.space, p.columns.balance !== false, p.columns.widths]);
   const appendGroup = (settings: PageSettings, nodes: JSONContent[]) => {
     const current = groups[groups.length - 1];
     if (!current.nodes.length) { current.page = settings; current.nodes.push(...nodes); }
@@ -2136,6 +2144,12 @@ export async function exportDocx(document: StudioDocument, { interactive = false
   }
   const sections = [];
   const differentOddEven = groups.some(group => group.page.differentOddEven);
+  // w:noColumnBalance is document-wide. An HWP transition back to one
+  // column carries a non-balancing flag, which has no meaning for that
+  // width and must not disable balancing in all of the other sections.
+  const multiColumns = groups.filter(group => (group.page.columns?.count ?? 1) > 1);
+  const noColumnBalance = (multiColumns.length ? multiColumns : groups).some(group => group.page.columns?.balance === false);
+  const mixedBalance = noColumnBalance && multiColumns.some(group => group.page.columns?.balance !== false);
   let hasTableEnd = false;
   const footnotes: Record<string, { children: Paragraph[] }> = {}, endnotes: Record<string, { children: Paragraph[] }> = {};
   const hwpFootnoteLayouts = new Map<number, string>();
@@ -2267,7 +2281,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
     features:{trackRevisions:document.wordTrackRevisions},
     evenAndOddHeaderAndFooters: differentOddEven,
     hyphenation: { autoHyphenation: document.wordAutoHyphenation },
-    compatibility: { noColumnBalance: groups.some(group => group.page.columns?.balance === false), doNotBreakWrappedTables: false,
+    compatibility: { noColumnBalance, doNotBreakWrappedTables: false,
       doNotExpandShiftReturn: document.wordDoNotExpandShiftReturn,
       suppressBottomSpacing: document.page.suppressBottomSpacing !== false, wrapTrailSpaces: document.wordWrapTrailSpaces },
     numbering: { config: numbering },
@@ -2379,6 +2393,21 @@ export async function exportDocx(document: StudioDocument, { interactive = false
     const body = xml(await zip.file('word/document.xml')!.async('string'));
     if (hasHwpFrame) projectHwpGridInsets(body);
     if (hasMeasuredWrap) await projectHwpWordTracking(body);
+    if (mixedBalance) {
+      // Preserve the exception for a trip back to Studio or Hancom. Word
+      // can ignore it. Changing the number or gap invalidates the hint.
+      const properties = elements(body, 'sectPr');
+      if (properties.length === groups.length) properties.forEach((section, index) => {
+        const layout = groups[index].page.columns;
+        const cols = elements(section, 'cols')[0];
+        if (!cols || !layout || layout.count < 2 || layout.balance === false) return;
+        cols.setAttributeNS(xmlNamespaces, 'xmlns:wspg', exactPaperNamespace);
+        cols.setAttributeNS(xmlNamespaces, 'xmlns:mc', markupCompatibility);
+        cols.setAttributeNS(markupCompatibility, 'mc:Ignorable', 'wspg');
+        cols.setAttributeNS(markupCompatibility, 'mc:PreserveAttributes', 'wspg:balanced');
+        cols.setAttributeNS(exactPaperNamespace, 'wspg:balanced', layout.count + ' ' + Math.round(layout.space * 15));
+      });
+    }
     if (hasExactPaper) {
       const sectionProperties = elements(body, 'sectPr');
       if (sectionProperties.length === exactPaper.length) sectionProperties.forEach((section, index) => {
