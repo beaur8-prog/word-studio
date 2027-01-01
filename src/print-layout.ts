@@ -1034,7 +1034,7 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
       fitsPage = restoreHwpBodyBeforePageBreak(element, fits, !wordLayout.hwpNativeExport);
     if (fitsPage && hwpSourceFlow && element instanceof HTMLParagraphElement) {
       const hanging = wordLayout.paintHwpCellLines !== false &&
-        restoreHwpHangingBodyFlow(element, hwpSourceFlow.missingSingleBodyFace, hwpSourceFlow.missingSerifBodyFace);
+        restoreHwpHangingBodyFlow(element, hwpSourceFlow.missingSingleBodyFace, hwpSourceFlow.missingSerifBodyFace, hwpSourceFlow.missingGothicBodyFace);
       const restore = hanging || hwpSourceFlow.restoreMissingWrap(element);
       if (restore && !fits()) { restore(); fits(); }
     }

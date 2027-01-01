@@ -726,7 +726,7 @@ for (const target of ['cell', 'body origin', 'body width'] as const) {
 test('verified hanging HWP body lines survive print-only breaks and reject a changed width', async ({ page }) => {
   await page.goto('/');
   const results = await page.evaluate(async () => {
-    const { layoutHwpBodyLines, restoreHwpAuthoredBodyLines } = await import('/src/hwp-body-line-metrics.ts');
+    const { layoutHwpBodyLines, restoreHwpAuthoredBodyLines, restoreHwpHangingBodyFlow } = await import('/src/hwp-body-line-metrics.ts');
     const { encodeHwpBodyLine } = await import('/src/hwp-body-line.ts');
     const { hwpWrapFingerprint } = await import('/src/hwp-text-advances.ts');
     const literal = 'AAAA BBBB CCCC DDDD';
@@ -738,20 +738,23 @@ test('verified hanging HWP body lines survive print-only breaks and reject a cha
     document.body.append(sheet);
     try {
       const body = sheet.querySelector<HTMLElement>('.print-content')!;
-      return ['plain', 'mixed', 'width', 'late'].map(mode => {
+      return ['plain', 'mixed', 'width', 'late', 'gothic', 'gothicLate', 'gothicPresent', 'wrongFace'].map(mode => {
+        const gothic = mode.startsWith('gothic') || mode === 'wrongFace';
         body.style.width = mode === 'width' ? '220px' : '240px';
         const p = document.createElement('p');
         p.style.cssText = 'font-family:monospace;font-size:16px;line-height:24px;min-height:0;margin:0 0 0 30px;text-indent:-30px;text-align:justify;position:relative;left:4px';
         p.innerHTML = '<span style="font-size:16px">AAAA BBBB </span><span style="font-size:' +
           (mode === 'mixed' ? '14px' : '16px') + '">CCCC DDDD</span>';
         if (mode === 'mixed') p.dataset.hwpBodyLine = encodeHwpBodyLine({percent:150,font:16,base:24});
+        if (gothic) p.style.fontFamily = mode === 'wrongFace' ? 'Malgun Gothic Bold' : '맑은 고딕';
         body.replaceChildren(p);
         layoutHwpBodyLines(body, true);
         const paper = sheet.getBoundingClientRect(), box = p.getBoundingClientRect();
         p.dataset.hwpSourceWrap = JSON.stringify({ fingerprint:hwpWrapFingerprint(literal), ends:[8,16],
           authoredBodyLines:{hanging:30,size:16,pitch:24,width:240,
-            origin:{page:1,x:box.left-paper.left-30,y:box.top-paper.top-(mode === 'late' ? 2 : 0)}} });
-        const restore = restoreHwpAuthoredBodyLines(p);
+            origin:{page:1,x:box.left-paper.left-30,y:box.top-paper.top+(mode === 'late' || mode === 'gothicLate' ? -2 : gothic ? 56 : 0)}} });
+        const restore = gothic ? restoreHwpHangingBodyFlow(p,false,false, mode !== 'gothicPresent')
+          : restoreHwpAuthoredBodyLines(p);
         const addedHeight = p.getBoundingClientRect().height - box.height;
         const printed = p.querySelectorAll('br').length, retainedText = p.textContent === literal;
         restore?.();
@@ -764,6 +767,10 @@ test('verified hanging HWP body lines survive print-only breaks and reject a cha
     {mode:'mixed',printed:1,addedHeight:24,retainedText:true,restored:0,restoredHeight:24},
     {mode:'width',printed:0,addedHeight:0,retainedText:true,restored:0,restoredHeight:24},
     {mode:'late',printed:0,addedHeight:0,retainedText:true,restored:0,restoredHeight:24},
+    {mode:'gothic',printed:1,addedHeight:24,retainedText:true,restored:0,restoredHeight:24},
+    {mode:'gothicLate',printed:0,addedHeight:0,retainedText:true,restored:0,restoredHeight:24},
+    {mode:'gothicPresent',printed:0,addedHeight:0,retainedText:true,restored:0,restoredHeight:24},
+    {mode:'wrongFace',printed:0,addedHeight:0,retainedText:true,restored:0,restoredHeight:24},
   ]);
 });
 
@@ -1423,9 +1430,11 @@ test('a nested HWP table allows the same verified line recovery in the zoomed ed
   expect(checks).toEqual([true, true, true, ...Array(6).fill(false)]);
 });
 
-test('an intact hanging body can recover a missing line in the editor without adding a hard break', async ({ page }) => {
+for (const gothic of [false, true]) test((gothic ? 'Malgun Gothic: ' : '') + 'an intact hanging body can recover a missing line in the editor without adding a hard break', async ({ page }) => {
   await page.goto('/');
-  const result = await page.locator('.document-stack .ProseMirror').evaluate(async element => {
+  const result = await page.locator('.document-stack .ProseMirror').evaluate(async (element, gothic) => {
+    const { fontUnavailable } = await import('/src/hwp/source-fonts.ts');
+    const recover = !gothic || await fontUnavailable('malgun gothic');
     const { documentScale } = await import('/src/document-scale.ts');
     const { hwpSingleBodyFace, hwpWrapFingerprint, normalizeHwpWrapText } = await import('/src/hwp-text-advances.ts');
     const editor = (element as HTMLElement & { editor: import('@tiptap/core').Editor }).editor;
@@ -1434,7 +1443,7 @@ test('an intact hanging body can recover a missing line in the editor without ad
     const p = () => element.querySelector('p')!;
     const write = (proof?: Record<string, unknown>) => {
       const paragraph = document.createElement('p');
-      paragraph.style.cssText = 'font-family:"' + hwpSingleBodyFace + '";font-size:15pt;line-height:32px;' +
+      paragraph.style.cssText = 'font-family:"' + (gothic ? '맑은 고딕' : hwpSingleBodyFace) + '";font-size:15pt;line-height:32px;' +
         'margin:0 0 0 40px;text-indent:-40px;text-align:justify';
       paragraph.dataset.hwpBodyLine = '2 160 20 32';
       paragraph.dataset.exactLineHeight = 'true';
@@ -1455,6 +1464,13 @@ test('an intact hanging body can recover a missing line in the editor without ad
     write({ ...proof, authoredBodyLines: { ...proof.authoredBodyLines, width: width + 10 } });
     await settle();
     const resized = breaks();
+    let late = 0;
+    if (gothic) {
+      write({ ...proof, authoredBodyLines: { ...proof.authoredBodyLines, origin: { ...origin, y: origin.y - 12 } } });
+      await settle();
+      late = breaks();
+      origin.y += 70;
+    }
     write(proof);
     await settle();
     const before = breaks(), height = p().getBoundingClientRect().height / documentScale(p());
@@ -1465,10 +1481,11 @@ test('an intact hanging body can recover a missing line in the editor without ad
     const edited = breaks();
     editor.commands.undo();
     await settle();
-    return { resized, before, height, savedBreak, content, text, immediate, edited, undo: breaks() };
-  });
-  expect(result).toMatchObject({ resized: 0, before: 1, savedBreak: false, immediate: 0, edited: 0, undo: 1 });
-  expect(result.height).toBeCloseTo(64, 0);
+    return { recover, late, resized, before, height, savedBreak, content, text, immediate, edited, undo: breaks() };
+  }, gothic);
+  const expected = Number(result.recover);
+  expect(result).toMatchObject({ resized: 0, late: 0, before: expected, savedBreak: false, immediate: 0, edited: 0, undo: expected });
+  expect(result.height).toBeCloseTo(32 * (expected + 1), 0);
   expect(result.content).toBe(result.text);
 });
 

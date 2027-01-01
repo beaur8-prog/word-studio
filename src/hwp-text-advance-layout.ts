@@ -478,7 +478,7 @@ export async function prepareHwpSourceFlow(root: HTMLElement) {
   }
 
   return { restoreMissingWrap, preserveSplitCellWrap, missingSingleBodyFace, missingCompactCellFace, missingCompactHeaderFace,
-    missingSerifBodyFace: availability.get('휴먼명조') === true };
+    missingSerifBodyFace: availability.get('휴먼명조') === true, missingGothicBodyFace: availability.get('malgun gothic') === true };
 }
 
 function geometry(paragraph: HTMLElement) {

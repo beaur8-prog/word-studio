@@ -14,7 +14,8 @@ import { paragraphLineOffsets } from './paragraph-fragments';
 import { tallCellBreaks } from './hwp-tall-cell-lines';
 import { horizontalInkFits, insertSourceBreaks, lineOpportunities, sourceLineBoundaries } from './hwp-source-cell-lines';
 import { hwpCircledItem, hwpSingleBodyFace, hwpWrapFingerprint, normalizeHwpWrapText, parseHwpSourceWrap } from './hwp-text-advances';
-import { matchesStoredWrap, missingHwpSerifBodyFace } from './hwp-text-advance-layout';
+import { matchesStoredWrap } from './hwp-text-advance-layout';
+import { familyName, fontUnavailable } from './hwp/source-fonts';
 import { sourceBodyInkShift } from './hwp-body-end-editor';
 import { measuredHwpInkLines, measuredHwpLineInk, retainedTextBands } from './hwp-line-ink';
 import { imageFloating } from './image-floating';
@@ -339,7 +340,7 @@ function circledItemFits(text: string, topDelta: number, pitch: number) {
 
 /** Recover an original body line only while its text, hanging indent and
  * available paper area still agree. The line breaks exist only in the copy. */
-export function restoreHwpAuthoredBodyLines(paragraph: HTMLParagraphElement, placement: 'originalTop' | 'sameSheet' | 'printedTail' = 'originalTop') {
+export function restoreHwpAuthoredBodyLines(paragraph: HTMLParagraphElement, placement: 'originalTop' | 'sameSheet' | 'early' | 'printedTail' = 'originalTop') {
   const proof = parseHwpSourceWrap(paragraph.dataset.hwpSourceWrap), authored = proof?.authoredBodyLines;
   const text = paragraph.textContent || '';
   if (!proof || !authored || hwpWrapFingerprint(text) !== proof.fingerprint ||
@@ -357,6 +358,8 @@ export function restoreHwpAuthoredBodyLines(paragraph: HTMLParagraphElement, pla
   // policy and the current measured lines must agree before using it.
   if (!pitch || Math.abs(box.height - lineCount * pitch) > .25) return;
   const relativeTop = box.top - paper.top - origin.y;
+  // Do not push already late text and following tables down by another line.
+  if (placement === 'early' && relativeTop > .15) return;
   const terminal = placement === 'printedTail' ? authored.terminalInk : undefined;
   if (placement === 'printedTail' && (!terminal || body.lastElementChild !== paragraph || !paragraph.previousElementSibling ||
       [paragraph, ...paragraph.querySelectorAll<HTMLElement>('span')].some(el =>
@@ -452,6 +455,12 @@ function priorFootnoteHasReservedSpace(mark: HTMLElement, paragraph: HTMLElement
     .some(note => note.dataset.documentNote === mark.dataset.noteReference && note.getBoundingClientRect().height > 0);
 }
 
+function gothicBody(p: HTMLElement) {
+  return familyName(p.style.fontFamily) === 'malgun gothic' &&
+    [...p.querySelectorAll<HTMLElement>('span')].every(span =>
+      !span.style.fontFamily || familyName(span.style.fontFamily) === 'malgun gothic');
+}
+
 // Word may choose the first bullet's font for the paragraph on import.
 // Verify the Korean script face in the actual text as well as the mark.
 function measuredSerifBody(p: HTMLElement) {
@@ -467,7 +476,7 @@ function measuredSerifBody(p: HTMLElement) {
 /** Measure the wrapping of an intact hanging paragraph before placing its
  * siblings. Its width and type still determine its original line ends if
  * an earlier paragraph has changed the vertical position on this sheet. */
-export function restoreHwpHangingBodyFlow(paragraph: HTMLParagraphElement, missingSingle = true, missingSerif = false) {
+export function restoreHwpHangingBodyFlow(paragraph: HTMLParagraphElement, missingSingle = true, missingSerif = false, missingGothic = false) {
   const body = paragraph.parentElement;
   if (!paragraph.dataset.hwpSourceWrap?.includes('"authoredBodyLines"') ||
       paragraph.hasAttribute('data-print-paragraph-fragment') ||
@@ -477,7 +486,11 @@ export function restoreHwpHangingBodyFlow(paragraph: HTMLParagraphElement, missi
   const primary = (element: HTMLElement) => getComputedStyle(element).fontFamily.split(',')[0].trim().replace(/^['"]|['"]$/g, '');
   const numbered = paragraph.style.textAlign === 'left' && hwpCircledItem(paragraph.textContent ?? '');
   if (!(numbered || missingSingle && primary(paragraph) === hwpSingleBodyFace ||
-        missingSerif && measuredSerifBody(paragraph))) return;
+        missingSerif && measuredSerifBody(paragraph))) {
+    if (missingGothic && gothicBody(paragraph))
+      return restoreHwpAuthoredBodyLines(paragraph, 'early');
+    return;
+  }
   return restoreHwpAuthoredBodyLines(paragraph, 'sameSheet');
 }
 
@@ -835,10 +848,11 @@ type EditorBodyBreaks = { width: number; cuts?: number[] };
 // fallback font. Confirm each original line on a copy before inserting
 // view-only breaks. The paragraph, not its neighbours, owns the breaks.
 function editorBodyBreaks(p: HTMLElement, node: ModelNode, line: HwpBodyLine,
-  cache: WeakMap<ModelNode, EditorBodyBreaks>, missingSerif: () => boolean, sheet: (page: number) => DOMRect | undefined) {
+  cache: WeakMap<ModelNode, EditorBodyBreaks>, missing: (font: string) => boolean, sheet: (page: number) => DOMRect | undefined) {
   if (!p.dataset.hwpSourceWrap?.includes('"authoredBodyLines"') || !p.parentElement?.matches('.tiptap,.section-editable') ||
       (line.align !== 'top' && line.align !== 'mixed-top') || line.storedUniformPair || line.bodyEndFit ||
-      p.style.textAlign !== 'left' && !p.style.fontFamily.includes(hwpSingleBodyFace) && !(measuredSerifBody(p) && missingSerif())) return;
+      p.style.textAlign !== 'left' && !p.style.fontFamily.includes(hwpSingleBodyFace) &&
+      !(measuredSerifBody(p) && missing('휴먼명조')) && !(gothicBody(p) && missing('malgun gothic'))) return;
   const css = getComputedStyle(p), width = parseFloat(css.width);
   const previous = cache.get(node);
   if (previous && !previous.cuts && Math.abs(previous.width - width) <= 1 / 64) return;
@@ -857,6 +871,7 @@ function editorBodyBreaks(p: HTMLElement, node: ModelNode, line: HwpBodyLine,
   const paper = sheet(source.origin.page), scale = documentScale(p), box = p.getBoundingClientRect();
   const bottom = Number(p.closest<HTMLElement>('[data-bottom-margin]')?.dataset.bottomMargin);
   if (!paper || !Number.isFinite(bottom) || box.top < paper.top ||
+      !source.alignment && gothicBody(p) && (box.top - paper.top) / scale - source.origin.y > .15 ||
       source.alignment === 'left' && !circledItemFits(node.textContent, (box.top - paper.top) / scale - source.origin.y, source.pitch) ||
       Math.abs((box.left - paper.left) / scale - source.hanging - source.origin.x) > .6 ||
       (paper.bottom - box.top) / scale - bottom < proof.ends.length * line.base - .5) return;
@@ -922,18 +937,19 @@ export const HwpBodyLineMetrics = Extension.create({
       let bodyBreaks = new WeakMap<ModelNode, EditorBodyBreaks>();
       let sourceColumns = new WeakMap<ModelNode, CachedColumn>();
       let columnPitches = new WeakMap<ModelNode, ColumnPitch>();
-      let serifMissing: boolean | undefined;
-      let probe: Promise<boolean> | undefined;
-      const missingSerif = () => {
-        if (!probe) {
-          const pending = probe = missingHwpSerifBodyFace();
-          pending.then(missing => {
-            if (view.isDestroyed || pending !== probe) return;
-            serifMissing = missing;
-            if (missing) schedule();
+      const probes = new Map<string, Promise<boolean>>();
+      const missingFaces = new Set<string>();
+      const missing = (family: string) => {
+        if (!probes.has(family)) {
+          const pending = fontUnavailable(family);
+          probes.set(family, pending);
+          pending.then(unavailable => {
+            if (!unavailable || view.isDestroyed || probes.get(family) !== pending) return;
+            missingFaces.add(family);
+            schedule();
           });
         }
-        return serifMissing === true;
+        return missingFaces.has(family);
       };
       const schedule = () => {
         // Pagination and resize can dispatch again before this frame runs.
@@ -1034,7 +1050,7 @@ export const HwpBodyLineMetrics = Extension.create({
               }
               return;
             }
-            const cuts = editorBodyBreaks(dom, node, line, bodyBreaks, missingSerif, page => {
+            const cuts = editorBodyBreaks(dom, node, line, bodyBreaks, missing, page => {
               papers ??= editorPaperRects(view.dom.closest('.document-stack'));
               return papers[page - 1];
             });
@@ -1071,7 +1087,7 @@ export const HwpBodyLineMetrics = Extension.create({
         });
       };
       const fontsChanged = () => {
-        probe = undefined; serifMissing = undefined;
+        probes.clear(); missingFaces.clear();
         bodyBreaks = new WeakMap(); sourceColumns = new WeakMap(); columnPitches = new WeakMap(); schedule();
       };
       document.fonts.addEventListener('loadingdone', fontsChanged);
