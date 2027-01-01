@@ -4,7 +4,9 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, test } from '@playwright/test';
 
-test('Hancom horizontal margins keep their native units across DOCX and yield to an edited side', async ({ page }, info) => {
+// 2834 changes when rounded to 0.01 mm. 1984 survives that conversion
+// but changes when rounded to the nearest Word twip.
+for (const right of [2834, 1984]) test(`Hancom margins keep native units across DOCX and yield to an edited side (right ${right})`, async ({ page }, info) => {
   const require = createRequire(import.meta.url);
   const core = path.dirname(require.resolve('@rhwp/core'));
   const { default: init, HwpDocument } = await import(pathToFileURL(path.join(core, 'rhwp.js')).href);
@@ -13,7 +15,7 @@ test('Hancom horizontal margins keep their native units across DOCX and yield to
   let original: number[];
   try {
     source.createBlankDocument();
-    source.setPageDef(0, JSON.stringify({ width: 59528, height: 84188, marginLeft: 2834, marginRight: 2834,
+    source.setPageDef(0, JSON.stringify({ width: 59528, height: 84188, marginLeft: 2834, marginRight: right,
       marginTop: 2834, marginHeader: 2834, marginBottom: 2834, marginFooter: 1417 }));
     source.pasteHtml(0, 0, 0, '<p>Horizontal space belongs to the paper.</p>');
     original = [...source.exportHwp()];
@@ -57,10 +59,10 @@ test('Hancom horizontal margins keep their native units across DOCX and yield to
     return { docx, outputs, observed };
   }, original);
 
-  expect(result.observed).toEqual([[2834, 2834], [null, 2834]]);
+  expect(result.observed).toEqual([[2834, right], [null, right]]);
   for (const [index, bytes] of result.docx.entries())
     await writeFile(info.outputPath(`textbox-save-native-margins-${index + 1}.docx`), Buffer.from(bytes));
-  const expected = [[2834, 2834], [2834, 2834], [2836, 2834], [2835, 2834]];
+  const expected = [[2834, right], [2834, right], [2836, right], [2835, right]];
   for (const [index, bytes] of result.outputs.entries()) {
     const reopened = new HwpDocument(Uint8Array.from(bytes));
     try {

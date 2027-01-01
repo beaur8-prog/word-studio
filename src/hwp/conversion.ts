@@ -2594,7 +2594,9 @@ function pageSettings(doc: HwpDocument, section: number, warnings: Set<string>):
     margin: mm(p.marginLeft), margins: { top: mm(p.marginTop + p.marginHeader), right: mm(p.marginRight), bottom: mm(p.marginBottom + p.marginFooter), left: mm(p.marginLeft) },
     header: '', footer: '', pageNumbers: false, headerDistance: mm(p.marginTop), footerDistance: mm(p.marginBottom), gutter: mm(p.marginGutter) };
   const originalMargins = parseHwpHorizontalMargins([p.marginLeft, p.marginRight]);
-  if (originalMargins?.some(value => value !== null && hu(mm(value)) !== value)) page.hwpHorizontalMargins = originalMargins;
+  // A value such as 1984 survives the UI's 7.00 mm conversion but not
+  // DOCX's 397 twips. Keep it until the user edits the corresponding side.
+  if (originalMargins?.some(value => value !== null && (value % 5 !== 0 || hu(mm(value)) !== value))) page.hwpHorizontalMargins = originalMargins;
   for (const isHeader of [true, false]) {
     const hf = JSON.parse(doc.getHeaderFooter(section, isHeader, 0));
     if (hf.exists) {
