@@ -75,14 +75,34 @@ export function stageHwpFurniture(html: string, settings: PageSettings[]) {
         const height = Math.round(Math.max(0, margin - distance) * 7200 / 25.4);
         return `<hp:ctrl><hp:${story.kind} id="${i}" applyPageType="${story.apply}"><hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="${story.kind === 'footer' ? 'BOTTOM' : 'TOP'}" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="${height}" hasTextRef="0" hasNumRef="0">${story.xml}</hp:subList></hp:${story.kind}></hp:ctrl>`;
       }).join('');
-      xml = xml.replace(/(<hp:run\b[^>]*>)/, '$1' + controls);
+      // Non-blank first stories are sent as their own section. The
+      // remaining first-page flag represents a blank cover only.
+      const hide = page.differentFirstPage
+        ? '<hp:ctrl><hp:pageHiding hideHeader="1" hideFooter="1" hideMasterPage="0" hideBorder="0" hideFill="0" hidePageNum="1"/></hp:ctrl>' : '';
+      xml = xml.replace(/(<hp:run\b[^>]*>)/, (_, opening: string) => opening + controls + hide);
       files[name] = strToU8(xml);
     }
     const restored = new Core(zipSync(files, { level: 1 }));
     try {
-      for (const story of stories) if (story.alignment) {
-        const para = elementRanges(story.xml!, 'hp:p').findIndex(p => p.inner.includes('<hp:tbl'));
-        if (para >= 0) restored.applyParaFormatInHf(story.section, story.kind === 'header', story.apply === 'EVEN' ? 1 : story.apply === 'ODD' ? 2 : 0, para, JSON.stringify({ alignment: story.alignment }));
+      for (const story of stories) {
+        const apply = story.apply === 'EVEN' ? 1 : story.apply === 'ODD' ? 2 : 0;
+        const align = (para: number, alignment: string) =>
+          restored.applyParaFormatInHf(story.section, story.kind === 'header', apply, para, JSON.stringify({ alignment }));
+        const native = elementRanges(story.xml!, 'hp:p');
+        if (story.alignment) {
+          const para = native.findIndex(p => p.inner.includes('<hp:tbl'));
+          if (para >= 0) align(para, story.alignment);
+        } else if (!/<(?:table|img|svg)\b/.test(story.html)) {
+          // The paste engine can drop alignment around a live PAGE field.
+          // Match whole story paragraphs, never a table's nested cell text.
+          const authored = elementRanges(story.html, 'p');
+          if (authored.length !== native.length) continue;
+          authored.forEach((paragraph, index) => {
+            const css = /\sstyle=(["'])(.*?)\1/i.exec(paragraph.open)?.[2] ?? '';
+            const value = [...css.matchAll(/(?:^|;)\s*text-align\s*:\s*([a-z-]+)\s*(?=;|$)/gi)].at(-1)?.[1]?.toLowerCase();
+            if (value === 'center' || value === 'right' || value === 'left') align(index, value);
+          });
+        }
       }
       return restored;
     } catch (error) { restored.free(); throw error; }

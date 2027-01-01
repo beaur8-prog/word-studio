@@ -224,11 +224,18 @@ export function initialPageNumberStory(doc: HwpDocument, controls: readonly { li
 export function pageNumberAfterCover(doc: HwpDocument, controls: readonly { list: number; para: number; ctrlId: string }[]) {
   const positions = controls.filter(c => c.ctrlId === 'pgnp');
   if (positions.length !== 1 || positions[0].list || positions[0].para || doc.getSectionCount() !== 1 ||
-      !controls.some(c => c.ctrlId === 'pghd' && !c.list && !c.para) ||
       controls.some(c => ['foot', 'pgct'].includes(c.ctrlId))) return;
   const count = doc.pageCount();
   if (count < 3) return;
   try {
+    // A hiding control belongs to the physical sheet containing its
+    // paragraph. It is often anchored near the bottom of the cover.
+    if (!controls.some(c => {
+      if (c.ctrlId !== 'pghd' || c.list || !Number.isInteger(c.para) || c.para < 0) return false;
+      if (c.para === 0) return true;
+      const owner = JSON.parse(doc.getPageOfPosition(0, c.para));
+      return owner.ok && owner.page === 0;
+    })) return;
     let family = '';
     for (let index = 0; index < count; index++) {
       const page = JSON.parse(doc.getPageInfo(index));

@@ -900,6 +900,17 @@ async function measureEditableHwp(source: EditableHwp, name: string, onProgress?
 
 /** Explicitly inventory information that the shared HTML bridge cannot carry.
  * These warnings precede the save dialog, including when the writer reports no loss. */
+// An intentionally blank first header/footer is a native page-hiding
+// control. Splitting it into another section would change columns, the
+// ordinal of the following body and its measured paragraph positions.
+function canHideFirstStories(page: PageSettings) {
+  if (!page.differentFirstPage || page.firstPageNumbers || page.firstHeader?.trim() || page.firstFooter?.trim()) return false;
+  const blank = (story?: string) => !story?.trim() ||
+    (/^\s*<p\b[^>]*>\s*(?:<br\s*\/?>\s*)?<\/p>\s*$/i.test(story) &&
+      !/border|background|data-(?:page-number|document-)/i.test(story));
+  return blank(page.firstHeaderHtml) && blank(page.firstFooterHtml);
+}
+
 export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hwpx', onProgress?: HwpProgressReporter, signal?: AbortSignal) {
   signal?.throwIfAborted();
   if (onProgress) { onProgress({ label: '저장할 본문과 서식을 준비하는 중…' }); await paintHwpProgress(); }
@@ -928,7 +939,7 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
   warn('table', '표의 병합과 내용은 저장하지만 복잡한 셀 너비·테두리·쪽 나눔은 달라질 수 있습니다.');
   if (doc.comments.length) warnings.push(`검토 메모 ${doc.comments.length}개는 한글 파일에 저장되지 않습니다. Word Studio 백업을 함께 보관하세요.`);
   const allSettings = [doc.page, ...[...root.querySelectorAll<HTMLElement>('[data-section-page]')].map(el => JSON.parse(el.dataset.sectionPage!))];
-  if (allSettings.some(page => page.differentFirstPage)) warnings.push('첫 쪽만 다른 머리말·꼬리말은 별도의 한글 구역으로 저장해 현재 쪽의 모양을 유지합니다.');
+  if (allSettings.some(page => page.differentFirstPage && !canHideFirstStories(page))) warnings.push('첫 쪽만 다른 머리말·꼬리말은 별도의 한글 구역으로 저장해 현재 쪽의 모양을 유지합니다.');
   if (allSettings.some(page => [page.headerHtml, page.footerHtml, page.evenHeaderHtml, page.evenFooterHtml].some(html => html?.includes('data-image-floating')))) warnings.push('머리말·꼬리말의 그림은 저장하지만 떠 있는 개체의 좌표·겹침은 달라질 수 있습니다.');
   const paperSettings = (page: PageSettings): PageSettings => ({
     ...page, pageNumberStart: undefined, columns: page.columns?.count === 1 ? undefined : page.columns,
@@ -1030,7 +1041,7 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
       const body = content?.innerHTML || '<p></p>';
       const original = layout.pageSettings.get(sheet) ?? previousPage;
       const first = sheet.getAttribute('data-section-first') === 'true';
-      const settings = original.differentFirstPage ? first ? { ...original, differentFirstPage: false, differentOddEven: false,
+      const settings = original.differentFirstPage && !canHideFirstStories(original) ? first ? { ...original, differentFirstPage: false, differentOddEven: false,
         header: original.firstHeader ?? '', footer: original.firstFooter ?? '', headerHtml: original.firstHeaderHtml, footerHtml: original.firstFooterHtml, pageNumbers: original.firstPageNumbers ?? false }
         : { ...original, differentFirstPage: false, pageNumberStart: undefined } : original;
       if (!index) exportPage = settings;

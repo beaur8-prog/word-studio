@@ -3493,8 +3493,14 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
     };
     const supportsBorder = (index: number) => !byParagraph.has(firstGlobal + index) &&
       !!doc.getTextRange(section, index, 0, 0xffffffff).trim();
+    // A direct break can be serialized as pageBreakBefore in a paragraph
+    // style after a native save. Both place the next paragraph on a fresh
+    // sheet. Read one owner ahead so its predecessor keeps the same leading.
+    let nextProperties = paragraphCount ? JSON.parse(doc.getParaPropertiesAt(section, 0)) : undefined;
     for (let para = 0; para < paragraphCount; para++, globalPara++) {
-      const properties = JSON.parse(doc.getParaPropertiesAt(section, para));
+      const properties = nextProperties;
+      nextProperties = para + 1 < paragraphCount ? JSON.parse(doc.getParaPropertiesAt(section, para + 1)) : undefined;
+      const breakAfter = !!(metadata?.paragraphs[`${section}:${para + 1}`]?.pageBreak || nextProperties?.pageBreakBefore);
       const structure = metadata?.paragraphs[`${section}:${para}`];
       // An isolated paragraph can occupy a sheet between the end of a
       // table and an explicit page break. A small row-height difference
@@ -3812,7 +3818,7 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
         const terminalPage = sourceTextLine && !startsNewFlow && !stories && !noteStory && columnCount === 1 &&
           properties.alignment === 'center' && !properties.indent && !properties.marginLeft && !properties.marginRight &&
           !properties.spacingBefore && !properties.spacingAfter && largest - smallest <= .1 &&
-          metadata?.paragraphs[`${section}:${para + 1}`]?.pageBreak && wrapPage !== undefined && wrapY !== undefined
+          breakAfter && wrapPage !== undefined && wrapY !== undefined
           ? sourceCenteredTerminalLine(doc, section, para, wrapPage, wrapY, font, base) : undefined;
         const largestScriptFont = () => Math.max(font, Math.round(largest * 1.5) / 1.5,
           ...Array.from(whole.matchAll(/data-hwp-script-size="([\d.]+)pt"/g), m => Number(m[1]) * 4 / 3));
@@ -4458,7 +4464,7 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
           properties.lineSpacingType === 'Percent' && !properties.fontLineHeight &&
           !Number(properties.spacingBefore) && !Number(properties.spacingAfter)) {
         const line = sourceTerminalEmptyLine(doc, section, para, pitches, font, base, percent) ??
-          (metadata?.paragraphs[String(section) + ':' + (para + 1)]?.pageBreak
+          (breakAfter
             ? sourceTerminalEmptyLineAfterTable(doc, section, para, pitches, font, base, percent) : null);
         if (line) open = cssStyle(open, `line-height:${line.base}px;--hwp-body-line:${encodeHwpBodyLine(line)};`);
       }
@@ -4481,7 +4487,7 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
         if (lastTopParagraph !== para && wrapPage !== undefined && wrapY !== undefined && !noteStory && columnCount === 1 &&
             !paragraphControls.length && !properties.spacingAfter && !properties.spacingBefore &&
             properties.lineSpacingType === 'Percent' && base > font && font > 0 && largest <= font + .1 &&
-            (trailingBlank || para + 1 === paragraphCount || metadata?.paragraphs[`${section}:${para + 1}`]?.pageBreak)) {
+            (trailingBlank || para + 1 === paragraphCount || breakAfter)) {
           const room = JSON.parse(doc.getPageInfo(wrapPage)).footerArea?.y - wrapY;
           if (room >= font - .15 && room < (trailingBlank ? base : base * 2)) {
             const metrics = JSON.parse(doc.getParagraphLineMetrics(section, para, '[]'));
