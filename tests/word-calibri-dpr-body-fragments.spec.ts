@@ -77,6 +77,9 @@ function snapshot(root: Locator) {
 
 test('Calibri auto line metrics keep the complete paragraph decision when print splits its ASCII prefix', async ({ page }) => {
   await page.addInitScript(({ faceAsset, fallbackProbe, rawFraction }) => {
+    // Exercise the legacy system fallback deliberately. Mac, Linux and
+    // Android now use bundled Office substitutes when available.
+    Object.defineProperty(navigator, 'platform', { configurable: true, value: 'Win32' });
     const NativeFontFace = window.FontFace;
     window.FontFace = class extends NativeFontFace {
       constructor(family: string, source: string | BufferSource, options?: FontFaceDescriptors) {

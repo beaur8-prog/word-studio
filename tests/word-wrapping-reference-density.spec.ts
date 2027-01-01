@@ -68,6 +68,9 @@ function fixture({ wrapped, mixed }: Scenario) {
 
 async function emulateDensitySensitiveFallback(page: Page) {
   await page.addInitScript(({ family, asset }) => {
+    // Exercise the legacy system fallback deliberately. Mac, Linux and
+    // Android now use bundled Office substitutes when available.
+    Object.defineProperty(navigator, 'platform', { configurable: true, value: 'Win32' });
     const NativeFace = window.FontFace;
     window.FontFace = class extends NativeFace {
       constructor(name: string, source: string | BufferSource, options?: FontFaceDescriptors) {

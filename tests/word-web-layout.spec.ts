@@ -102,7 +102,7 @@ for (const scale of [1, 1.25, 1.5]) {
       await expect.poll(() => observed(reopened)).toEqual(state);
       const paragraph = reopened.locator('p').first();
       await paragraph.click();
-      await page.keyboard.press('ControlOrMeta+End');
+      await page.keyboard.press(process.platform === 'darwin' ? 'Meta+ArrowDown' : 'Control+End');
       await page.keyboard.insertText(' Edited.');
       await expect(paragraph).toHaveText(message + ' Edited.');
       await expect.poll(async () => (await observed(reopened)).fitted).toBe(true);

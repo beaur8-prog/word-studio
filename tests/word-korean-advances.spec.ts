@@ -11,9 +11,11 @@ test('Windows Batang design widths expand a fitting Word line and leave other fa
     const measure = CanvasRenderingContext2D.prototype.measureText;
     const host = document.createElement('div');
     host.style.cssText = 'position:fixed;left:-3000px;width:600px';
+    // Preserve the exact line on hosts without Batang. The font
+    // shorthand would otherwise reset its inline runs to normal leading.
     host.innerHTML = `<div class="print-content">
       <p data-word-paragraph-style="Normal" data-word-line-rule="exact" data-exact-line-height="true"
-        style="line-height:22px;white-space:pre-wrap;direction:ltr;text-align:left"><span style="font:13pt Batang">한글 문서</span><span style="font:13pt Batang"><u>    </u></span></p></div>`;
+        style="font:13pt/22px Batang;white-space:pre-wrap;direction:ltr;text-align:left"><span style="font:13pt/22px Batang">한글 문서</span><span style="font:13pt/22px Batang"><u>    </u></span></p></div>`;
     document.body.append(host);
     const p = host.querySelector('p')!;
     const label = p.querySelector('span')!;

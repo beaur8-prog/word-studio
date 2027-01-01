@@ -65,7 +65,9 @@ export function layoutTabs(root: HTMLElement) {
         const measure = document.createElement('span');
         // Apply the document's font fallback rules to cloned styled runs too,
         // while staying outside ProseMirror's observed editing DOM.
-        measure.className = 'tiptap';
+        // Story paragraphs outside .tiptap do not use its run-level font
+        // substitutions. Adding those only to the probe shifts tab stops.
+        if (paragraph.closest('.tiptap')) measure.className = 'tiptap';
         // Chromium can return an empty font shorthand for a mixed computed
         // style. Copy longhands so measurement uses the paragraph's typeface.
         Object.assign(measure.style, { position: 'fixed', left: '-10000px', visibility: 'hidden', whiteSpace: 'pre', width: 'max-content', textIndent: '0', padding: '0', minHeight: '0',

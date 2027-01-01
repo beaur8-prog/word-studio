@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 
 /** Keep the real command groups mounted, including their inputs and popovers.
@@ -6,16 +6,17 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 export function RibbonPager({ children, tabs = false }: { children?: ReactNode; tabs?: boolean }) {
   const rail = useRef<HTMLDivElement>(null);
   const [edges, setEdges] = useState({ left: false, right: false });
+  const update = useCallback(() => {
+    const element = rail.current!, bar = element.parentElement!;
+    // The tab arrows have no permanent slot. Exclude their own width when
+    // deciding whether all the tabs now fit (e.g. after maximising).
+    const overflow = bar.scrollWidth - (tabs ? element.offsetWidth : 0) > bar.clientWidth + 1;
+    const left = overflow && bar.scrollLeft > 1;
+    const right = overflow && bar.scrollLeft + bar.clientWidth < bar.scrollWidth - 1;
+    setEdges(old => old.left === left && old.right === right ? old : { left, right });
+  }, [tabs]);
   useLayoutEffect(() => {
     const element = rail.current!, bar = element.parentElement!;
-    const update = () => {
-      // The tab arrows have no permanent slot. Exclude their own width when
-      // deciding whether all the tabs now fit (e.g. after maximising).
-      const overflow = bar.scrollWidth - (tabs ? element.offsetWidth : 0) > bar.clientWidth + 1;
-      const left = overflow && bar.scrollLeft > 1;
-      const right = overflow && bar.scrollLeft + bar.clientWidth < bar.scrollWidth - 1;
-      setEdges(old => old.left === left && old.right === right ? old : { left, right });
-    };
     // Browser focus scrolling only considers the scrollport. A sticky rail
     // can still hide the focused button, even after ArrowRight or F10.
     const revealFocus = () => {
@@ -46,7 +47,7 @@ export function RibbonPager({ children, tabs = false }: { children?: ReactNode; 
       bar.removeEventListener('scroll', update);
       bar.removeEventListener('focusin', revealFocus);
     };
-  }, [tabs]);
+  }, [update]);
   function advance(forward: boolean) {
     const element = rail.current!, bar = element.parentElement!;
     const start = bar.getBoundingClientRect().left + parseFloat(getComputedStyle(bar).paddingLeft);
@@ -65,6 +66,9 @@ export function RibbonPager({ children, tabs = false }: { children?: ReactNode; 
       distance = (forward ? near > 1 : near < -1) ? near : far;
     }
     bar.scrollBy({ left: Math.max(-width, Math.min(distance, width)) });
+    // A second pointer or keyboard command may precede the scroll event.
+    // Keep disabled arrows in sync with the newly visible groups.
+    update();
   }
   return <div ref={rail} className={tabs ? 'tab-pager' : 'ribbon-pager'}>
     {(edges.left || edges.right) && <>

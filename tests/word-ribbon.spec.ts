@@ -73,7 +73,7 @@ test('the ribbon collapses, opens temporarily, pins and returns to the selection
   const bar = page.locator('.ribbon');
   const press = (key: string) => page.keyboard.press(key);
   await edit.fill('선택한 글자');
-  await press('Control+a');
+  await press('ControlOrMeta+a');
   await press('Alt');
   await expect(page.locator('.office-shell')).toHaveAttribute('data-ribbon-tips', 'true');
   await press('n');
@@ -118,7 +118,7 @@ test('command search keeps the selection, ignores IME Enter, and can insert a ta
   await start(page);
   const edit = editor(page), input = search(page);
   await edit.fill('검색할 문장');
-  await page.keyboard.press('Control+a');
+  await page.keyboard.press('ControlOrMeta+a');
   await page.keyboard.press('Alt+q');
   await expect(input).toBeFocused();
   await input.fill('진하게');
