@@ -58,6 +58,7 @@ export type FlowInline = [
   // A short, non-splitting table also needs its empty host's alignment.
   // Older tall and paired grids have no extra slot.
   alignment?: number,
+  pictures?: [width: number, height: number][],
 ];
 export type FlowGrid = [
   bodyWidth: number,
@@ -93,7 +94,12 @@ function valid(input: unknown): input is FlowGrid {
     if (
       !Array.isArray(inline) ||
       (inline.length !== 13 &&
-        (inline.length !== 14 ||
+        ((inline.length !== 14 &&
+          (inline.length !== 15 ||
+            !count(inline[14], 32) ||
+            inline[14].some(
+              (img: unknown) => !Array.isArray(img) || img.length !== 2 || !size(img[0]) || !size(img[1]),
+            ))) ||
           inline[0] !== 0 ||
           inline[1] !== -1 ||
           inline[2] !== 1 ||
@@ -172,6 +178,7 @@ function valid(input: unknown): input is FlowGrid {
       !int(cut[1], 0, cols - 1) ||
       !int(cut[2], 0, 9999) ||
       !int(cut[3], cut[2], 9999) ||
+      (inline !== undefined && cut[3] !== 0) ||
       cut[0] * cols + cut[1] <= last
     )
       return false;

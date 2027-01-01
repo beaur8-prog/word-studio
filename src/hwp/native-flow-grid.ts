@@ -122,6 +122,21 @@ function suffix(body: string) {
 }
 const splitModes = ['NONE', 'TABLE', 'CELL'];
 const lateral = ['intent', 'left', 'right'];
+
+function inlinePictures(inner: string) {
+  const sizes: [number, number][] = [];
+  for (const item of elementRanges(inner, 'hp:pic')) {
+    if (
+      !head(item.inner, 'pos').includes('treatAsChar="1"') ||
+      item.inner.includes('<hp:caption') ||
+      sizes.length >= 32
+    )
+      return;
+    const size = head(item.inner, 'sz');
+    sizes.push([integer(size, 'width'), integer(size, 'height')]);
+  }
+  return sizes;
+}
 function inlineInfo(
   doc: HwpDocument,
   section: number,
@@ -138,7 +153,7 @@ function inlineInfo(
   if (
     !t ||
     grids.length > 2 ||
-    /<hp:(?:header|footer|footNote|endNote|pic|container|equation|ole|rect)\b/.test(owner.inner)
+    /<hp:(?:header|footer|footNote|endNote|container|equation|ole|rect)\b/.test(owner.inner)
   )
     return;
   const carrier = metrics(owner.inner, true)[2];
@@ -191,6 +206,9 @@ function inlineInfo(
     const index = gridAlignment.findIndex((k) => shape.includes('horizontal="' + k + '"'));
     if (index < 0) return;
     info[13] = index;
+    const pictures = inlinePictures(t.inner);
+    if (!pictures) return;
+    if (pictures.length) info[14] = pictures;
   } else if (carrier[0][2] < bodyHeight * 0.55) return;
   return info;
 }
@@ -207,7 +225,8 @@ function read(
     !bodyLines.test(owner) ||
     !cuts.length ||
     (!inline && cuts.every((v) => !v[3])) ||
-    /<hp:(?:pic|container|footNote|endNote|equation|ole|rect|shapeComment)\b/.test(grid)
+    /<hp:(?:container|footNote|endNote|equation|ole|rect)\b/.test(grid) ||
+    (!inline?.[14] && /<hp:(?:pic|shapeComment)\b/.test(grid))
   )
     return;
   const tables = Array.from(grid.matchAll(framePattern), (m) => frame(m[0]));
@@ -406,7 +425,7 @@ export function editSpacings(header: string) {
   };
 }
 
-function restoreFrames(source: string, grid: FlowGrid) {
+function restoreFrames(source: string, grid: FlowGrid, overflow: boolean) {
   let index = 0;
   const transformed = source.replace(framePattern, (part) => {
     const stored = grid[3][index++],
@@ -415,7 +434,7 @@ function restoreFrames(source: string, grid: FlowGrid) {
       !stored ||
       stored[0] !== current[0] ||
       stored[1] !== current[1] ||
-      (grid[7] && grid[7][13] === undefined
+      (grid[7] && (grid[7][13] === undefined || (overflow && index === 1))
         ? stored[2] > grid[0] + 750 || stored[2] < current[2] * 0.4 || stored[2] > current[2] * 2
         : Math.abs(stored[2] - current[2]) > 75 * Math.max(1, current[1]))
     )
@@ -462,7 +481,23 @@ function restoreFrames(source: string, grid: FlowGrid) {
 }
 
 function editGrid(inner: string, grid: FlowGrid, styles: ReturnType<typeof editSpacings>) {
-  const frames = restoreFrames(inner, grid);
+  const expected = grid[7]?.[14] ?? [];
+  if (expected.length || inner.includes('<hp:pic ')) {
+    const actual = inlinePictures(inner);
+    if (
+      !actual ||
+      actual.length !== expected.length ||
+      actual.some(([w, h], i) => Math.abs(w - expected[i][0]) > 75 || Math.abs(h - expected[i][1]) > 75)
+    )
+      return;
+  }
+  const overflow =
+    grid[7]?.[13] !== undefined &&
+    grid[3].length > 1 &&
+    grid[3][0][2] <= grid[0] + 75 &&
+    grid[4].some((c) => c[3] > 1) &&
+    integer(head(inner, 'sz'), 'width') > grid[0] + 750;
+  const frames = restoreFrames(inner, grid, overflow);
   const cells = walk(frames, 'hp:tc', (tag, body, i) => {
     const record = grid[4][i];
     const offset = suffix(body),
@@ -471,7 +506,9 @@ function editGrid(inner: string, grid: FlowGrid, styles: ReturnType<typeof editS
     if (
       !record ||
       now.slice(0, 4).some((n, k) => n !== record[k]) ||
-      (grid[7] && grid[7][13] === undefined
+      (grid[7] &&
+      (grid[7][13] === undefined ||
+        (overflow && (record[3] > 1 || Math.abs(now[4] - record[4]) < record[4] * 0.02)))
         ? record[4] > grid[0] + 750
         : Math.abs(now[4] - record[4]) > 75 * record[3])
     )
@@ -729,6 +766,49 @@ export function pictureFollowingGrid(inner: string, top: number, bodyHeight: num
   return inner.replace(bodyLines, '') + lineArray(lines);
 }
 
+// The HTML paste can assign a default width to columns that occur only
+// inside a span. Check both painted edges, not just the XML width. A
+// repair at the same page count must restore the original columns with
+// no migration to another sheet, loss of a cell or new vertical overrun.
+function correctedMergedWidth(doc: HwpDocument, check: HwpDocument, touched: Plan[]) {
+  let fixed = false;
+  for (const { grid, section, paragraph } of touched) {
+    const frame = grid[7];
+    if (!frame || frame[13] === undefined) return false;
+    const measure = (d: HwpDocument) => {
+      const boxes: { pageIndex: number; x: number; y: number; w: number; h: number }[] = JSON.parse(
+        d.getTableCellBboxes(section, paragraph, 0),
+      );
+      if (!boxes.length || boxes.some((c) => c.pageIndex !== boxes[0].pageIndex)) return;
+      const x = Math.min(...boxes.map((c) => c.x)),
+        y = Math.min(...boxes.map((c) => c.y));
+      const right = Math.max(...boxes.map((c) => c.x + c.w));
+      const bottom = Math.max(...boxes.map((c) => c.y + c.h));
+      const width = right - x;
+      return {
+        page: boxes[0].pageIndex,
+        count: boxes.length,
+        width,
+        bottom,
+        error: Math.abs(x - frame[11] / 75) + Math.abs(y - frame[12] / 75) + Math.abs(width - grid[3][0][2] / 75),
+      };
+    };
+    const input = measure(doc),
+      result = measure(check);
+    if (
+      !input ||
+      !result ||
+      input.page !== result.page ||
+      input.count !== result.count ||
+      result.error > input.error + 2 ||
+      result.bottom > Math.max(input.bottom, (frame[12] + grid[3][0][3]) / 75) + 2
+    )
+      return false;
+    if (input.width > grid[0] / 75 + 10 && result.width <= grid[0] / 75 + 1 && result.error + 8 < input.error)
+      fixed = true;
+  }
+  return fixed;
+}
 /** Restore untouched whole grids after all other package rewrites. Always
  * verify the saved format, since the binary writer can paginate differently.
  * Edits and unsupported control arrangements use the live, editable grid. */
@@ -737,7 +817,12 @@ export function restoreFlowGrids(
   doc: HwpDocument,
   html: string,
   format: 'hwp' | 'hwpx',
-  options: { scope?: 'continued' | 'single'; target?: number; verify?: (check: HwpDocument) => boolean } = {},
+  options: {
+    scope?: 'continued' | 'single';
+    target?: number;
+    overflowOnly?: boolean;
+    verify?: (check: HwpDocument, corrected: boolean) => boolean;
+  } = {},
 ): HwpDocument {
   if (!html.includes(flowGridAttribute + '=')) return doc;
   let candidate: HwpDocument | undefined;
@@ -751,9 +836,13 @@ export function restoreFlowGrids(
       if (!grid) continue;
       const inline = grid[7];
       if (options.scope === 'single') {
-        if (inline?.[13] !== undefined) grids.push(grid);
+        if (inline?.[13] !== undefined && (!options.overflowOnly || grid[3].length > 1)) grids.push(grid);
       } else if (inline) {
-        if (!options.scope && (inline[13] === undefined || grid[2][2][0][2] >= grid[1] * 0.55)) grids.push(grid);
+        if (
+          !options.scope &&
+          (inline[13] === undefined || (inline[14] === undefined && grid[2][2][0][2] >= grid[1] * 0.55))
+        )
+          grids.push(grid);
       } else if (tag.includes('data-export-flow-grid=')) grids.push(grid);
     }
     if (!grids.length) return doc;
@@ -776,6 +865,7 @@ export function restoreFlowGrids(
       for (let paragraph = 0; paragraph < owners.length && grids.length; paragraph++) {
         const p = owners[paragraph];
         if (!p.inner.includes('<hp:tbl ')) continue;
+        if (options.overflowOnly && integer(head(p.inner, 'sz'), 'width') <= width + 750) continue;
         const [rows, cols] = values(head(p.inner, 'tbl'), tableSize);
         for (const [index, grid] of grids.entries()) {
           if (
@@ -824,7 +914,11 @@ export function restoreFlowGrids(
       const target = options.target;
       if (target && Math.abs(next.pageCount() - target) > Math.abs(doc.pageCount() - target)) return Infinity;
       const value = evaluateGridLayout(next, doc, touched);
-      return Number.isFinite(value) && options.verify && !options.verify(next) ? Infinity : value;
+      return Number.isFinite(value) &&
+        options.verify &&
+        !options.verify(next, next.pageCount() === doc.pageCount() && correctedMergedWidth(doc, next, touched))
+        ? Infinity
+        : value;
     };
     let score: number;
     try {

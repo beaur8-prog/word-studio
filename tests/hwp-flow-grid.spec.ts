@@ -26,7 +26,24 @@ test('bounded grid measurements contain numeric geometry and text keys only', ()
     const bytes = strToU8(JSON.stringify(input));
     return '1.' + bytes.length + '.' + Buffer.from(deflateSync(bytes)).toString('base64');
   };
+  const frame = [0, -1, 1, 0, 0, 0, 0, 0, 0, [0], '1234567890abcdef', 120, 120, 1];
+  expect(
+    parseFlowGrid(
+      untrusted([
+        ...example.slice(0, 6),
+        [
+          [0, 0, 0, 0],
+          [1, 0, 0, 0],
+        ],
+        [...frame, [[7200, 3600]]],
+      ]),
+    )?.[7]?.[14],
+  ).toEqual([[7200, 3600]]);
   for (const bad of [
+    untrusted([...example, [...frame, [[0, 3600]]]]),
+    untrusted([...example, [...frame, [[7200, 1e8]]]]),
+    untrusted([...example, [...frame, Array.from({ length: 33 }, () => [100, 200])]]),
+    untrusted([...example, [...frame.slice(0, -1), 88]]),
     '<hp:t>body</hp:t>',
     '1.10485760.eA==',
     packed.replace(/^1\.\d+\./, '1.10.'),
@@ -429,4 +446,89 @@ test('only a fitting inline picture gets a line origin after a restored table', 
     ];
   });
   expect(checks).toEqual([true, false, false, false, false, false]);
+});
+
+test('a bad default width for a merged parent cannot send its nested grid off the paper', async ({ page }) => {
+  await page.goto('/');
+  const template = await readFile('tests/fixtures/hwp/landscape-pagination.hwp');
+  const result = await page.evaluate(async (data) => {
+    const { default: init, HwpDocument } = await import('/node_modules/@rhwp/core/rhwp.js');
+    await init({ module_or_path: new URL('/node_modules/@rhwp/core/rhwp_bg.wasm', location.origin) });
+    const { strFromU8, strToU8, zipSync, unzipSync } = await import('/node_modules/.vite/deps/fflate.js');
+    const { readFlowGrids } = await import('/src/hwp/native-flow-grid.ts');
+    const { readFlowLines, fitSingleGrids } = await import('/src/hwp/native-flow-lines.ts');
+    const orig = new HwpDocument(Uint8Array.from(atob(data), (c) => c.charCodeAt(0)));
+
+    const files = unzipSync(orig.exportHwpx()),
+      key = 'Contents/section0.xml';
+    const raw = strFromU8(files[key]),
+      grid = raw.match(/<hp:tbl\b[^]*?<\/hp:tbl>/)![0];
+
+    const first = grid.slice(0, grid.indexOf('</hp:tr>')) + '</hp:tr></hp:tbl>';
+    const base = first
+      .replace('rowCnt="25"', 'rowCnt="1"')
+      .replace('treatAsChar="0"', 'treatAsChar="1"')
+      .replace('horzRelTo="COLUMN"', 'horzRelTo="PARA"');
+    const child = base
+      .replace('width="70000"', 'width="38000"')
+      .replaceAll('width="35000"', 'width="19000"')
+      .replaceAll('horzsize="34718"', 'horzsize="18718"')
+      .replace('height="156000"', 'height="3000"');
+    function make(width: number, test = false) {
+      const root = base.slice(0, base.indexOf('</hp:tc>')) + '</hp:tc></hp:tr></hp:tbl>';
+      const block = root
+        .replace('id="2141913664"', 'id="7891"')
+        .replace('height="156000"', 'height="6000"')
+        .replace('height="3000"', 'height="6000"')
+        .replace('colSpan="1"', 'colSpan="2"')
+        .replace(/width="(?:70000|35000)"/g, 'width="' + width + '"')
+        .replace('horzsize="34718"', 'horzsize="59718"')
+        .replace('<hp:t>COLUMN-1</hp:t>', test ? child.replace('COLUMN-1', 'Edited') : child);
+      const body =
+        '<hp:p id="1" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="0">' +
+        block +
+        '</hp:run><hp:linesegarray><hp:lineseg textpos="0" vertpos="1600" vertsize="6566" textheight="6566" baseline="5500" spacing="600" horzpos="0" horzsize="72186" flags="393216"/></hp:linesegarray></hp:p>';
+      files[key] = strToU8(
+        raw
+          .replace(grid, '')
+          .replace(
+            '</hs:sec>',
+            body +
+              '<hp:p id="612" paraPrIDRef="0" styleIDRef="0" pageBreak="1" columnBreak="0" merged="0"><hp:run charPrIDRef="0"><hp:t>Last line</hp:t></hp:run><hp:linesegarray><hp:lineseg textpos="0" vertpos="0" vertsize="1000" textheight="1000" baseline="850" spacing="600" horzpos="0" horzsize="72186" flags="393216"/></hp:linesegarray></hp:p></hs:sec>',
+          ),
+      );
+      return new HwpDocument(zipSync(files));
+    }
+    const src = make(60000),
+      record = readFlowGrids(src)(0, 1, 0, 0, true);
+    const html =
+      '<table data-hwp-native-grid="[60000,[400,400],[[0,2,60000]]]" data-hwp-flow-grid="' +
+      record +
+      '"><tr><td colspan="2"></td></tr></table>';
+    const sample = JSON.parse(readFlowLines(src)(0, 2).split('"')[1].replaceAll('&quot;', '"'));
+
+    const results = [];
+    for (const [width, b] of [
+      [88000, false],
+      [70000, false],
+      [88000, true],
+    ] as const) {
+      const doc = make(width, b);
+      for (const fmt of ['hwpx', 'hwp'] as const) {
+        const result = fitSingleGrids(HwpDocument, doc, html, [sample], fmt, false);
+        if (result === doc) results.push(null);
+        else {
+          const saved = new HwpDocument(fmt === 'hwp' ? result.exportHwp() : result.exportHwpx());
+          results.push([doc.pageCount(), saved.pageCount(), JSON.parse(saved.getTableCellBboxes(0, 1, 0))[0].w]);
+          saved.free();
+          result.free();
+        }
+      }
+      doc.free();
+    }
+    src.free();
+    orig.free();
+    return results;
+  }, template.toString('base64'));
+  expect(result).toEqual([[2, 2, 800], [2, 2, 800], null, null, null, null]);
 });

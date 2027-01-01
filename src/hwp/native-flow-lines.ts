@@ -275,19 +275,24 @@ export function fitSingleGrids(
   if (!samples?.length || doc.pageCount() > 512 || !html.includes('data-hwp-flow-grid=')) return doc;
   const target = samples[0][2],
     current = doc.pageCount();
-  if (current <= target || samples.some((x) => x[2] !== target)) return doc;
+  if (current < target || samples.some((x) => x[2] !== target)) return doc;
+  if (current === target && (!html.includes('data-hwp-native-grid=') || !html.includes('colspan='))) return doc;
   let before: ReturnType<typeof observe> | undefined;
-  let verifiedPages = 0;
+  let verifiedPages = 0,
+    corrected = false;
   const tables = restoreFlowGrids(Core, doc, html, format, {
     scope: 'single',
-    verify(actual) {
+    overflowOnly: current === target,
+    verify(actual, widthFixed) {
       const pages = actual.pageCount();
-      if (pages < target || (!retryLines && pages >= current)) return false;
+      if (pages < target || (current === target && !widthFixed) || (!retryLines && !widthFixed && pages >= current))
+        return false;
       before ??= observe(doc, []);
       const after = observe(actual, []);
       if (after.texts !== before.texts || after.objects !== before.objects || after.overflow > before.overflow)
         return false;
       verifiedPages = pages;
+      corrected = widthFixed;
       return true;
     },
   });
@@ -300,7 +305,7 @@ export function fitSingleGrids(
       return result;
     }
   }
-  if (verifiedPages < current) return tables;
+  if (verifiedPages < current || corrected) return tables;
   tables.free();
   return doc;
 }
