@@ -31,6 +31,7 @@ import { HwpSourceAdvanceEditor } from './hwp-text-advance-editor';
 import { HwpCellLineMetrics } from './hwp-cell-line-metrics';
 import { HwpBodyLineMetrics } from './hwp-body-line-metrics';
 import { WordOverlap } from './word-overlap';
+import { Insertion, DeletedText } from './revisions';
 import { DocumentBookmark } from './document-anchors';
 import { NoteReference, DocumentNote, DocumentField, ColumnGroup, SectionContent } from './document-stories';
 import { DocumentSymbol } from './document-symbols';
@@ -175,7 +176,7 @@ export const editorExtensions = [
   BlockImage.configure({ allowBase64: true }),
   InlineImage, DocumentDrawingAnchor,
   DocumentTab,
-  DocumentBookmark,
+  DocumentBookmark, Insertion, DeletedText,
   NoteReference, DocumentNote, DocumentField, ColumnGroup, SectionContent,
   DocumentSymbol,
   WordOverlap,

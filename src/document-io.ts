@@ -1,3 +1,4 @@
+import { readRevision, type RevisionInfo } from './revision-data';
 import { appendStoryRule } from './docx-story-rule';
 import { parseStoryRule, storyRuleAttribute } from './word-story-rule';
 import { activeHwpWordSpace, hwpWordSpaceNamespace } from './hwp-word-space';
@@ -145,7 +146,7 @@ const MAX_FILE_BYTES = documentLimits.documentFileBytes;
 export function documentFileLimit(extension: string | undefined): number {
   return extension === 'wordstudio' ? documentLimits.studioDocumentBytes : extension === 'html' || extension === 'htm' ? documentLimits.hwpEditableHtmlBytes : MAX_FILE_BYTES;
 }
-const INLINE = new Set(["text", "hardBreak", "inlineImage", "documentTab", "wordOverlap", "hwpBoxedDigit", "documentBookmark", "noteReference", "documentField", "documentSymbol", "documentDrawingAnchor"]);
+const INLINE = new Set(["text", "deletedText", "hardBreak", "inlineImage", "documentTab", "wordOverlap", "hwpBoxedDigit", "documentBookmark", "noteReference", "documentField", "documentSymbol", "documentDrawingAnchor"]);
 const BLOCKS = new Set([
   "paragraph",
   "heading",
@@ -172,7 +173,7 @@ const MARKS = new Set([
   "highlight",
   "link",
   "code",
-  "commentAnchor", "wordReflection",
+  "commentAnchor", "wordReflection", "insertion",
 ]);
 
 function fail(message: string): never {
@@ -212,7 +213,7 @@ export function validateDocument(input: unknown): StudioDocument {
   if (!object(input)) fail("Word Studio 문서가 올바른 JSON 객체가 아닙니다.");
   keysOnly(
     input,
-    ["id", "format", "version", "title", "content", "page", "wordDefaultLanguage", "wordAutoHyphenation", "wordDoNotExpandShiftReturn", "wordWrapTrailSpaces", "wordDefaultHangingSpaces", "comments", "updatedAt"],
+    ["id", "format", "version", "title", "content", "page", "wordDefaultLanguage", "wordAutoHyphenation", "wordDoNotExpandShiftReturn", "wordWrapTrailSpaces", "wordDefaultHangingSpaces", "wordTrackRevisions", "comments", "updatedAt"],
     "문서",
   );
   if (input.format !== "word-studio" || input.version !== 1)
@@ -231,6 +232,8 @@ export function validateDocument(input: unknown): StudioDocument {
     fail('Word 수동 줄바꿈 정렬 설정이 올바르지 않습니다.');
   if (input.wordWrapTrailSpaces !== undefined && typeof input.wordWrapTrailSpaces !== 'boolean')
     fail('Word 줄 끝 공백 설정이 올바르지 않습니다.');
+  if (input.wordTrackRevisions !== undefined && input.wordTrackRevisions !== true)
+    fail('변경 내용 추적 설정이 올바르지 않습니다.');
   if (input.wordDefaultHangingSpaces !== undefined && input.wordDefaultHangingSpaces !== true)
     fail('Word 기본 공백 조판 설정이 올바르지 않습니다.');
   if (!boundedString(input.title, 512) || !validDate(input.updatedAt))
@@ -464,6 +467,8 @@ export function validateDocument(input: unknown): StudioDocument {
         )
           fail("표 셀 크기가 올바르지 않습니다.");
     }
+    if (type === 'deletedText' && (!readRevision(attrs?.info) || !boundedString(attrs?.value,8000) || !attrs?.value))
+      fail('삭제 변경 이력이 올바르지 않습니다.');
     if (type === "text") {
       if (!boundedString(value.text, 4000000) || !value.text)
         fail("텍스트 요소가 올바르지 않습니다.");
@@ -494,6 +499,8 @@ export function validateDocument(input: unknown): StudioDocument {
             ))
         )
           fail("텍스트 서식 속성이 올바르지 않습니다.");
+        if (mark.type === 'insertion' && (type !== 'text' || !object(mark.attrs) || !readRevision(mark.attrs.info)))
+          fail('삽입 변경 이력이 올바르지 않습니다.');
         if (mark.type === 'wordReflection' && (type !== 'text' || !object(mark.attrs) || !parseWordReflection(mark.attrs.effect)))
           fail('글자 반사 효과 정보가 올바르지 않습니다.');
         if (
@@ -504,7 +511,7 @@ export function validateDocument(input: unknown): StudioDocument {
       }
     }
     const leaf = [
-      "text",
+      "text", "deletedText",
       "hardBreak",
       "horizontalRule",
       "pageBreak",
@@ -952,8 +959,9 @@ export async function importFile(file: File): Promise<ImportResult> {
       core.getElementsByTagNameNS(dc, 'description')[0]?.textContent === wordStudioDescription;
     if (defaultHangingSpaces || !legacyStudio) doc.wordDefaultHangingSpaces = true;
   }
+  if (trackingEnabled) doc.wordTrackRevisions = true;
   if (revisions || trackingEnabled)
-    warnings.push('변경 내용 추적은 최종 본문으로 가져옵니다. 검토 이력은 보존하지 않습니다.');
+    warnings.push('변경 내용 추적은 본문과 셀의 텍스트 삽입·삭제를 지원합니다. 이동·서식·구조 변경과 다른 영역의 이력은 일부 제외될 수 있어 사본으로 저장합니다.');
   const background = readWordBackground(body, settings, warnings);
   if (background) for (const page of new Set([doc.page, ...pages])) page.wordBackground = background;
   if (checkboxCount) warnings.push(`체크 상자 ${checkboxCount}개를 선택 상태가 유지되는 기호로 가져왔습니다. Word 양식 컨트롤은 기호로 변환됩니다.`);
@@ -1101,6 +1109,26 @@ class DocumentTextRun extends TextRun {
     // Match the library's nonzero spacing order, ahead of size and later properties.
     if (position >= 0 && position < spacing) properties.splice(position, 0, properties.splice(spacing, 1)[0]);
     return result;
+  }
+}
+
+// Keep ordinary run formatting (including explicit zero spacing and extended
+// script fonts) inside the native OOXML revision instead of retyping plain text.
+class ReviewedText extends TextRun {
+  constructor(private readonly pieces:TextRun[], private readonly change:RevisionInfo, private readonly serial:number, private readonly deleted:boolean) {
+    super('');
+  }
+  prepForXml(context: Parameters<TextRun['prepForXml']>[0]): ReturnType<TextRun['prepForXml']> {
+    const parts = this.pieces.map(run => run.prepForXml(context)!).filter(Boolean);
+    if (this.deleted) for (const part of parts) {
+      const children=part['w:r'];
+      if (Array.isArray(children)) for (let i=0;i<children.length;i++) {
+        const item=children[i];
+        if (item && typeof item==='object' && 'w:t' in item) children[i]={'w:delText':item['w:t']};
+      }
+    }
+    return { [this.deleted?'w:del':'w:ins']:[{_attr:{'w:id':this.serial,'w:author':this.change.author,
+      ...(this.change.date?{'w:date':this.change.date}:{})}}, ...parts] };
   }
 }
 
@@ -1446,12 +1474,13 @@ export async function exportDocx(document: StudioDocument, { interactive = false
   const noteIds = new Map([...notes.keys()].map((id, index) => [id, index + 1]));
   let listId = 0;
   const commentIds = new Map(document.comments.map((comment, i) => [comment.id, i]));
+  let changeSerial=0;
   const remaining = new Map<string, number>();
   const bookmarkNames = new Set<string>(), bookmarkAliases = new Map<string, string>();
   const anchored = (node: JSONContent): string[] => (node.marks?.find(m => m.type === 'commentAnchor')?.attrs?.ids || '').split(' ').filter((id: string) => commentIds.has(id));
   const count = (node: JSONContent) => {
     if (node.type === 'documentBookmark') bookmarkNames.add(String(node.attrs?.name || ''));
-    if (node.type === 'text' || node.type === 'documentTab') for (const id of anchored(node)) remaining.set(id, (remaining.get(id) ?? 0) + 1);
+    if (node.type === 'text' || node.type === 'documentTab' || node.type === 'deletedText') for (const id of anchored(node)) remaining.set(id, (remaining.get(id) ?? 0) + 1);
     node.content?.forEach(count);
   };
   count(document.content);
@@ -1475,7 +1504,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
         runs.push(new CommentRangeStart(numeric), new CommentRangeEnd(numeric), new TextRun({ children: [new CommentReference(numeric)] }));
     }
     for (const node of nodes) {
-      if (node.type === "text" || node.type === "documentTab") {
+      if (node.type === "text" || node.type === "documentTab" || node.type === "deletedText") {
         const ids = anchored(node);
         for (const id of ids) if (!opened.has(id)) { runs.push(new CommentRangeStart(commentIds.get(id)!)); opened.add(id); }
         // Paragraph rPr formats the paragraph mark in OOXML, not every text
@@ -1485,16 +1514,19 @@ export async function exportDocx(document: StudioDocument, { interactive = false
         const textStyle = node.marks?.find(mark => mark.type === 'textStyle')?.attrs;
         const latinFont = activeHwpLatinFont(textStyle?.hwpLatinFont, textStyle?.fontFamily) ? textStyle?.hwpLatinFont : undefined;
         const options = { ...defaults, ...runOptions(node), ...(runTracking.has(node) ? { characterSpacing: runTracking.get(node) } : {}),
-          ...(node.type === 'documentTab' ? { text: '\t' } : {}) };
+          ...(node.type === 'documentTab' ? { text: '\t' } : node.type === 'deletedText' ? {text:String(node.attrs?.value)} : {}) };
         const space = textStyle && activeHwpWordSpace(textStyle.hwpWordSpace, textStyle.fontFamily, textStyle.fontSize,
           textStyle.letterSpacing, false, options.scale);
         // A new letter at the edge of a measured ordinary space keeps the
         // base tracking. Project the extra advance only onto literal U+0020.
-        const wordRuns = space && !latinFont && options.characterSpacing === space.base && options.text?.includes(' ')
+        const ordinaryRuns = space && !latinFont && options.characterSpacing === space.base && options.text?.includes(' ')
           ? options.text.split(/( +)/).filter(Boolean).map(text => text[0] === ' '
             ? new DocumentTextRun({ ...options, text, characterSpacing: space.expanded }, reflection, undefined, space.value)
             : documentTextRun({ ...options, text }, reflection))
           : [documentTextRun(options, reflection, latinFont)];
+        const deleted = node.type === 'deletedText';
+        const info = readRevision(deleted ? node.attrs?.info : node.marks?.find(m=>m.type==='insertion')?.attrs?.info);
+        const wordRuns = info ? [new ReviewedText(ordinaryRuns, info, ++changeSerial, deleted)] : ordinaryRuns;
         const link = node.marks?.find((m) => m.type === "link");
         if (
           link &&
@@ -2168,6 +2200,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
       ...(groups.some(group => group.page.hideEmptyLines) ? [{ name: emptyLineDocxProperty, value: JSON.stringify(groups.flatMap((group, index) => group.page.hideEmptyLines ? [index] : [])) }] : []),
       ...(bookmarkAliases.size ? [{ name: bookmarkNamesProperty, value: JSON.stringify([...bookmarkAliases].map(([name, alias]) => [alias, name])) }] : []),
     ],
+    features:{trackRevisions:document.wordTrackRevisions},
     evenAndOddHeaderAndFooters: differentOddEven,
     hyphenation: { autoHyphenation: document.wordAutoHyphenation },
     compatibility: { noColumnBalance: groups.some(group => group.page.columns?.balance === false), doNotBreakWrappedTables: false,

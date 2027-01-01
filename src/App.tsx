@@ -4,6 +4,10 @@ import { visibleEditorPages } from './editor-visible-pages';
 import { layoutTextBoxes } from './textbox-frame';
 import { layoutFurnitureImages, storyExtraSpace, updateUniformTablePageBody } from './furniture-layout';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { DocumentCompare } from './DocumentCompare';
+import { GitCompare } from 'lucide-react';
+import { ReviewChanges, setTracking } from './ReviewChanges';
+import { FilePenLine, ListChecks } from 'lucide-react';
 import { FontPanel, FontNotice, useDocumentFonts } from './DocumentFonts';
 import { applyPictureFlow, pictureFlows } from './document-image';
 import { Dropdown, MenuItem, ColorTool, QuickTools } from './RibbonMenu';
@@ -385,6 +389,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     [wordDoNotExpandShiftReturn, setWordDoNotExpandShiftReturn] = useState(initial.wordDoNotExpandShiftReturn),
     [wordWrapTrailSpaces, setWordWrapTrailSpaces] = useState(initial.wordWrapTrailSpaces),
     [wordDefaultHangingSpaces, setWordDefaultHangingSpaces] = useState(initial.wordDefaultHangingSpaces),
+    [wordTrackRevisions, setTrack] = useState(initial.wordTrackRevisions),
     [comments, setComments] = useState<Comment[]>(initial.comments),
     [tab, setTab] = useState("홈"),
     [revision, setRevision] = useState(0),
@@ -414,7 +419,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     [saved, setSaved] = useState("새 문서"),
     [toast, setToast] = useState(""),
     [modal, setModal] = useState<
-      "new" | "link" | "fonts" | "section" | "header" | "comment" | "stats" | "about" | "keys" | Conversion | null
+      "new" | "link" | "fonts" | "compare" | "review" | "section" | "header" | "comment" | "stats" | "about" | "keys" | Conversion | null
     >(null),
     [modalValue, setModalValue] = useState(""),
     [linkError, setLinkError] = useState(false),
@@ -524,7 +529,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     content: initial.content,
     onCreate({ editor }) {
       editor.view.dispatch(editor.state.tr
-        .setMeta(documentMetadata, { page: initial.page, comments: initial.comments, ...wordLayoutOptions(initial) })
+        .setMeta(documentMetadata, { page: initial.page, comments: initial.comments, wordTrackRevisions:initial.wordTrackRevisions, ...wordLayoutOptions(initial) })
         .setMeta('addToHistory', false));
     },
     onUpdate({ editor }) {
@@ -543,10 +548,11 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       const doc = currentRef.current;
       const content = bodyJSON(editor.state.doc);
       const nextPage = metadata?.page ?? doc.page, nextComments = metadata?.comments ?? doc.comments;
-      if (content !== doc.content || nextPage !== doc.page || nextComments !== doc.comments) {
-        currentRef.current = { ...doc, content, page: nextPage, comments: nextComments, updatedAt: new Date().toISOString() };
+      const track=metadata ? metadata.wordTrackRevisions : doc.wordTrackRevisions;
+      if (content !== doc.content || nextPage !== doc.page || nextComments !== doc.comments || track !== doc.wordTrackRevisions) {
+        currentRef.current = { ...doc, content, page: nextPage, comments: nextComments, wordTrackRevisions: track, updatedAt: new Date().toISOString() };
       }
-      if (metadata) { setPage(metadata.page); setComments(metadata.comments); }
+      if (metadata) { setPage(metadata.page); setComments(metadata.comments); setTrack(metadata.wordTrackRevisions); }
       setSelectionVersion((x) => x + 1);
     },
     editorProps: {
@@ -611,20 +617,21 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     wordDoNotExpandShiftReturn,
     wordWrapTrailSpaces,
     wordDefaultHangingSpaces,
+    wordTrackRevisions,
     comments,
     updatedAt: new Date().toISOString(),
   };
   const disk = useDesktopDocument(editor, currentRef);
   const lastSessionDocument = useRef<string | undefined>(undefined);
   const sessionSignature = (doc: StudioDocument) => JSON.stringify([doc.id, doc.title, doc.page, doc.wordDefaultLanguage,
-    doc.wordAutoHyphenation, doc.wordDoNotExpandShiftReturn, doc.wordWrapTrailSpaces, doc.wordDefaultHangingSpaces, doc.comments, doc.content]);
+    doc.wordAutoHyphenation, doc.wordDoNotExpandShiftReturn, doc.wordWrapTrailSpaces, doc.wordDefaultHangingSpaces, doc.wordTrackRevisions, doc.comments, doc.content]);
   useEffect(() => {
     if (!editor || !session.current) return;
     const doc = currentRef.current, signature = sessionSignature(doc);
     if (lastSessionDocument.current === signature) return;
     const changed = lastSessionDocument.current !== undefined;
     lastSessionDocument.current = signature; session.current.onDocument(structuredClone(doc), changed);
-  }, [editor, documentId, title, page, wordDefaultLanguage, wordAutoHyphenation, wordDoNotExpandShiftReturn, wordWrapTrailSpaces, wordDefaultHangingSpaces, comments, revision]);
+  }, [editor, documentId, title, page, wordDefaultLanguage, wordAutoHyphenation, wordDoNotExpandShiftReturn, wordWrapTrailSpaces, wordDefaultHangingSpaces, wordTrackRevisions, comments, revision]);
   const overlays = useRef({ modal, command, fileMenu }); overlays.current = { modal, command, fileMenu };
   useEffect(() => {
     if (!editor || !session.current) return;
@@ -653,7 +660,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
   const unusedStartupDocument = (doc: StudioDocument) => !startupTouched.current && doc.id === initial.id &&
     doc.title === initial.title && doc.wordDefaultLanguage === initial.wordDefaultLanguage && doc.wordAutoHyphenation === initial.wordAutoHyphenation &&
     doc.wordDoNotExpandShiftReturn === initial.wordDoNotExpandShiftReturn &&
-    doc.wordWrapTrailSpaces === initial.wordWrapTrailSpaces && doc.wordDefaultHangingSpaces === initial.wordDefaultHangingSpaces &&
+    doc.wordWrapTrailSpaces === initial.wordWrapTrailSpaces && doc.wordDefaultHangingSpaces === initial.wordDefaultHangingSpaces && doc.wordTrackRevisions === initial.wordTrackRevisions &&
     JSON.stringify(doc.page) === JSON.stringify(initial.page) &&
     JSON.stringify(doc.comments) === JSON.stringify(initial.comments) &&
     !!editor?.schema.nodeFromJSON(doc.content).eq(editor.schema.nodeFromJSON(initial.content));
@@ -669,7 +676,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     }
     startupTouched.current = true;
     scheduleRecovery();
-  }, [recoveryTimer, editor, documentId, title, page, wordDefaultLanguage, wordAutoHyphenation, wordDoNotExpandShiftReturn, wordWrapTrailSpaces, wordDefaultHangingSpaces, comments, revision]);
+  }, [recoveryTimer, editor, documentId, title, page, wordDefaultLanguage, wordAutoHyphenation, wordDoNotExpandShiftReturn, wordWrapTrailSpaces, wordDefaultHangingSpaces, wordTrackRevisions, comments, revision]);
   useEffect(() => {
     const persist = (event: BeforeUnloadEvent) => {
       if (disk.active ? disk.isDirty() || fileActionPending.current : pendingRecovery.current) {
@@ -798,7 +805,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     editor.view.updateState(EditorState.create({
       schema: editor.schema, doc: editor.schema.nodeFromJSON(doc.content), plugins: editor.state.plugins,
     }));
-    editor.view.dispatch(editor.state.tr.setMeta(documentMetadata, { page: doc.page, comments: doc.comments,
+    editor.view.dispatch(editor.state.tr.setMeta(documentMetadata, { page: doc.page, comments: doc.comments, wordTrackRevisions:doc.wordTrackRevisions,
       ...wordLayoutOptions(doc) }).setMeta('addToHistory', false));
     // A new editor state is visible immediately, even before React renders
     // the new page settings. Align its text boxes with the first picture paint.
@@ -824,6 +831,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     setWordDoNotExpandShiftReturn(doc.wordDoNotExpandShiftReturn);
     setWordWrapTrailSpaces(doc.wordWrapTrailSpaces);
     setWordDefaultHangingSpaces(doc.wordDefaultHangingSpaces);
+    setTrack(doc.wordTrackRevisions);
     setComments(doc.comments);
     setRevision(value => value + 1);
     setModal(null);
@@ -1558,6 +1566,9 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       { name: '밑줄', hint: 'Ctrl+U', icon: Underline, action: () => editor.chain().focus().toggleUnderline().run() },
       { name: '줄 간격', hint: '홈', terms: '단락', icon: ListCollapse, action: () => goToTool('홈', '줄 간격', true) },
       { name: '표 삽입', hint: '삽입', icon: Table2, action: () => goToTool('삽입', '표', true) },
+      { name: '문서 비교', hint:'검토', terms:'대조 차이 diff', icon:GitCompare, action:()=>setModal('compare') },
+      { name: '변경 검토', hint:'검토', terms:'이력 삽입 삭제 수락 거절', icon:ListChecks, action:()=>setModal('review') },
+      { name: '변경 내용 추적', hint:'검토', terms:'기록 이력', icon:FilePenLine, action:()=>setTracking(editor,!wordTrackRevisions) },
       { name: '누락 글꼴', hint: '검토', terms: '폰트 대체 일괄 치환 글자 폭', icon: Type, action: () => setModal('fonts') },
       { name: '그림 삽입', hint: '삽입', terms: '사진 이미지', icon: ImageIcon, action: () => imageInput.current?.click() },
       { name: '구역 설정', hint: '레이아웃', icon: LayoutTemplate, terms: '구역 나누기 다단 페이지 시작 번호 가로 세로 홀짝', action: () => setModal('section') },
@@ -2312,6 +2323,12 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                   onClick={() => setModal("stats")}
                 />
               </Group>
+              <Group label="변경 내용">
+                <Tool label="변경 내용 추적" icon={<FilePenLine size={25}/>} active={!!wordTrackRevisions} disabled={readOnly}
+                  title="본문과 표의 텍스트 삽입 및 삭제 추적" onClick={()=>setTracking(editor,!wordTrackRevisions)}/>
+                <Tool label="문서 비교" icon={<GitCompare size={25}/>} onClick={()=>setModal('compare')}/>
+                <Tool label="변경 검토" icon={<ListChecks size={25}/>} onClick={()=>setModal('review')}/>
+              </Group>
               <Group label="메모">
                 <Tool
                   label="새 메모" disabled={readOnly}
@@ -2814,6 +2831,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
         <span className="status-divider" />
         {!printPreview && !!fonts.report?.missing.length ?
           <FontNotice report={fonts.report} open={()=>setModal('fonts')} /> : <span>한국어</span>}
+        {wordTrackRevisions && !printPreview && <button title="변경 검토 열기" onClick={()=>setModal("review")}>추적 중</button>}
         {painter.active
           ? <span role="status" className="painter-status"><Paintbrush size={14}/>
               {painter.repeat ? '서식 복사 반복' : '서식 복사'} · 적용할 글자를 선택하세요 (Esc 종료)
@@ -3020,6 +3038,8 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                   {
                     new: "새 문서",
                     link: "링크 삽입",
+                    compare: "두 문서 비교",
+                    review: "변경 검토",
                     fonts: "누락 글꼴 확인 및 치환",
                     section: "구역 설정",
                     header: "머리글 및 바닥글",
@@ -3146,6 +3166,8 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                 </div>
               </>
             )}
+            {modal === 'compare' && <DocumentCompare snapshot={()=>currentRef.current} close={()=>setModal(null)}/>}
+            {modal === 'review' && <ReviewChanges editor={editor} readOnly={readOnly} close={()=>setModal(null)}/>}
             {modal === 'fonts' && <FontPanel audit={fonts} page={page} editor={editor} readOnly={readOnly}
               close={()=>setModal(null)} notify={notify}/>}
             {modal === "section" && <SectionDialog editor={editor} page={page} close={() => setModal(null)}

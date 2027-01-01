@@ -1,3 +1,4 @@
+import { inlineWordRevisions, deletedTextAttribute, deletionAttribute, insertionAttribute, deletionPieces } from './revision-data';
 import { activeHwpWordSpace, hwpWordSpace, hwpWordSpaceAttribute, hwpWordSpaceNamespace, quarterEmSpaceFace } from './hwp-word-space';
 import { columnEndRuns } from './hwp-column-runs';
 import { parseHwpSplitRowMinimum } from './hwp-split-row-minimum';
@@ -100,6 +101,7 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
   { preserveReflection = true, connectedBodyBorders = false, textBoxStory = false } = {}) {
   restoreHwpGridInsets(body);
   flattenDocxCheckboxes(body);
+  const revisions = inlineWordRevisions(body,W);
   const format = await docxFormat(zip);
   const mixedCells = new Map<Element, number[]>();
   const singleSection = body.getElementsByTagNameNS(W, 'sectPr').length === 1;
@@ -156,7 +158,7 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
   let sequence = 900000;
   const numbering = new WeakMap<Element, ReturnType<typeof format.numbering>>();
   for (const p of all(body, 'p')) numbering.set(p, format.numbering(p));
-  const markers = new Map<string, { kind: string; id?: string; parts?: string[]; paragraph?: Element; cell?: Element; style?: string; eastAsianStyle?: string; page?: PageSettings; nextPage?: PageSettings; boundaryCarrier?: boolean; width?: number; height?: number; alt?: string; floating?: string; reflection?: string; reflectionEnd?: string; wordSpace?: string; latinFont?: string }>();
+  const markers = new Map<string, { kind: string; revision?: {encoded:string; deleted:boolean}; id?: string; parts?: string[]; paragraph?: Element; cell?: Element; style?: string; eastAsianStyle?: string; page?: PageSettings; nextPage?: PageSettings; boundaryCarrier?: boolean; width?: number; height?: number; alt?: string; floating?: string; reflection?: string; reflectionEnd?: string; wordSpace?: string; latinFont?: string }>();
   const bookmark = (name: string) => {
     const fragment = body.createDocumentFragment();
     const id = String(++sequence);
@@ -235,7 +237,8 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
     const literal = preserveReflection && run.namespaceURI === W && wordChild(run, 't') &&
       Array.from(run.children).every(element => element.namespaceURI === W && ['rPr', 't', 'tab'].includes(element.localName));
     const reflection = literal ? readWordReflection(wordChild(run, 'rPr')) : undefined;
-    if (!style && !reflection) continue;
+    const revision=revisions.changes.get(run);
+    if (!style && !reflection && !revision) continue;
     const latinFont = run.namespaceURI === W ? run.getAttributeNS(hwpLatinFontNamespace, 'face') : null;
     const space = run.namespaceURI === W ? hwpWordSpace(run.getAttributeNS(hwpWordSpaceNamespace, 'advance')) : undefined;
     let wordSpace: string | undefined;
@@ -246,7 +249,7 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
           !wordChild(props,'w')) wordSpace = space.value;
     }
     const start = `ws_marker_${sequence}`;
-    markers.set(start, { kind: 'runStart', style, wordSpace, eastAsianStyle: format.run(run, 'eastAsia'), latinFont: latinFont && latinFont.length <= 2000 ? latinFont : undefined }); run.before(bookmark(start));
+    markers.set(start, { kind: 'runStart', revision, style, wordSpace, eastAsianStyle: format.run(run, 'eastAsia'), latinFont: latinFont && latinFont.length <= 2000 ? latinFont : undefined }); run.before(bookmark(start));
     const end = `ws_marker_${sequence}`;
     markers.set(end, { kind: 'runEnd' }); run.after(bookmark(end));
     if (reflection) Object.assign(markers.get(start)!, { reflection, reflectionEnd: end });
@@ -795,6 +798,7 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
         }
       }
       const active = new Set<string>();
+      let activeRevision: {encoded:string;deleted:boolean}|undefined;
       let activeStyle = '';
       let eastAsianStyle = '';
       let latinFont: string | undefined, wordSpace: string | undefined;
@@ -843,13 +847,14 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
             if (activeStyle) tab.style.cssText = activeStyle;
             if (active.size) {
               tab.setAttribute('data-comment-ids', [...active].join(' '));
-              for (const id of active) { const comment = comments.find(c => c.id === id); if (comment) comment.quote += '\t'; }
+              if (!activeRevision?.deleted) for (const id of active) { const comment = comments.find(c => c.id === id); if (comment) comment.quote += '\t'; }
             }
             item.replaceWith(tab); continue;
           }
           if (marker.kind === 'start') active.add(marker.id!);
           if (marker.kind === 'end') active.delete(marker.id!);
           if (marker.kind === 'runStart') {
+            activeRevision = marker.revision;
             activeStyle = marker.style || '';
             eastAsianStyle = marker.eastAsianStyle || activeStyle;
             latinFont = marker.latinFont;
@@ -866,9 +871,9 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
                 activeReflection = { value: marker.reflection, block, link };
             }
           }
-          if (marker.kind === 'runEnd') { activeStyle = ''; eastAsianStyle = ''; activeReflection = undefined; latinFont = undefined; wordSpace = undefined; }
+          if (marker.kind === 'runEnd') { activeRevision=undefined; activeStyle = ''; eastAsianStyle = ''; activeReflection = undefined; latinFont = undefined; wordSpace = undefined; }
           item.remove();
-        } else if (item.nodeType === Node.TEXT_NODE && (active.size || activeStyle || activeReflection) && item.textContent) {
+        } else if (item.nodeType === Node.TEXT_NODE && (active.size || activeStyle || activeReflection || activeRevision) && item.textContent) {
           const fragment = document.createDocumentFragment();
           const segments = activeStyle !== eastAsianStyle
             ? item.textContent.match(/[\u1100-\u11ff\u2e80-\ua4cf\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]+|[^\u1100-\u11ff\u2e80-\ua4cf\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]+/gu) ?? [] : [item.textContent];
@@ -888,7 +893,17 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
             if (!font && activeReflection && item.parentElement?.closest(reflectionBlock) === activeReflection.block &&
               item.parentElement?.closest('a[href]') === activeReflection.link)
               span.setAttribute(wordReflectionAttribute, activeReflection.value);
-            if (font) for (const character of text) {
+            if (activeRevision?.deleted) {
+              for (const piece of deletionPieces(text)) {
+                const deletion = document.createElement('span');
+                deletion.setAttribute(deletionAttribute,activeRevision.encoded);
+                deletion.setAttribute(deletedTextAttribute,JSON.stringify(piece));
+                span.append(deletion);
+              }
+            } else if (activeRevision) {
+              span.setAttribute(insertionAttribute,activeRevision.encoded);
+              span.textContent=text;
+            } else if (font) for (const character of text) {
               const code = character.codePointAt(0)!;
               if (code <= 255 || (code >= 0xf000 && code <= 0xf0ff)) span.append(symbolElement(font, code));
               else span.append(document.createTextNode(character));

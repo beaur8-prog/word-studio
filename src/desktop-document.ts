@@ -13,7 +13,7 @@ export type PendingSave = {
 
 function metadata(doc: StudioDocument) {
   return JSON.stringify([doc.id, doc.title, doc.page, doc.comments, doc.wordDefaultLanguage,
-    doc.wordAutoHyphenation, doc.wordDoNotExpandShiftReturn, doc.wordWrapTrailSpaces, doc.wordDefaultHangingSpaces]);
+    doc.wordAutoHyphenation, doc.wordDoNotExpandShiftReturn, doc.wordWrapTrailSpaces, doc.wordDefaultHangingSpaces, doc.wordTrackRevisions]);
 }
 
 // Recovery can finish every few seconds. Only an explicit file save changes

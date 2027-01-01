@@ -80,6 +80,7 @@ export interface StudioDocument {
   page: PageSettings;
   /** Authored DOCX document defaults for text language. */
   wordDefaultLanguage?: WordDefaultLanguage;
+  wordTrackRevisions?: true;
   /** Document-wide Word auto hyphenation flag. Undefined keeps the DOCX element absent. */
   wordAutoHyphenation?: boolean;
   /** Keep the line before a manual break at its natural width in a justified paragraph. */

@@ -842,6 +842,11 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
   checkHwpHtmlSize(hwpHtmlBytes(source));
   root.innerHTML = sanitizeImportedHtml(source).html;
   const warnings: string[] = [];
+  if (doc.wordTrackRevisions || root.querySelector('[data-word-insertion],[data-word-deletion]')) {
+    warnings.push('한글 파일에는 추적 이력을 제외한 최종 본문을 저장합니다. 검토가 필요하면 DOCX 사본을 보관하세요.');
+    root.querySelectorAll('[data-word-deletion]').forEach(el=>el.remove());
+    root.querySelectorAll('[data-word-insertion]').forEach(el=>el.replaceWith(...el.childNodes));
+  }
   const warn = (selector: string, message: string) => { if (root.querySelector(selector)) warnings.push(message); };
   if ([...root.querySelectorAll<HTMLElement>('[data-section-page]')].some(el => JSON.parse(el.dataset.sectionPage!).breakType === 'continuous')) warnings.push('같은 쪽의 연속 구역은 인쇄 쪽 단위로 저장합니다. 쪽 안에서 바뀌는 여백·머리말은 첫 구역 설정을 따를 수 있습니다.');
   const notes = [...root.querySelectorAll<HTMLElement>('[data-document-note]')].map(note => note.cloneNode(true) as HTMLElement);

@@ -1,0 +1,19 @@
+.modal-overlay .dialog:has(.document-compare) { width: min(820px, 94vw); }
+.document-compare { display:grid; gap:12px; line-height:1.55; font-size:13px; }
+.document-compare p { margin:0; overflow-wrap:anywhere; }
+.document-compare label:has(input[type=checkbox]) { display:flex; align-items:center; gap:6px; }
+.diff-inputs, .diff-list article { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+.diff-inputs label { display:grid; align-content:start; gap:5px; min-width:0; }
+.diff-inputs input { width:100%; min-width:0; }
+.diff-list { display:grid; gap:9px; max-height: min(44vh,480px); overflow:auto; }
+.diff-list article { padding:10px; gap:4px 14px; border:1px solid var(--chrome-border); border-radius:7px; }
+.diff-list strong { grid-column:1/-1; }
+.diff-side small { color:var(--chrome-secondary); }
+.diff-side p { white-space: pre-wrap; }
+.diff-side del { background:color-mix(in srgb,#e66b65 22%,transparent); }
+.diff-side ins { background:color-mix(in srgb,#46bd9b 26%,transparent); }
+.diff-tabs { display:flex; flex-wrap:wrap; align-items:center; gap:5px; }
+.diff-tabs button { padding:5px 9px; border:1px solid var(--chrome-border); border-radius:6px; }
+.diff-tabs button[aria-pressed=true] { background:#225fa6; color:white; }
+.document-compare [role=alert] {color:#b6382c;}
+@media(max-width:570px){ .diff-inputs, .diff-list article {grid-template-columns:minmax(0,1fr);} }
