@@ -58,6 +58,7 @@ async function cycles(page: Page, html: string, repeats = 2) {
               const placement = JSON.parse(img.dataset.imageFloating || '{}');
               return [img.alt, placement.wrap?.type ?? 'inline', placement.wrap?.side || '', img.width, img.height];
             }),
+            headerEmphasis: [...root.querySelectorAll('th strong')].map(em => em.textContent),
             links:[...root.querySelectorAll('a')].map(a => [a.getAttribute('href'), a.textContent]),
             heading:[heading?.dataset.wordParagraphStyle, heading?.style.lineHeight, heading?.style.marginBottom],
             indents:[paragraph?.style.marginLeft, paragraph?.style.textIndent, paragraph?.style.marginTop, paragraph?.style.marginBottom],
@@ -203,4 +204,15 @@ test('an inserted block picture can change its Word wrapping without duplicating
   expect(await set('자리 차지 (위아래)')).toMatchObject({type:3});
   expect(await set('글자처럼 취급')).toBeUndefined();
   await expect(area).toContainText('앞의 문단');
+});
+
+test('a repeated row keeps mixed normal and bold text separate from a new header cell default', async ({ page }) => {
+  const records = await cycles(page,
+    '<table><tr><th colwidth="190"><p data-word-line-rule="exact" style="line-height:15pt">일반 <strong>굵은 제목</strong> 일반</p></th>' +
+    '<th colwidth="200"><p data-word-auto-space-de="false">두번째</p></th><th colwidth="170"><p>새 제목</p></th></tr>' +
+    '<tr><td colwidth="190"><p>본문</p></td><td colwidth="200"><p>본문</p></td><td colwidth="170"><p>본문</p></td></tr></table>');
+  for (const record of records) {
+    expect(record).toMatchObject({ header: 'TH', headerEmphasis: ['굵은 제목', '새 제목'] });
+    expect(record.text).toContain('일반 굵은 제목 일반두번째새 제목');
+  }
 });

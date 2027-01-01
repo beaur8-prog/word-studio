@@ -1649,6 +1649,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
     depth?: number;
     indent?: number;
     cellRun?: IRunOptions;
+    headerCell?: boolean;
     cellRaster?: { anchor: JSONContent; run: ImageRun };
     tableGap?: number;
     bodyTableOffsets?: boolean;
@@ -1775,7 +1776,12 @@ export async function exportDocx(document: StudioDocument, { interactive = false
         // gap as the next paragraph's spacing, which Word and other readers
         // render too. Do not silently drop it at a page boundary.
         if (gap) paragraph = { ...paragraph, spacing: { ...paragraph.spacing, before: Math.max(Number(paragraph.spacing?.before) || 0, Math.round(gap * 15)) } };
+        // Studio gives new header cells a bold default. A repeated row
+        // imported from a file instead uses only its actual run marks.
+        const headerEmphasis = context.headerCell && node.type === 'paragraph' &&
+          !node.attrs?.wordLineRule && node.attrs?.wordAutoSpaceDE == null && !node.attrs?.hwpCellLine;
         const runs = await inline(node.content ?? [], width, { ...context.cellRun, ...paragraph.run,
+          ...(headerEmphasis ? { bold: true } : {}),
           // An absent emphasis mark in the model means normal text.
           ...(wordHeadingMarks(node.attrs?.wordHeadingMarks) ? { bold: false, italics: false, strike: false,
             underline: { type: UnderlineType.NONE } } : {}),
@@ -1982,6 +1988,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
               width: Math.max(1, cellWidth - inset),
               tableGap: context.tableGap,
               ...(fillRun && fillAnchor && { cellRaster: { anchor: fillAnchor, run: fillRun } }),
+              headerCell: cell.type === 'tableHeader',
               cellRun: runOptions({ type: 'text', marks: [{ type: 'textStyle', attrs: {
                 fontFamily: cell.attrs?.fontFamily, fontSize: cell.attrs?.fontSize,
                 color: cell.attrs?.textColor ?? (cell.type === 'tableHeader' ? '#365471' : undefined),

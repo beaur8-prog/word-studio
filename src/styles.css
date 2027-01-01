@@ -430,6 +430,11 @@ table[data-hwp-centered-borders-active="true"] > :is(thead, tbody) > tr > :is(td
   text-align: left;
   color: #365471;
 }
+/* Repeating a native header row does not imply bold text. Imported
+   paragraphs carry their actual bold marks, including mixed runs. */
+.tiptap th > p:is([data-word-line-rule],[data-word-auto-space-de],[data-hwp-cell-line]) {
+  font-weight: normal;
+}
 .tiptap :is(td,th):is([data-cell-tl2br],[data-cell-tr2bl])::before {
   content: '';
   position: absolute;
