@@ -34,17 +34,22 @@ export function restorePastedEmptyParagraphs(Core: typeof HwpDocument, doc: HwpD
   if (count && !restoreEmptyBodyParagraphs(doc, text, count)) return;
   if (!cells) return doc;
   const parts = boundedNativeParts(doc.exportHwpx());
-  const literal = '<hp:t>' + cells.text + '</hp:t>';
   let restored = 0;
   for (const [name, bytes] of Object.entries(parts)) {
     if (!/^Contents\/section\d+\.xml$/.test(name)) continue;
-    const xml = strFromU8(bytes), pieces = xml.split(literal);
-    if (pieces.some(piece => piece.includes(cells.text))) return;
-    if (pieces.length > 1) {
-      restored += pieces.length - 1;
-      // Keep the pasted character properties on the now empty cell line.
-      parts[name] = strToU8(pieces.join('<hp:t/>'));
-    }
+    const xml = strFromU8(bytes);
+    if (!xml.includes(cells.text)) continue;
+    const cleaned = xml.replace(/<hp:t>([\s\S]*?)<\/hp:t>/g, (whole, value: string) => {
+      if (!value.endsWith(cells.text)) return whole;
+      const before = value.slice(0, -cells.text.length);
+      if (before.replace(/<hp:(?:tab|nbSpace|fwSpace)\b[^>]*\/>/g, '').trim()) return whole;
+      restored++;
+      // Keep the run style and all actual spaces. A truly empty line
+      // still needs an empty text element to carry its character style.
+      return before ? '<hp:t>' + before + '</hp:t>' : '<hp:t/>';
+    });
+    if (cleaned.includes(cells.text)) return;
+    parts[name] = strToU8(cleaned);
   }
   if (restored !== cells.count) return;
   return new Core(zipSync(parts, { level: 1 }));
@@ -52,8 +57,10 @@ export function restorePastedEmptyParagraphs(Core: typeof HwpDocument, doc: HwpD
 
 export function withoutPastedEmptyCarriers(html: string, { text, cells }: PastedEmptyParagraphs) {
   const body = html.replaceAll(text, '');
-  return cells ? body.replace(/(<span\b[^>]*\bdata-hwp-empty-cell-carrier="true"[^>]*>)([^<]*)(<\/span>)/g,
-    (all, open, value, close) => value === cells.text ? open + close : all) : body;
+  // The marker was chosen to be absent from all original text. Leave
+  // attributes (including hyperlinks) alone when falling back to plain paste.
+  return cells ? body.replace(/<[^>]*>|[^<]+/g, token =>
+    token.startsWith('<') ? token : token.replaceAll(cells.text, '')) : body;
 }
 
 export type TerminalEmptyFonts = {

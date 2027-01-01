@@ -64,7 +64,7 @@ async function renderedBody(root: HTMLElement, doc: StudioDocument, checkpoint?:
       .map(span => ({ span, color: getComputedStyle(span).color }));
     const emptyText = 'WORDSTUDIO-EMPTY-PARAGRAPH-' + crypto.randomUUID();
     const literal = root.textContent ?? '';
-    const emptyCellText = ['\u2060', '\u200b'].find(text => !literal.includes(text));
+    const emptyCellText = ['\u2060', '\u200b', '\ue000', '\ue001', '\ue002'].find(text => !literal.includes(text));
     let emptyCount = 0, emptyCells = 0;
     // Read the same rendered source before changing any of its paragraphs.
     // Interleaving computed styles with replacements forces Chromium to
@@ -121,7 +121,6 @@ async function renderedBody(root: HTMLElement, doc: StudioDocument, checkpoint?:
           span.textContent = emptyText;
           emptyCount++;
         } else if (compactCellLine && emptyCellText) {
-          span.dataset.hwpEmptyCellCarrier = 'true';
           span.textContent = emptyCellText;
           emptyCells++;
         }
@@ -132,6 +131,18 @@ async function renderedBody(root: HTMLElement, doc: StudioDocument, checkpoint?:
     }
     for (const { element, paragraph, span } of replacements) {
       if (!span.hasChildNodes()) span.append(...element.childNodes);
+      // Native HTML paste trims a whole cell paragraph of spaces, even
+      // though the same text is preserved inside a longer paragraph.
+      // Terminate its last run temporarily, retaining all style boundaries.
+      if (emptyCellText && element.parentElement?.matches('td,th') &&
+          /^[ \t\u00a0\u2007\u2005\u3000]+$/.test(span.textContent ?? '') &&
+          !span.querySelector('br,img,[data-document-note],[data-document-field]')) {
+        const walker = document.createTreeWalker(span, NodeFilter.SHOW_TEXT);
+        let tail: Text | undefined;
+        for (let node = walker.nextNode(); node; node = walker.nextNode())
+          if (node.textContent) tail = node as Text;
+        if (tail) { tail.appendData(emptyCellText); emptyCells++; }
+      }
       paragraph.append(span);
       element.replaceWith(paragraph);
       const pause = checkpoint?.();

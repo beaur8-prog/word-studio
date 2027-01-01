@@ -33,7 +33,7 @@ for (const format of ['hwpx', 'hwp'] as const)
               outer: all.slice(0, 3).map((t) => [t.dataset.hwpInlineTableTop, t.dataset.hwpInlineTableBottom]),
               contents: [...cells[0].children].map((t) => t.tagName),
               nestedCells: cells[0].querySelectorAll('td,th').length,
-              text: (root.textContent ?? '').replace(/\s+/g, ''),
+              text: root.textContent ?? '',
             };
           };
           const results = [await snapshot(source.originalPages)];
@@ -60,3 +60,47 @@ for (const format of ['hwpx', 'hwp'] as const)
       }
     },
   );
+
+test('space-only cell lines keep their spaces and do not steal existing zero-width marks', async ({ page }) => {
+  await page.goto('/');
+  const results = await page.evaluate(async () => {
+    const { exportEditableHwp } = await import('/src/hwp/editing.ts');
+    const { readLocalDocument } = await import('/src/local-conversion.ts');
+    const { editorExtensions, parseDocumentHtml } = await import('/src/extensions.ts');
+    const { generateHTML } = await import('/node_modules/.vite/deps/@tiptap_react.js');
+    const { defaultPage } = await import('/src/types.ts');
+    const doc = {
+      format: 'word-studio',
+      version: 1,
+      title: 'spaces', id: 'space-only-cell', comments: [],
+      updatedAt: new Date().toISOString(),
+      page: defaultPage,
+      content: parseDocumentHtml(
+        '<p>Before\u2060\u200b</p><table><tbody><tr><td colwidth="240"><p>                </p>' +
+          '<p><span style="font-size:15pt">  </span><b>      </b></p></td><td colwidth="250"><p>\u00a0\u00a0</p>' +
+          '<p>left    right</p></td></tr></tbody></table><p>After</p>',
+      ),
+    };
+    const results = [];
+    for (const format of ['hwpx', 'hwp'] as const) {
+      const file = await exportEditableHwp(doc, format);
+      const reopened = await readLocalDocument(
+        new File([file.blob], 'spaces.' + format),
+        new AbortController().signal,
+      );
+      const root = document.createElement('div');
+      root.innerHTML = generateHTML(reopened.document.content, editorExtensions);
+      results.push([...root.querySelectorAll('p')].map((p) => p.textContent));
+    }
+    return results;
+  });
+  for (const saved of results)
+    expect(saved).toEqual([
+      'Before\u2060\u200b',
+      ' '.repeat(16),
+      ' '.repeat(8),
+      '\u00a0\u00a0',
+      'left    right',
+      'After',
+    ]);
+});
