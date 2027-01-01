@@ -71,6 +71,9 @@ export function stageHwpCharacterStyles(html: string, includeLatin = true) {
     staged = html.replace(/<span\b([^>]*)>((?:[^<>]|<\/?(?:strong|em|b|i|s|u|sub|sup)>)+)(?:<span>(?:\s|&nbsp;)+<\/span>)?<\/span>/gi, (whole, attributes: string, content: string) => {
       const css = /(?:^|\s)style="([^"]*)"/i.exec(attributes);
       if (!css) return whole;
+      // Only one fully wrapped run has a single native style. Empty
+      // marks followed by plain text, or adjacent marks, are ambiguous.
+      if (content.includes('<') && !/^(?:<\w+>)+[^<>]+(?:<\/\w+>)+$/.test(content)) return whole;
       const text = literal(content.replace(/<[^>]*>/g, ''));
       if (!text) return whole;
       const width = [...css[1].matchAll(widthDeclaration)].at(-1);
