@@ -18,7 +18,7 @@ export const nativePaintedControls = (doc: HwpDocument, page: number): NativePai
   (JSON.parse(doc.getPageControlLayout(page)).controls as NativePaintedControl[]).filter(control => !control.headerFooter);
 /* Compare visible text by native owner and retain each painted control's size
  * across a layout-only readback. */
-export function nativePaintedPayload(doc: HwpDocument) {
+export function nativePaintedPayload(doc: HwpDocument, includeGridSize = true) {
   const paragraphs = new Map<string, string>();
   const controls: string[] = [];
   for (let page = 0; page < doc.pageCount(); page++) {
@@ -28,8 +28,11 @@ export function nativePaintedPayload(doc: HwpDocument) {
       const value = run.text.replace(/\s/gu, '');
       if (value) paragraphs.set(key, (paragraphs.get(key) ?? '') + value);
     }
-    for (const item of nativePaintedControls(doc, page))
-      controls.push(JSON.stringify([item.secIdx,item.paraIdx,item.controlIdx,item.type,item.w,item.h,item.cellPath]));
+    for (const item of nativePaintedControls(doc, page)) {
+      const measure = includeGridSize || item.type !== 'table';
+      controls.push(JSON.stringify([item.secIdx,item.paraIdx,item.controlIdx,item.type,
+        measure ? item.w : null,measure ? item.h : null,item.cellPath]));
+    }
   }
   return JSON.stringify([[...paragraphs].sort(),controls.sort()]);
 }

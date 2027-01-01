@@ -120,7 +120,10 @@ async function renderedBody(root: HTMLElement, doc: StudioDocument, checkpoint?:
         if (parent === root) {
           span.textContent = emptyText;
           emptyCount++;
-        } else if (compactCellLine && emptyCellText) {
+        } else if (emptyCellText && (compactCellLine ||
+            // Empty lines above or between nested grids still reserve their
+            // own em. Defaulting to 10pt can hide the final row of the cell.
+            parent?.matches('td,th') && parent.querySelector(':scope > table'))) {
           span.textContent = emptyCellText;
           emptyCells++;
         }
@@ -957,15 +960,17 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
     const sheets = [...layout.element.querySelectorAll<HTMLElement>('.print-page')], pages: string[] = [];
     logicalTables.measure(layout.element);
     splitGaps = measuredSplitTableGaps(layout.element);
-    // A nested grid with no explicit row height can grow when the export
-    // tree loses its print-only border and end-of-cell rules. Measure each
-    // intact container before detaching the sheets. Content still sets the
-    // minimum after the user changes it.
+    // Measure intact containers before the print-only border and end-of-cell
+    // rules disappear. In an HWP grid the declared minimum may be shorter
+    // than the nested rows. Using that minimum can clip the final child.
+    // Explicit exact heights and split fragments keep their own policy.
     const measuredContainers = [...layout.element.querySelectorAll<HTMLTableRowElement>(
-      '.print-content table[data-hwp-inline-table-top] > tbody > tr:has(> td > table)',
-    )].filter(row => !row.style.height && row.dataset.rowSplit !== 'allow' &&
-      !row.closest('[data-print-continued-inside-row],[data-hwp-row-continued],[data-hwp-table-continuation]'))
-      .map(row => ({ row, height: row.getBoundingClientRect().height }));
+      '.print-content table[data-hwp-inline-table-top] > tbody > tr:has(> :is(td,th) > table)',
+    )].filter(row => (!row.style.height || row.dataset.hwpGridRow === 'true') &&
+        row.dataset.wordRowRule !== 'exact' && row.dataset.rowSplit !== 'allow' &&
+        !row.closest('[data-print-continued-inside-row],[data-hwp-row-continued],[data-hwp-table-continuation]'))
+      .map(row => ({ row, height: row.getBoundingClientRect().height }))
+      .filter(({row, height}) => !row.style.height || height > parseFloat(row.style.height) + 1);
     for (const {row, height} of measuredContainers) if (height > 0) row.dataset.exportHeight = String(height);
     for (const [index, sheet] of sheets.entries()) {
       const head = index && measuredNativePageHead(sheets[index - 1], sheet);
@@ -1048,7 +1053,9 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
     }
     logicalTables.restore(root, warnings);
     for (const row of root.querySelectorAll<HTMLElement>('tr[data-export-height]')) {
-      if (!row.style.height) row.style.height = row.dataset.exportHeight + 'px';
+      if (row.dataset.wordRowRule !== 'exact' &&
+          (!row.style.height || parseFloat(row.style.height) < Number(row.dataset.exportHeight)))
+        row.style.height = row.dataset.exportHeight + 'px';
       delete row.dataset.exportHeight;
     }
     markContents(root);

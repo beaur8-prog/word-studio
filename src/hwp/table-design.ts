@@ -6,6 +6,14 @@ import documentLimits from '../../electron/document-limits.json';
 import { parseCellDiagonal } from '../cell-diagonals';
 import { hwpBorderWidthsMillimeters as widths } from './cell-borders';
 
+// The first paragraph can start with section and column definitions.
+// Strip only that generated settings run. Text, notes and other objects
+// mean this paragraph has its own inset that must not be overwritten.
+function emptyCarrierPrefix(before: string) {
+  const content = before.replace(/^<hp:run\b[^>]*><hp:secPr\b[^>]*>[\s\S]*?<\/hp:secPr>(?:<hp:ctrl><hp:colPr\b[^>]*\/><\/hp:ctrl>)?<\/hp:run>/, '');
+  return /^<hp:run\b[^>]*>\s*$/.test(content);
+}
+
 const sides = ['left', 'right', 'top', 'bottom'];
 const closest = (mm: number) => widths.reduce((best, w, i) =>
   Math.abs(mm - w) < Math.abs(mm - widths[best]) ? i : best, 0);
@@ -172,7 +180,7 @@ export function planTableDesigns(html: string) {
           const parent = parents.at(-1);
           if (plan.inlineInsets && !plan.flowing && parent &&
               [0,1].includes(number(parent.value,'paraPrIDRef')) &&
-              /^<hp:run\b[^>]*>\s*$/.test(xml.slice(parent.offset + parent.value.length, m.index!))) {
+              emptyCarrierPrefix(xml.slice(parent.offset + parent.value.length, m.index!))) {
             frame.carrier = parent;
           }
           if (plan.flowing) {

@@ -4,6 +4,7 @@ import type { HwpDocument } from '@rhwp/core';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import documentLimits from '../../electron/document-limits.json';
 import { entities } from './cell-content';
+import { boundedNativeParts, nativePaintedControls, nativePaintedPayload } from './export-binary-pages';
 import { elementRanges } from './markup-ranges';
 
 type Cell = { row: number; rows: number; columns: number; text: string };
@@ -19,8 +20,8 @@ const text = (markup: string) => entities(markup.replace(/<[^>]*>/g, '').replace
 const size = (tag: string) => Number(attribute(tag, 'style')?.match(/(?:^|;)\s*height\s*:\s*(\d+(?:\.\d+)?)px\s*(?=;|$)/i)?.[1]);
 const key = (rows: number, cells: readonly Cell[]) => JSON.stringify([rows, cells]);
 
-function explicitMergedGrid(cells: readonly Cell[], declared: readonly number[][], table: string): Grid | undefined {
-  if (!cells.some(cell => cell.rows > 1) || !cells.some(cell => cell.columns > 1)) return;
+function explicitMergedGrid(cells: readonly Cell[], declared: readonly number[][], table: string, nested: boolean): Grid | undefined {
+  if (!nested && !cells.some(cell => cell.rows > 1) || !cells.some(cell => cell.columns > 1)) return;
   const occupied: number[] = [];
   const widths: (number | undefined)[] = [];
   const positions: Grid['cells'] = [];
@@ -51,9 +52,9 @@ function explicitMergedGrid(cells: readonly Cell[], declared: readonly number[][
   return { columns: widths.length, cells: positions, width };
 }
 
-function sourcePlan(table: string, body: string, preserveCompact: boolean) {
+function sourcePlan(table: string, body: string, preserveCompact: boolean, nested = false) {
   if (/<(?:table|img|svg)\b|\bdata-(?:note-reference|document-field|page-number)\b/.test(body)) return;
-  const hasMergedWidths = body.includes('colwidth=') && body.includes('colspan=') && body.includes('rowspan=');
+  const hasMergedWidths = body.includes('colwidth=') && body.includes('colspan=') && (nested || body.includes('rowspan='));
   if (!hasMergedWidths && !body.includes('data-hwp-grid-row="true"')) return;
   const rows = elementRanges(body, 'tr');
   const authored = rows.map(row => size(row.open));
@@ -84,7 +85,7 @@ function sourcePlan(table: string, body: string, preserveCompact: boolean) {
         ? Math.round(height * 75) - shrink : undefined);
     }
   }
-  if (hasMergedWidths) plan.grid = explicitMergedGrid(plan.cells, declared, table);
+  if (hasMergedWidths) plan.grid = explicitMergedGrid(plan.cells, declared, table, nested);
   if ((plan.grid || plan.heights.some(height => height !== undefined)) && plan.cells.some(cell => cell.text)) return { plan, rows: rows.length };
 }
 
@@ -285,5 +286,101 @@ export function planHwpGridRows(html: string, preserveCompact = true) {
       // made with its normal parsed cells and all of its original contents.
       return usual();
     }
+  };
+}
+
+/**
+ * The HTML paste engine chooses a default width for a column that appears
+ * only in merged cells. A child table can then be wider than its parent,
+ * and the next DOCX export scales even correctly sized columns down. Match
+ * complete child grids by spans and editable text, never by table order.
+ */
+export function planNestedGridWidths(html: string) {
+  const plans = new Map<string, Grid | null>();
+  function collect(inner: string, depth: number) {
+    if (depth > 24 || !inner.includes('colspan=')) return;
+    for (const table of elementRanges(inner, 'table')) {
+      if (table.inner.includes('<table')) {
+        collect(table.inner, depth + 1);
+        continue;
+      }
+      if (!depth) continue;
+      const item = sourcePlan(table.open, table.inner, false, true);
+      const grid = item?.plan.grid;
+      if (!item || !grid) continue;
+      const signature = key(item.rows, item.plan.cells);
+      const previous = plans.get(signature);
+      plans.set(signature, previous === undefined || JSON.stringify(previous) === JSON.stringify(grid) ? grid : null);
+    }
+  }
+  if (html.includes('colwidth=') && html.includes('colspan=')) collect(html, 0);
+
+  return (Core: typeof HwpDocument, doc: HwpDocument) => {
+    if (!plans.size) return doc;
+    let candidate: HwpDocument | undefined;
+    try {
+      const files = boundedNativeParts(doc.exportHwpx());
+      const requested: Grid[] = [];
+      function visit(xml: string, name: 'hp:tbl' | 'hp:tc', update: (open: string, inner: string) => string | undefined) {
+        let out = '', at = 0;
+        for (const item of elementRanges(xml, name)) {
+          const inner = update(item.open, item.inner);
+          if (inner === undefined || inner === item.inner) continue;
+          out += xml.slice(at, item.start) + item.open + inner + '</' + name + '>';
+          at = item.end;
+        }
+        return out + xml.slice(at);
+      }
+      function restore(xml: string, depth: number, available = 0): string {
+        if (depth > 24 || !xml.includes('<hp:tbl ')) return xml;
+        return visit(xml, 'hp:tbl', (open, inner) => {
+          if (inner.includes('<hp:tbl ')) {
+            return visit(inner, 'hp:tc', (_, cell) => {
+              // The parent dimensions follow the sublist. Earlier cellSz
+              // elements belong to descendants and must not be used here.
+              const end = cell.lastIndexOf('</hp:subList>');
+              if (end < 0 || !cell.includes('<hp:tbl ')) return;
+              const size = /<hp:cellSz\b[^>]*\/>/.exec(cell.slice(end))?.[0];
+              const width = Number(size && attribute(size, 'width'));
+              if (width > 0) return restore(cell, depth + 1, width);
+            });
+          }
+          if (!depth || !(available > 0)) return;
+          const native = nativeCells(inner);
+          const grid = plans.get(key(native.rows.length, native.cells));
+          if (!grid || grid.width > available + 75 || grid.columns !== Number(attribute(open, 'colCnt'))) return;
+          const sized = gridWidths(inner, grid, native.columns);
+          if (sized) requested.push(grid);
+          return sized;
+        });
+      }
+      for (let section = 0; section < doc.getSectionCount(); section++) {
+        const file = 'Contents/section' + section + '.xml';
+        const xml = strFromU8(files[file]);
+        const changed = restore(xml, 0);
+        if (changed !== xml) files[file] = strToU8(changed);
+      }
+      if (!requested.length) return doc;
+      candidate = new Core(zipSync(files, { level: 1 }));
+      if (candidate.pageCount() > doc.pageCount() ||
+          nativePaintedPayload(candidate, false) !== nativePaintedPayload(doc, false)) return doc;
+      // Check the actual painted widths. Duplicate grids require separate
+      // witnesses. A reader that re-inflates a column does not qualify.
+      const unverified = requested.slice();
+      for (let page = 0; page < candidate.pageCount() && unverified.length; page++) {
+        for (const item of nativePaintedControls(candidate, page)) {
+          if (item.type !== 'table') continue;
+          const index = unverified.findIndex(grid => grid.cells.length === item.cells?.length &&
+            Math.abs(grid.width / 75 - item.w) <= .2);
+          if (index >= 0) unverified.splice(index, 1);
+        }
+      }
+      if (unverified.length) return doc;
+      const result = candidate;
+      candidate = undefined;
+      return result;
+    } catch {
+      return doc;
+    } finally { candidate?.free(); }
   };
 }

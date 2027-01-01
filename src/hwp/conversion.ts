@@ -90,7 +90,7 @@ import { hwpInlineTableBottom, hwpInlineTableBottomAttribute, hwpInlineTableTop,
 import { formCoverGuide, bottomTableParagraphGaps, hwpBottomColumnTableAnchor, hwpColumnLabel, hwpPaperFormAnchor, hwpMarginCenteredTableAnchor, hwpSideBySideTableAnchor } from './table-position';
 import { elementRanges, topLevelHwpPasteBlocks } from './markup-ranges';
 import { stageHwpCharacterStyles } from './export-character-width';
-import { planHwpGridRows } from './export-grid-rows';
+import { planHwpGridRows, planNestedGridWidths } from './export-grid-rows';
 import { repairBinaryExtraPage } from './export-binary-pages';
 import { restoreSplitTableGaps } from './export-table-gap';
 import { restoreNativeTableLead, type NativePrintPlan } from './export-table-lead';
@@ -4755,6 +4755,7 @@ export function serializeHwp(Core: typeof HwpDocument, html: string, page: PageS
     doc.createBlankDocument();
     const breakToken = 'WORDSTUDIO-PAGE-BREAK-' + crypto.randomUUID();
     const restoreGrid = planHwpGridRows(html);
+    const restoreNestedWidths = planNestedGridWidths(html);
     const tables = stageHwpTables(html);
     const sections = stageHwpSections(tables.html, page);
     const furniture = stageHwpFurniture(sections.html, sections.settings);
@@ -4830,6 +4831,8 @@ export function serializeHwp(Core: typeof HwpDocument, html: string, page: PageS
     if (withSections !== doc) { doc.free(); doc = withSections; }
     const withFurniture = furniture.restore(Core, doc);
     if (withFurniture !== doc) { doc.free(); doc = withFurniture; }
+    const nested = restoreNestedWidths(Core, doc);
+    if (nested !== doc) { doc.free(); doc = nested; }
     const withGrid = restoreGrid(Core, doc);
     if (withGrid !== doc) { doc.free(); doc = withGrid; }
     const withTextboxPaint = restoreNativeBoxPaint(Core, doc, textboxPaint);
