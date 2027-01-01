@@ -218,7 +218,7 @@ async function hash(blob){
   return Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('');
 }
 
-export async function measureDocument(file,options) {
+export async function measureDocument(file,options,{native=exportEditableHwp,word=exportDocx}={}) {
   const signal=new AbortController().signal;
   const records=[];
   let start=performance.now();
@@ -233,34 +233,50 @@ export async function measureDocument(file,options) {
     records.push({stage,sha256:digest,elapsedMs:elapsed(),warnings,comparison,
       issues:failedChecks(comparison,options),...(first?{driftFromSaveOne:compareLayouts(first,signature)}:{})});
   }
-  if(isHancom)record('editable',await studio(initial),undefined,input.warnings);
-  // For Hancom input the default path measures consecutive Word saves.
-  // Optional return trips fork from the same first reopened DOCX so one
-  // writer can never benefit from or inherit another writer's corrections.
+  const failures=[];
+  const failed=(stage,error)=>{
+    const message=options.anonymous?'측정 실패':String(error?.message??error).split('\n')[0].slice(0,400);
+    failures.push({stage,message,elapsedMs:elapsed()});
+  };
+  if(isHancom){
+    try{record('editable',await studio(initial),undefined,input.warnings);}
+    catch(error){failed('editable',error);}
+  }
+  // All return trips fork from the same *measured* first DOCX. A failure
+  // in one writer must not erase good stages or silently change that input.
   const formats=isHancom ? ['docx', ...(options.roundTrip ? options.formats : [])] : options.formats;
   let firstWord;
   for(const format of formats){
     const wordOnly=format==='docx';
-    let doc=(wordOnly ? initial : firstWord) ?? initial;
+    if(isHancom && !wordOnly && !firstWord)break;
+    let doc=wordOnly||!isHancom?initial:firstWord;
     let firstNative, firstDocx;
     for(let pass=1;pass<=2;pass++){
-      if(!wordOnly){
-        const exported=await exportEditableHwp(doc,format);
-        const reopened=await hancom(new File([exported.blob],'output.'+format),signal);
-        record(format+'-'+pass,reopened.signature,await hash(exported.blob),exported.warnings.length+reopened.warnings,firstNative);
-        firstNative??=reopened.signature;
-        doc=reopened.doc;
+      let stage=format+'-'+pass;
+      try{
+        if(!wordOnly){
+          const exported=await native(doc,format);
+          const reopened=await hancom(new File([exported.blob],'output.'+format),signal);
+          record(stage,reopened.signature,await hash(exported.blob),exported.warnings.length+reopened.warnings,firstNative);
+          firstNative??=reopened.signature;
+          doc=reopened.doc;
+        }
+        stage=(wordOnly?'':format+'-')+'docx-'+pass;
+        const blob=await word(doc);
+        const opened=await readLocalDocument(new File([blob],'output.docx'),signal);
+        doc=opened.document;
+        const signature=await studio(doc);
+        record(stage,signature,await hash(blob),opened.warnings.length,firstDocx);
+        firstDocx??=signature;
+        if(wordOnly)firstWord??=doc;
+      }catch(error){
+        failed(stage,error);
+        break;
       }
-      const blob=await exportDocx(doc);
-      const opened=await readLocalDocument(new File([blob],'output.docx'),signal);
-      doc=opened.document;
-      if(wordOnly)firstWord??=doc;
-      const signature=await studio(doc);
-      record((wordOnly?'':format+'-')+'docx-'+pass,signature,await hash(blob),opened.warnings.length,firstDocx);
-      firstDocx??=signature;
     }
   }
-  return {sha256:await hash(file),engine:isHancom?'HWP viewer':'Studio print',sourcePages:source.sheets.length,inputMs,records};
+  return {sha256:await hash(file),engine:isHancom?'HWP viewer':'Studio print',sourcePages:source.sheets.length,inputMs,records,
+    ...(failures.length?{failures}:{})};
 }
 
 // A public, synthetic end-to-end check that needs no downloaded documents.

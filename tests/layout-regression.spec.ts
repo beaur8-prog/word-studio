@@ -69,3 +69,27 @@ for (const name of ['06-image.hwp', '07-image.hwpx']) {
     }
   });
 }
+
+test('an isolated return writer failure keeps both DOCX measurements and independent HWP results', async ({page})=>{
+  await page.goto('/');
+  const summary=await page.evaluate(async data=>{
+    const { measureDocument } = await import('/scripts/layout-regression-probe.js');
+    const { exportEditableHwp } = await import('/src/hwp/editing.ts');
+    const file=new File([Uint8Array.from(atob(data),ch=>ch.charCodeAt(0))],'example.hwp');
+    const options={formats:['hwpx','hwp'],roundTrip:true,anonymous:true,tolerance:1,maxPages:0,coverage:90};
+    let firstDocx;
+    const result=await measureDocument(file,options,{native:(doc:any,format:string)=>{
+      if(format==='hwpx'){firstDocx=doc;throw Error('private_path');}
+      if(firstDocx && firstDocx!==doc)throw Error('wrong input');
+      firstDocx=undefined;
+      return exportEditableHwp(doc,format);
+    }});
+    let called=0;
+    const blocked=await measureDocument(file,options,{word:()=>{throw Error('initial');}, native:()=>{called++;throw Error('must not start');}});
+    return {stages:result.records.map(r=>r.stage),failures:result.failures,blocked:blocked.failures,called};
+  },readFileSync('tests/fixtures/hwp/reader.hwp').toString('base64'));
+  expect(summary.stages).toEqual(['editable','docx-1','docx-2','hwp-1','hwp-docx-1','hwp-2','hwp-docx-2']);
+  expect(summary.failures).toMatchObject([{stage:'hwpx-1',message:'측정 실패'}]);
+  expect(summary.blocked).toMatchObject([{stage:'docx-1',message:'측정 실패'}]);
+  expect(summary.called).toBe(0);
+});

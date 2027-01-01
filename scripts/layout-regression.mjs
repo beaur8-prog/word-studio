@@ -26,7 +26,7 @@ const help=[
 ].join('\n');
 if(flags.help || (!positionals.length && !flags.demo)){console.log(help);process.exit(flags.help?0:2);}
 const formats=[...new Set(flags.formats.toLowerCase().split(','))];
-const options={formats,roundTrip:!!flags['round-trip'],tolerance:+flags['tolerance-mm'],maxPages:+flags['max-pages'],coverage:+flags['min-coverage']};
+const options={formats,anonymous:!!flags.anonymous,roundTrip:!!flags['round-trip'],tolerance:+flags['tolerance-mm'],maxPages:+flags['max-pages'],coverage:+flags['min-coverage']};
 const timeout=+flags['timeout-ms'];
 if(!formats.every(x=>x==='hwp'||x==='hwpx') || !Number.isInteger(options.maxPages) || options.maxPages<0 ||
   !Number.isFinite(options.tolerance) || options.tolerance<0 || !(options.coverage>=0 && options.coverage<=100) ||
@@ -74,6 +74,8 @@ function markdown(){
   ];
   for(const doc of report.files){
     if(doc.error){text.push('| '+safe(doc.name)+' | 실패 | — | — | — | — | — | — | — | — | — |');continue;}
+    for(const fault of doc.failures??[])
+      text.push('| '+safe(doc.name)+' | '+safe(fault.stage)+' 실패 | — | — | — | — | — | — | — | — | — |');
     for(const r of doc.records){
       const c=r.comparison,p=c.paragraphs,t=c.tables;
       text.push('| '+[safe(doc.name),r.stage,c.sourcePages+' → '+c.outputPages,fraction(p.matched,p.source),
@@ -107,7 +109,10 @@ function markdown(){
   text.push('','## 확인할 항목','');
   for(const doc of report.files){
     if(doc.error)text.push('- '+safe(doc.name)+' · '+safe(doc.error));
-    else for(const r of doc.records){
+    if(doc.missingStages?.length)text.push('- '+safe(doc.name)+' · 이전 보고서의 측정 단계 '+doc.missingStages.length+'개 누락');
+    for(const fault of doc.failures??[])
+      text.push('- '+safe(doc.name)+' · '+safe(fault.stage)+' · '+safe(fault.message)+' (이 단계에 의존하는 후속 측정 생략)');
+    for(const r of doc.records??[]){
       const d=r.driftFromSaveOne,p=r.comparison.paragraphs,t=r.comparison.tables;
       if(r.issues.length || r.regressionCount || d)
         text.push('- '+safe(doc.name)+' · '+r.stage+' · '+(r.issues.join(', ')||'허용 범위 이내')+
@@ -168,6 +173,10 @@ try{
       })]));
       if(lostFont)throw Error('로컬 글꼴을 읽지 못해 비교할 수 없습니다.');
       if(file && (result.sha256!==initialHash || result.sha256!==await sha256(file)))throw Error('측정 중 원본이 바뀌었습니다.');
+      if(result.failures?.length){
+        process.exitCode=1;
+        for(const {stage,message} of result.failures)console.error('  '+safe(stage)+' · '+safe(message));
+      }
       const key=baselineKey(result);
       const old=await previous?.lookup(key);
       if(old){
@@ -178,7 +187,11 @@ try{
           if(stages.has(stage.stage))stage.regressions=regressions(stages.get(stage.stage),stage.comparison,options.tolerance);
           stages.delete(stage.stage);
         }
-        if(stages.size)throw Error('이전 보고서의 측정 단계가 누락되었습니다.');
+        if(stages.size){
+          process.exitCode=1;
+          result.missingStages=[...stages.keys()];
+          console.error('  이전 보고서의 측정 단계 '+stages.size+'개가 누락되었습니다.');
+        }
       }
       if(result.records.some(r=>r.regressions?.length || (flags.strict && r.issues.length)))process.exitCode=1;
       console.log('  '+result.sourcePages+'쪽 → '+result.records.map(r=>r.stage+' '+r.comparison.outputPages).join(' · '));
