@@ -115,60 +115,78 @@ function paintedTable(doc: HwpDocument, controls: readonly Control[], address: T
   if (candidates.length !== 1) return;
   const control = candidates[0].controlIndex, args = [address.section,address.paragraph,control] as const;
   const properties = JSON.parse(doc.getTableProperties(...args));
-  // The editable exporter also writes top-and-bottom flowing grids. They
-  // are safe to check here only in the same unshifted, single-page case.
   const flow = properties.textWrap === 'TopAndBottom' && properties.horzRelTo === 'Column' &&
     properties.vertRelTo === 'Para' && properties.vertAlign === 'Top' && !properties.vertOffset &&
     !properties.allowOverlap && !properties.hasCaption && !properties.cellSpacing;
   if (properties.treatAsChar !== true && !flow) return;
   const cells: CellBox[] = JSON.parse(doc.getTableCellBboxes(...args));
-  if (cells.length !== address.cells || !cells.every(cell => cell.pageIndex === cells[0].pageIndex)) return;
-  const info = JSON.parse(doc.getPageInfo(cells[0].pageIndex));
-  if (![info.width, info.height, info.marginTop, info.marginHeader, info.marginLeft, info.marginRight, info.marginBottom, info.marginFooter].every(Number.isFinite)) return;
-  const paper = { x: 0, y: 0, w: info.width, h: info.height };
-  const body = { x: info.marginLeft, y: info.marginTop + info.marginHeader,
-    w: info.width - info.marginLeft - info.marginRight,
-    h: info.height - info.marginTop - info.marginHeader - info.marginBottom - info.marginFooter };
-  type Run = Box & { secIdx: number; parentParaIdx: number; controlIdx: number; cellIdx: number; cellPath?: unknown[]; text: string; charX?: number[] };
-  const nativeRuns: Run[] = JSON.parse(doc.getPageTextLayout(cells[0].pageIndex)).runs;
-  const shapes = new Map(cells.map(cell => [cell.cellIdx,cell])), glyphs = new Map<number,string>();
-  const overflow = new Map<string, number>();
-  for (const run of nativeRuns) {
-    if (run.secIdx !== address.section || run.parentParaIdx !== address.paragraph || run.controlIdx !== control ||
-        run.cellPath?.length !== 1 || !run.text.trim()) continue;
-    const cell = shapes.get(run.cellIdx);
-    if (!cell || ![run.x, run.y, run.w, run.h].every(Number.isFinite) || !(run.w > 0 && run.h > 0)) return;
-    glyphs.set(run.cellIdx, (glyphs.get(run.cellIdx) ?? '') + run.text.replace(/\s/gu,''));
-    // Native justification includes a trailing space in the run advance
-    // even when there is no ink beyond the right border. Keep the full
-    // advance unless the font engine gives a boundary for each code unit.
-    const end = run.text.trimEnd().length;
-    const edge = run.charX?.length === run.text.length + 1 ? run.charX[end] : undefined;
-    const ink = end < run.text.length && edge !== undefined && edge > 0 && edge < run.w ? { ...run, w: edge } : run;
-    for (const [kind, bounds] of [['cell', cell], ['body', body], ['paper', paper]] as const) {
-      const id = kind + ':' + run.cellIdx;
-      const extra = overhang(ink, bounds);
-      overflow.set(id, Math.max(overflow.get(id) ?? 0, extra));
+  // A spanning cell has a distinct painted box on every sheet it
+  // occupies. Compare each glyph with its fragment, then compare the
+  // complete logical cell once. Never reuse the first sheet's margins.
+  if (cells.length < address.cells || new Set(cells.map(c => c.cellIdx)).size !== address.cells) return;
+  const byPage = new Map<number, CellBox[]>();
+  for (const cell of cells) {
+    if (!Number.isInteger(cell.pageIndex) || cell.pageIndex < 0 || cell.pageIndex >= doc.pageCount()) return;
+    const pageCells = byPage.get(cell.pageIndex);
+    if (pageCells) pageCells.push(cell);
+    else byPage.set(cell.pageIndex, [cell]);
+  }
+  const pages = [...byPage.keys()].sort((a, b) => a - b);
+  if (!pages.length || pages.length > 1 && (compact || pages.at(-1)! - pages[0] + 1 !== pages.length)) return;
+  const overflow = new Map<string, number>(), glyphs = new Map<number,string>();
+  const pictures: number[][] = [];
+  let rightExcess = -Infinity, width = 0;
+  for (const page of pages) {
+    const cells = byPage.get(page)!;
+    const info = JSON.parse(doc.getPageInfo(page));
+    if (![info.width, info.height, info.marginTop, info.marginHeader, info.marginLeft, info.marginRight, info.marginBottom, info.marginFooter].every(Number.isFinite)) return;
+    const paper = { x: 0, y: 0, w: info.width, h: info.height };
+    const body = { x: info.marginLeft, y: info.marginTop + info.marginHeader,
+      w: info.width - info.marginLeft - info.marginRight,
+      h: info.height - info.marginTop - info.marginHeader - info.marginBottom - info.marginFooter };
+    type Run = Box & { secIdx: number; parentParaIdx: number; controlIdx: number; cellIdx: number; cellPath?: unknown[]; text: string; charX?: number[] };
+    const nativeRuns: Run[] = JSON.parse(doc.getPageTextLayout(page)).runs;
+    const shapes = new Map(cells.map(cell => [cell.cellIdx,cell]));
+    if (shapes.size !== cells.length) return;
+    for (const run of nativeRuns) {
+      if (run.secIdx !== address.section || run.parentParaIdx !== address.paragraph || run.controlIdx !== control ||
+          run.cellPath?.length !== 1 || !run.text.trim()) continue;
+      const cell = shapes.get(run.cellIdx);
+      if (!cell || ![run.x, run.y, run.w, run.h].every(Number.isFinite) || !(run.w > 0 && run.h > 0)) return;
+      glyphs.set(run.cellIdx, (glyphs.get(run.cellIdx) ?? '') + run.text.replace(/\s/gu,''));
+      // Native justification includes a trailing space in the run advance
+      // even when there is no ink beyond the right border. Keep the full
+      // advance unless the font engine gives a boundary for each code unit.
+      const end = run.text.trimEnd().length;
+      const edge = run.charX?.length === run.text.length + 1 ? run.charX[end] : undefined;
+      const ink = end < run.text.length && edge !== undefined && edge > 0 && edge < run.w ? { ...run, w: edge } : run;
+      for (const [kind, bounds] of [['cell', cell], ['body', body], ['paper', paper]] as const) {
+        const id = kind + ':' + run.cellIdx;
+        const extra = overhang(ink, bounds);
+        overflow.set(id, Math.max(overflow.get(id) ?? 0, extra));
+      }
     }
+    for (const item of nativePaintedControls(doc,page)) {
+      if (item.secIdx !== address.section || item.paraIdx !== address.paragraph || !item.cellPath?.length) continue;
+      const where = item.cellPath[0] as { controlIndex: number; cellIndex: number; cellParaIndex: number };
+      if (where.controlIndex !== control) continue;
+      const cell = shapes.get(where.cellIndex);
+      if (!cell || item.type !== 'image' || item.cellPath.length !== 1 || !(item.w > 0 && item.h > 0)) return;
+      pictures.push([where.cellIndex, where.cellParaIndex, item.w, item.h]);
+      overflow.set('image:' + pictures.length, Math.max(overhang(item,cell), overhang(item,paper)));
+    }
+    const right = cells.reduce((edge, cell) => Math.max(edge, cell.x + cell.w), -Infinity);
+    const left = cells.reduce((edge, cell) => Math.min(edge, cell.x), Infinity);
+    if (width && Math.abs(width - (right - left)) > .2) return;
+    width = right - left;
+    rightExcess = Math.max(rightExcess, right - paper.w);
   }
   if (!glyphs.size) return;
-  const pictures: number[][] = [];
-  for (const item of nativePaintedControls(doc,cells[0].pageIndex)) {
-    if (item.secIdx !== address.section || item.paraIdx !== address.paragraph || !item.cellPath?.length) continue;
-    const where = item.cellPath[0] as { controlIndex: number; cellIndex: number; cellParaIndex: number };
-    if (where.controlIndex !== control) continue;
-    const cell = shapes.get(where.cellIndex);
-    if (!cell || item.type !== 'image' || item.cellPath.length !== 1 || !(item.w > 0 && item.h > 0)) return;
-    pictures.push([where.cellIndex, where.cellParaIndex, item.w, item.h]);
-    overflow.set('image:' + pictures.length, Math.max(overhang(item,cell), overhang(item,paper)));
-  }
-  const right = cells.reduce((edge, cell) => Math.max(edge, cell.x + cell.w), -Infinity);
-  const left = cells.reduce((edge, cell) => Math.min(edge, cell.x), Infinity);
   const compactCells = compact ? cells.filter(cell => cell.row === compact.row && cell.rowSpan === 1) : [];
   const compactHeight = compact && compactCells.length === 2 && compactCells.every(cell => glyphs.has(cell.cellIdx) &&
     Math.abs(cell.h - compact.height) <= .14);
   return { literal: JSON.stringify([[...glyphs].sort((a,b) => a[0]-b[0]),pictures]), overflow,
-    rightExcess: right - paper.w, width: right - left, page: cells[0].pageIndex, compactHeight };
+    rightExcess, width, page: pages[0], end: pages.at(-1)!, compactHeight };
 }
 
 function gridWidths(table: string, grid: Grid, columns: readonly number[], interior = false): string | undefined {
@@ -295,6 +313,7 @@ export function planHwpGridRows(html: string, preserveCompact = true) {
           for (const entry of applied) {
             const after = paintedTable(candidate, trialControls, entry.address, entry.compact);
             if (!after || after.literal !== entry.before.literal ||
+                after.end > entry.before.end || after.page > entry.before.page ||
                 entry.compact && (!after.compactHeight || after.page > entry.before.page) ||
                 useWidths && entry.grid && (after.rightExcess > .65 || Math.abs(after.width - entry.grid.width) > .2) ||
                 [...after.overflow].some(([id, overhang]) => overhang > (entry.before.overflow.get(id) ?? 0) + .65)) return;
