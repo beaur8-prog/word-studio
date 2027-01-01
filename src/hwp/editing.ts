@@ -43,6 +43,7 @@ import { measuredAuthoredSingleLines, type AuthoredSingleLine, measuredAuthoredT
 import { measuredNativePageHead, type NativePageHead } from './export-page-head';
 import { measuredNativeTableFragment } from './export-native-table-fragment';
 import type { AuthoredNativeTableFragment } from '../table-anchor-data';
+import { nativeNumberSpacing } from './fixed-pitch-numbers';
 import { recordCellStrokes, captureNativeTables } from './table-design';
 import { measuredEmptyTableRows, type EmptyTableRows } from './export-empty-table-rows';
 
@@ -171,6 +172,7 @@ async function renderedBody(root: HTMLElement, doc: StudioDocument, checkpoint?:
       cell.style.width = width + 'px';
       if (height) cell.style.height = height + 'px';
     }
+    nativeNumberSpacing(root);
     // The native HTML paste decodes &nbsp; to a breakable space. Pass the
     // original Unicode character from the DOM serialization instead.
     // Single quotes also keep font family names readable to its CSS reader.

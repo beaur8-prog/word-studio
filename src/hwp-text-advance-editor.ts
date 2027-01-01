@@ -1,4 +1,4 @@
-import { narrowCellTracking, missingFixedCellCandidate, prepareFixedCellFace, projectFixedCell } from './hwp-fixed-cell-fallback';
+import { fixedLabelTracking, fixedFaceSelector, narrowCellTracking, missingFixedCellCandidate, prepareFixedCellFace, projectFixedCell } from './hwp-fixed-cell-fallback';
 import { familyName } from './hwp/source-fonts';
 import { editorPaperRects } from './editor-visible-pages';
 import { fitWindowsSplitInk, windowsSplitInkCandidate } from './hwp-cell-ink-layout';
@@ -68,7 +68,7 @@ async function editorAdvances(view: EditorView, cache: WeakMap<ModelNode, Cached
         { nodeName: 'span', [hwpSourceAdvanceRun]: 'true', style }, { style }));
   };
   const missing = await prepareFixedCellFace(view.dom.querySelectorAll<HTMLElement>(
-    'td > p[data-hwp-source-wrap*="cellWidth"],td > p[data-hwp-source-wrap*="nestedMeasure"]'));
+    fixedFaceSelector));
   if (!isCurrent()) return;
   view.state.doc.descendants((node, pos) => {
     if (node.type.name !== 'paragraph' || !node.attrs.hwpSourceWrap && node.attrs.hwpSourceSpaces !== true ||
@@ -101,6 +101,13 @@ async function editorAdvances(view: EditorView, cache: WeakMap<ModelNode, Cached
             box.left >= bounds.left - .5 && box.right <= bounds.right + .5 &&
             box.top >= bounds.top - .5 && box.bottom <= bounds.bottom + .5)) {
         append(node, pos + 1, approved.plan, parseFloat(css.marginRight) || 0);
+        return;
+      }
+    }
+    if (missing.has('굴림체') && node.childCount === 1 && node.firstChild?.isText) {
+      const pitch = fixedLabelTracking(actual, scale ??= documentScale(stack ?? view.dom));
+      if (pitch) {
+        append(node, pos + 1, { runs: [{ from: 0, to: node.content.size, style: 'letter-spacing:' + pitch }] }, 0);
         return;
       }
     }

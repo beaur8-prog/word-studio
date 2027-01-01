@@ -1,5 +1,6 @@
+import { numericLabel } from './hwp/fixed-pitch-numbers';
 import { hwpWrapFingerprint, normalizeHwpWrapText, parseHwpSourceWrap } from './hwp-text-advances';
-import { familyName, missingHwpSourceFace } from './hwp/source-fonts';
+import { familyName, fontUnavailable, missingHwpSourceFace } from './hwp/source-fonts';
 import { hwpSourceAdvanceRun, matchesStoredWrap, type HwpSourceAdvancePlan } from './hwp-text-advance-layout';
 import { sourceLineBoundaries } from './hwp-source-cell-lines';
 import { paragraphTextWalker } from './paragraph-fragments';
@@ -51,11 +52,12 @@ export async function prepareFixedCellFace(paragraphs: Iterable<HTMLElement>) {
   const names = new Set<string>();
   for (const p of paragraphs) {
     const name = familyName(p.style.fontFamily);
-    if (faces.has(name)) names.add(name);
+    if (faces.has(name) || name === '굴림체') names.add(name);
   }
   const missing = new Set<string>();
   await Promise.all([...names].map(async name => {
-    if (await missingHwpSourceFace(name)) missing.add(name);
+    const absent = name === '굴림체' ? fontUnavailable(name, ['굴림체', 'GulimChe']) : missingHwpSourceFace(name);
+    if (await absent) missing.add(name);
   }));
   return missing;
 }
@@ -208,7 +210,52 @@ export function narrowCellTracking(p: HTMLElement, zoom = 1) {
   } finally { probe.remove(); }
 }
 
+
+// Keep the visible advance of a fixed-pitch HWP label when the fallback
+// is proportional. Single-run only: links, controls and explicit width
+// overrides retain their own positions. Never stretch past the live cell.
+const fixedPitchSelector = ':is(td,th) > p[data-hwp-source-spaces="true"]:not([data-hwp-source-wrap])';
+export const fixedFaceSelector = 'td > p[data-hwp-source-wrap*="cellWidth"],td > p[data-hwp-source-wrap*="nestedMeasure"],' +
+  fixedPitchSelector + ':is([style*="굴림체"],[style*="gulimche" i])';
+export function fixedLabelTracking(p: HTMLElement, scale: number) {
+  if (!p.matches(fixedPitchSelector) || familyName(p.style.fontFamily) !== '굴림체' ||
+      !['center','right'].includes(p.style.textAlign) || p.childElementCount !== 1 ||
+      p.querySelector(':not(span),[data-word-overlap],[data-docx-tab],[data-flow-widget],[id]')) return;
+  const text = p.textContent ?? '', numbers = numericLabel(text);
+  if (!numbers && (!p.dataset.hwpCellLine?.startsWith('1 ') || !/^[가-힣]+(?: [가-힣]+)*$/u.test(text) ||
+      text.length > 64)) return;
+  const run = p.querySelector<HTMLElement>(labelRuns);
+  if (!run || run.textContent !== text || familyName(run.style.fontFamily) !== '굴림체' ||
+      run.style.getPropertyValue('--word-character-scale')) return;
+  const css = getComputedStyle(run), paragraph = getComputedStyle(p);
+  if (css.direction !== 'ltr' || css.writingMode !== 'horizontal-tb' || css.transform !== 'none' ||
+      paragraph.transform !== 'none' || parseFloat(css.wordSpacing) || parseFloat(paragraph.textIndent)) return;
+  const size = parseFloat(css.fontSize), raw = run.style.letterSpacing;
+  if (raw && !/^(?:-?[\d.]+(?:px|pt)|normal)$/.test(raw)) return;
+  const spacing = (parseFloat(raw) || 0) * (raw.endsWith('pt') ? 4/3 : 1);
+  if (!(size > 0 && scale > 0 && Math.abs(spacing) <= size * .25)) return;
+  const halves = numbers ? text.length : text.split(' ').length - 1;
+  const width = size * (text.length - halves/2) + spacing * (numbers ? text.length : text.length - halves/2);
+  if (!(width > 0 && width + .5 <= parseFloat(paragraph.width))) return;
+  // Canvas can choose a different fallback from a table's text in
+  // Chromium. Measure the actual single line and subtract any existing
+  // editor decoration so repeated layout passes cannot accumulate changes.
+  const rects = run.getClientRects();
+  if (rects.length !== 1 || !(rects[0].width > 0)) return;
+  const painted = run.querySelector<HTMLElement>('[' + hwpSourceAdvanceRun + ']') || run;
+  const current = parseFloat(getComputedStyle(painted).letterSpacing) || 0;
+  const correction = (width - rects[0].width / scale) / text.length;
+  const tracking = Math.round((current + correction) * 1000)/1000;
+  if (Math.abs(tracking) <= .24 * size && Math.abs(tracking - spacing) > 1 / 64)
+    return (Math.abs(correction) < .001 ? current : tracking) + 'px';
+}
+
 export function layoutFixedCells(table: HTMLTableElement, missing: ReadonlySet<string>) {
+  if (missing.has('굴림체')) {
+    const plans = [...table.querySelectorAll<HTMLElement>(fixedPitchSelector)]
+      .map(p => ({ p, tracking: fixedLabelTracking(p, 1) }));
+    for (const { p, tracking } of plans) if (tracking) p.style.setProperty('--hwp-grid-tracking', tracking);
+  }
   for (const p of table.querySelectorAll<HTMLElement>(selector)) {
     if (!missing.has(familyName(p.style.fontFamily))) continue;
     const tracking = narrowCellTracking(p);

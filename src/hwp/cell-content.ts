@@ -6,6 +6,7 @@ import { strFromU8 } from 'fflate';
 import { serializedParts } from './serialized-parts';
 import { hwpBookmark, hwpPageReferenceLink, hwpTabAttribute, hwpTabDefinitions } from './text-navigation';
 import type { DocumentTabStop } from '../document-tabs';
+import { wordNumberSpacing } from './fixed-pitch-numbers';
 import { hwpRunObject, preserveHwpSourceSpaces, restoreMixedCellTracking, restoreScriptFonts, restoreUniformCellTracking, sourceFontRuns, type HwpScriptTypography } from './script-fonts';
 import { restoreHwpFixedSpaces } from './fixed-spaces';
 
@@ -316,6 +317,7 @@ export function restoreCellContent(doc: HwpDocument, section: number, para: numb
       if (!text) return content;
       const runs = sourceFontRuns(doc.getCharShapeRunsInCellByPath(section, para, json, 0, [...text].length), 0, text,
         offset => JSON.parse(doc.getCellCharPropertiesAtByPath(section, para, json, offset)), fontCache);
+      content = wordNumberSpacing(content, text, runs, () => JSON.parse(doc.getCellCharPropertiesAtByPath(section, para, json, 0)));
       const cell = path[0];
       const singleShapeTail = cell.cellParaIndex > 0 && runs.length === 1 &&
         runs[0].start === 0 && runs[0].end === text.length;

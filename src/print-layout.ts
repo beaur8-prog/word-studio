@@ -41,7 +41,7 @@ import { layoutCellCharacterScale, releaseCentredScale } from './cell-character-
 import { layoutHwpInlineTextBoxLines } from './hwp-inline-textbox-print';
 import { hwpFloatingBoxFontFallback, hwpFloatingBoxProofSelector, layoutHwpFloatingTextBoxLines } from './hwp-floating-textbox-print';
 import { layoutNestedHwpHangingScale } from './hwp-nested-hanging-layout';
-import { layoutFixedCells, prepareFixedCellFace } from './hwp-fixed-cell-fallback';
+import { layoutFixedCells, prepareFixedCellFace, fixedFaceSelector } from './hwp-fixed-cell-fallback';
 import { layoutHwpSourceAdvances, layoutShortHwpCellWidths, layoutMixedHwpCellRuns, prepareHwpSourceFlow } from './hwp-text-advance-layout';
 import { hwpPrintBodyCandidates, prepareHwpPrintBodies } from './hwp-print-body-density';
 import { layoutHwpPaintedHangingLines, layoutHwpAuthoredHangingCellScale, layoutHwpCellWidthFallbacks, layoutHwpCompactCellFaces, layoutHwpExpandedCellRows, layoutHwpFittedCellLineEnds, layoutHwpScaledCellLines, layoutHwpSingleCellLines, layoutHwpSourceCellLines, markHwpSourceCellLineGroups, preserveHwpCellLinesBeforeSplit, restoreHwpContinuedTableLines, sourceLineBoundaries } from './hwp-source-cell-lines';
@@ -1147,7 +1147,7 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
     signal?.throwIfAborted();
     hwpSourceFlow = await prepareHwpSourceFlow(source);
     if (wordLayout.paintHwpCellLines !== false)
-      fixedFallback = await prepareFixedCellFace(source.querySelectorAll<HTMLElement>('td > p[data-hwp-source-wrap*="cellWidth"],td > p[data-hwp-source-wrap*="nestedMeasure"]'));
+      fixedFallback = await prepareFixedCellFace(source.querySelectorAll<HTMLElement>(fixedFaceSelector));
     newPage();
     const children = [...source.children]; let processed = 0, yieldedAt = performance.now();
     const checkRows = wordLayout.interactive ? layoutCheckpoint(() => signal?.throwIfAborted()) : undefined;

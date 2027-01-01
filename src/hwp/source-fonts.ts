@@ -7,7 +7,7 @@ export const sourceFaces: Record<string, readonly string[]> = {
 };
 export const familyName = (value: string) => {
   const family = value.split(',')[0].trim().replace(/^["']|["']$/g, '').toLowerCase();
-  return family === '맑은 고딕' ? 'malgun gothic' : family === 'dotum' ? '돋움' : family === 'dotumche' ? '돋움체' : family;
+  return family === '맑은 고딕' ? 'malgun gothic' : family === 'dotum' ? '돋움' : family === 'dotumche' ? '돋움체' : family === 'gulimche' ? '굴림체' : family;
 };
 const knownFaces = new Map<string, Promise<boolean>>();
 
