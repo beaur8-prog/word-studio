@@ -1750,6 +1750,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
             }
           }}
           role="toolbar"
+          data-wrap-tools={["삽입", "레이아웃", "검토"].includes(tab) || undefined}
           aria-label={`${tab} 도구`}
           inert={fileMenu || !!printPreview || (readOnly && !["보기", "검토", "도움말"].includes(tab))}
         >

@@ -263,3 +263,13 @@
   max-height: 8em; overflow-y: auto;
 }
 .phone-comments .android-action-row { align-items: center; }
+
+/* Keep long command names within reach on portrait tablets. Wrap
+   long labels within the button while retaining the full touch target. */
+@media (max-width: 972px) {
+  .android-tablet-editor .ribbon[data-wrap-tools] { --ribbon-pad: 4px; }
+  .android-tablet-editor [data-wrap-tools] .tool { padding-inline: 3px; min-width: 44px; min-height: 84px; }
+  .android-tablet-editor [data-wrap-tools] .tool > span:not(.symbol) {
+    white-space: normal; max-width: 3.6em; line-height: 1.2; text-wrap: balance;
+  }
+}

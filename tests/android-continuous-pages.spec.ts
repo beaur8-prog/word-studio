@@ -79,13 +79,21 @@ test('the tablet ribbon keeps touch targets and the style menu reachable after r
   await page.locator('.android-topbar').getByRole('button', { name: '편집 모드', exact: true }).tap();
   const pc = page.locator('.office-shell[data-android-desktop=true]');
   await expect(pc.getByLabel('문서 편집 영역')).toBeVisible();
-  for (const width of [1280, 800, 720]) {
+  for (const width of [1280, 973, 840, 800, 720]) {
     await page.setViewportSize({ width, height: 900 });
-    for (const tab of ['삽입', '레이아웃', '보기', '홈']) {
+    for (const tab of ['삽입', '레이아웃', '검토', '보기', '홈']) {
       await pc.locator('.tabs').getByRole('button', { name: tab, exact: true }).tap();
       const bar = pc.getByRole('toolbar', { name: tab + ' 도구' });
       await expect(bar).toBeVisible();
       expect(await bar.evaluate(el => el.scrollWidth - el.clientWidth), tab + ' at ' + width).toBe(0);
+      if (tab === '삽입') {
+        for (const name of ['목차·참조','텍스트 배치']) {
+          const tool = bar.getByRole('button', { name, exact: true });
+          await expect(tool).toBeInViewport({ ratio: 1 });
+          expect(await tool.evaluate(el => el.clientWidth >= 42 && el.scrollHeight <= el.clientHeight + 1 &&
+            el.scrollWidth <= el.clientWidth + 1), name + ' at ' + width).toBe(true);
+        }
+      }
     }
     expect((await pc.getByRole('button', { name: '굵게 (Ctrl+B)' }).boundingBox())!.height).toBeGreaterThanOrEqual(34);
     await pc.getByRole('button', { name: '스타일 더 보기' }).tap();
