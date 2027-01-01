@@ -4,6 +4,7 @@ import { visibleEditorPages } from './editor-visible-pages';
 import { layoutTextBoxes } from './textbox-frame';
 import { layoutFurnitureImages, storyExtraSpace, updateUniformTablePageBody } from './furniture-layout';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { applyPictureFlow, pictureFlows } from './document-image';
 import { Dropdown, MenuItem, ColorTool, QuickTools } from './RibbonMenu';
 import { CommandSearch, type StudioCommand } from './CommandSearch';
 import { useFormatPainter } from './format-painter';
@@ -53,6 +54,7 @@ import {
   TextSelect,
   Type,
   AlignLeft,
+  WrapText,
   AlignCenter,
   AlignRight,
   AlignJustify,
@@ -100,6 +102,7 @@ import { TableContextMenu } from './TableContextMenu';
 import { layoutHwpReservedHeader } from './hwp-reserved-header';
 import { HwpReader } from './hwp/HwpReader';
 import { importEditableHwp } from './hwp/editing';
+import { SectionDialog } from './SectionDialog';
 import { ConversionDialog } from './ConversionDialog';
 import type { Conversion } from './local-conversion';
 import { HwpProgressPanel } from './hwp/ProgressPanel';
@@ -410,7 +413,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     [saved, setSaved] = useState("새 문서"),
     [toast, setToast] = useState(""),
     [modal, setModal] = useState<
-      "new" | "link" | "header" | "comment" | "stats" | "about" | "keys" | Conversion | null
+      "new" | "link" | "section" | "header" | "comment" | "stats" | "about" | "keys" | Conversion | null
     >(null),
     [modalValue, setModalValue] = useState(""),
     [linkError, setLinkError] = useState(false),
@@ -1554,6 +1557,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       { name: '줄 간격', hint: '홈', terms: '단락', icon: ListCollapse, action: () => goToTool('홈', '줄 간격', true) },
       { name: '표 삽입', hint: '삽입', icon: Table2, action: () => goToTool('삽입', '표', true) },
       { name: '그림 삽입', hint: '삽입', terms: '사진 이미지', icon: ImageIcon, action: () => imageInput.current?.click() },
+      { name: '구역 설정', hint: '레이아웃', icon: LayoutTemplate, terms: '구역 나누기 다단 페이지 시작 번호 가로 세로 홀짝', action: () => setModal('section') },
       { name: '머리글 및 바닥글', hint: '삽입', icon: LayoutTemplate, terms: '꼬리말 머리말', action: () => setModal('header') },
       { name: '페이지 나누기', hint: '삽입', icon: BetweenHorizontalStart, terms: '쪽 나누기', action: insertBreak },
       ...['여백','용지 방향','크기'].map((name, i) => ({
@@ -2056,6 +2060,12 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                   icon={<ImageIcon size={28} />}
                   onClick={() => imageInput.current?.click()}
                 />
+                <Dropdown label="텍스트 배치" icon={<WrapText size={25} />}>
+                  {pictureFlows.map(({ key, label }) => <MenuItem key={key} onClick={() => {
+                    const error = applyPictureFlow(editor, key);
+                    if (error) notify(error);
+                  }}>{label}</MenuItem>)}
+                </Dropdown>
                 <Tool
                   label="가로줄"
                   icon={<Minus size={28} />}
@@ -2246,6 +2256,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                     Letter · 216 × 279 mm
                   </MenuItem>
                 </Dropdown>
+                <Tool label="구역 설정" title="구역 나누기, 용지, 다단 및 쪽 번호" icon={<LayoutTemplate />} onClick={() => setModal("section")} />
                 <Tool
                   label="페이지 나누기" title={mac ? '페이지 나누기 (⌘Enter)' : '페이지 나누기 (Ctrl+Enter)'}
                   icon={<BetweenHorizontalStart />}
@@ -3004,6 +3015,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                   {
                     new: "새 문서",
                     link: "링크 삽입",
+                    section: "구역 설정",
                     header: "머리글 및 바닥글",
                     comment: "새 메모",
                     stats: "문서 통계",
@@ -3128,6 +3140,8 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                 </div>
               </>
             )}
+            {modal === "section" && <SectionDialog editor={editor} page={page} close={() => setModal(null)}
+              apply={(next,tr) => { changeMetadata({page:next},tr); setModal(null); editor.commands.focus(); notify("구역 설정을 적용했습니다."); }} />}
             {modal === "header" && (
               <>
                 <label className="dialog-field">

@@ -2698,10 +2698,14 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
     return html;
   };
   const clearanceAfterPicture = new Map<string, number>();
-  const pictureHtml = (section: number, para: number, control: Control): string | undefined => {
+  const pictureHtml = (section: number, para: number, control: Control, controls: Control[]): string | undefined => {
     let props: any;
     try { props = JSON.parse(doc.getPictureProperties(section, para, control.controlIndex)); } catch { return; }
-    if (props.treatAsChar) return croppedPicture(fragment(doc.exportControlHtml(section, para, '[]', control.controlIndex)), props);
+    if (props.treatAsChar) {
+      const raw = fragment(doc.exportControlHtml(section, para, '[]', control.controlIndex));
+      return croppedPicture(!props.description ? raw : raw.replace(/<img\b[^>]*>/, tag =>
+        tag.replace(/\salt="[^"]*"/g, '').replace(/^<img\b/, () => '<img alt="' + escape(props.description) + '"')), props);
+    }
     const position = controlPosition(section, para, control.controlIndex);
     if (!position) return;
     let images = overlays.get(position.page);
@@ -2730,6 +2734,21 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
     }
     const geometry = { ...floatingGeometry(position, props), ...(proof ? { hwpBodyFlow: proof } : {}),
       ...(paperDrawing ? { hwpPaperDrawing: paperDrawing } : {}) };
+    if (props.textWrap === 'Square') {
+      // The native picture API only reports the wrap mode. Recover the
+      // permitted side from the matching picture, excluding shapes and groups.
+      const pics = equationMetadata().get(section + ':' + para)?.controls.filter(c => c.kind === 'pic') ?? [];
+      if (pics.some(p => p.textFlow && p.textFlow !== 'BOTH_SIDES')) {
+        const native = controls.filter(c => {
+          if (c.ctrlId !== 'gso') return false;
+          if (c === control) return true;
+          try { return !!JSON.parse(doc.getPictureProperties(section, para, c.controlIndex)); } catch { return false; }
+        });
+        const flow = native.length === pics.length && pics[native.indexOf(control)]?.textFlow;
+        const side = flow === 'RIGHT_ONLY' ? 'right' : flow === 'LEFT_ONLY' ? 'left' : flow === 'LARGEST_ONLY' ? 'largest' : undefined;
+        if (side) Object.assign(geometry.wrap, { side });
+      }
+    }
     // A rounded paper coordinate can touch the last fraction of the
     // heading's leading. Keep Square wrapping, but clear its CSS line box.
     if (props.textWrap === 'Square' && props.vertRelTo === 'Paper' && props.horzRelTo === 'Paper' &&
@@ -2821,7 +2840,7 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
     // planes. Their asset is still available from the individual control.
     const raw = fragment(doc.exportControlHtml(section, para, '[]', control.controlIndex)).match(/<img\b[^>]*>/)?.[0];
     if (!raw) return;
-    return croppedPicture(raw.replace(/\s(?:width|height|alt|data-inline-image)="[^"]*"/g, '').replace(/\s*\/?>$/, ` data-inline-image="true" data-image-floating="${escape(JSON.stringify(geometry))}" width="${position.w}" height="${position.h}" alt="${escape(props.description || '그림')}" />`), props);
+    return croppedPicture(raw.replace(/\s(?:width|height|alt|data-inline-image)="[^"]*"/g, '').replace(/\s*\/?>$/, () => ` data-inline-image="true" data-image-floating="${escape(JSON.stringify(geometry))}" width="${position.w}" height="${position.h}" alt="${escape(props.description || '그림')}" />`), props);
   };
   let layerPage = -1, layerRoot: any;
   const pageLayer = (page: number) => {
@@ -3789,7 +3808,7 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
             paragraphControls.length <= 3 && paragraphControls.every(control => control.ctrlId === 'gso') &&
             (!content.trim() || onlyFloating(content)) && !doc.getTextRange(section, para, 0, 0xffffffff);
           const shapeMode = editableBox ? paragraphControls.length === 1 && !content.trim() ? 'both' : 'nested' : undefined;
-          controlHtml = pictureHtml(section, para, c) ?? shapeHtml(section, para, c, shapeMode) ?? controlHtml;
+          controlHtml = pictureHtml(section, para, c, paragraphControls) ?? shapeHtml(section, para, c, shapeMode) ?? controlHtml;
           if (editableBox && paragraphControls.length === 1 && controlHtml.startsWith('<img ') &&
               controlHtml.includes(' data-hwp-object=') && !controlHtml.includes(' data-image-floating=')) {
             const position = controlPosition(section, para, c.controlIndex);

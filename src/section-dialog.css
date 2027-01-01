@@ -1,0 +1,7 @@
+.section-setup, .section-setup label, .section-pair { display: grid; gap: 8px; }
+.section-setup { gap: 14px; font-size: 13px; }
+.section-pair { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+.section-setup :is(select,input:not([type=checkbox])) { min-width: 0; width: 100%; min-height: 34px; border: 1px solid var(--line,#ced5df); background: var(--paper,white); color: var(--ink,#242932); padding: 4px 8px; border-radius: 5px; }
+.section-setup .section-check { display: flex; align-items: center; }
+.section-setup [role=alert] { margin: 0; color: #a32e25; }
+@media(max-width:410px){ .section-pair {grid-template-columns:1fr;} }

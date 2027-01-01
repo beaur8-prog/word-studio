@@ -40,6 +40,10 @@ async function cycles(page: Page, html: string, repeats = 2) {
           const heading = root.querySelector<HTMLElement>(':scope > h2');
           reports.push({
             format, cycle:i + 1, sheets, pages:info.count, inputPages:saved.wordPages, text:root.textContent,
+            images:[...root.querySelectorAll('img')].map(img => {
+              const placement = JSON.parse(img.dataset.imageFloating || '{}');
+              return [img.alt, placement.wrap?.type ?? 'inline', placement.wrap?.side || '', img.width, img.height];
+            }),
             links:[...root.querySelectorAll('a')].map(a => [a.getAttribute('href'), a.textContent]),
             heading:[heading?.dataset.wordParagraphStyle, heading?.style.lineHeight, heading?.style.marginBottom],
             indents:[paragraph?.style.marginLeft, paragraph?.style.textIndent, paragraph?.style.marginTop, paragraph?.style.marginBottom],
@@ -100,4 +104,52 @@ test('link controls refuse mismatched ranges, credentials and active content', a
       hancomLinkTarget('label', 'javascript:alert(1);1;0;0;'), hancomLinkStart('https://user:pass@example.com', 1),
       hancomLinkStart('file:///a', 2), hancomLinkStart('https://example.com\nbad', 3)].some(Boolean);
   })).toBe(false);
+});
+
+test('inline, square and top-bottom pictures preserve flow, side and alt after two native saves', async ({ page }) => {
+  const picture = (alt: string, type?: number) => {
+    const pos = { horizontalPosition: { relative:'column', offset:866775 }, verticalPosition: { relative:'paragraph', offset:114300 },
+      allowOverlap:false, wrap:{type, side:'right'}, margins:{left:76200,right:76200,top:0,bottom:0} };
+    return '<img data-inline-image="true" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==" alt="' + alt +
+      '" width="67" height="41"' + (type ? ' data-image-floating="' + JSON.stringify(pos).replaceAll('"', '&quot;') + '"' : '') + '>';
+  };
+  const reports = await cycles(page,'<p>before' + picture('inline') + 'after</p><p>left' + picture('right',1) +
+    'text flow here</p><p>추가 본문</p><div data-page-break="true"></div><p>above' + picture('above',3) + 'below</p><p>마지막</p>');
+  for (const r of reports) {
+    expect(r.pages).toBe(2);
+    expect(r.images.map(i => i.slice(0,2))).toEqual([['inline','inline'],['right',1],['above',3]]);
+    expect(r.images[1][2]).toBe('right');
+    expect(r.images.map(i => i.slice(3))).toEqual([[67,41],[67,41],[67,41]]);
+  }
+});
+
+test('an inserted block picture can change its Word wrapping without duplicating the asset', async ({ page }) => {
+  await page.goto('/');
+  const area = page.getByLabel('문서 편집 영역', { exact: true });
+  await area.fill('앞의 문단');
+  await page.keyboard.press('End');
+  await page.locator('[data-ribbon-tab="삽입"]').click();
+  const pixels = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 80;
+    canvas.getContext('2d')!.fillRect(4, 4, 72, 72);
+    return canvas.toDataURL().split(',')[1];
+  });
+  await page.locator('input[accept^="image/png"]').setInputFiles({
+    name:'테스트.png', mimeType:'image/png', buffer:Buffer.from(pixels, 'base64'),
+  });
+  const picture = area.locator('img[alt="테스트.png"]');
+  await expect(picture).toHaveCount(1);
+  await picture.click();
+  const set = async (label:string) => {
+    await page.getByRole('button', {name:'텍스트 배치', exact:true}).click();
+    await page.getByText(label,{exact:true}).click();
+    await expect(picture).toHaveCount(1);
+    await expect(picture).toHaveAttribute('data-inline-image','true');
+    return JSON.parse(await picture.getAttribute('data-image-floating') || '{}').wrap;
+  };
+  expect(await set('어울림 (오른쪽만)')).toMatchObject({type:1,side:'right'});
+  expect(await set('자리 차지 (위아래)')).toMatchObject({type:3});
+  expect(await set('글자처럼 취급')).toBeUndefined();
+  await expect(area).toContainText('앞의 문단');
 });

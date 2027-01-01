@@ -39,6 +39,20 @@ export function editableHeaderStories(doc: HwpDocument, definitions: HeaderDefin
       else if (active >= 0 && text === `${prefix}${active}-END`) {
         const definition = plain[active];
         let content = html.slice(from, p.start).trim();
+        // The isolated clipboard sometimes emits a one-space placeholder
+        // before an automatic page number. Repeated exports must not turn
+        // that placeholder into user text. Never strip authored spacing.
+        const sourceParagraphs = elementRanges(definition.xml, 'hp:p');
+        const outputParagraphs = elementRanges(content, 'p');
+        if (sourceParagraphs.length === outputParagraphs.length && !content.includes('<table')) {
+          for (const [index, p] of [...outputParagraphs.entries()].reverse()) {
+            const native = sourceParagraphs[index].inner;
+            if (!/<hp:autoNum\b[^>]*\bnumType="(?:PAGE|TOTAL_PAGE)"/.test(native) ||
+                /<hp:t(?:\s[^>]*)?>(?!<\/hp:t>)|<hp:(?:pic|tab|lineBreak|fieldBegin)\b/.test(native)) continue;
+            const field = /^\s*(?:<span\b[^>]*> <\/span>\s*)*(<span data-page-number="(?:PAGE|NUMPAGES)">\d+<\/span>)\s*$/.exec(p.inner);
+            if (field) content = content.slice(0, p.start) + p.open + field[1] + '</p>' + content.slice(p.end);
+          }
+        }
         const tables = elementRanges(content, 'table');
         // Native tables used as inline header/footer content inherit their
         // owning paragraph's alignment. A block TABLE needs explicit margins.
@@ -269,7 +283,9 @@ export function sourcePageNumberRestarts(doc: HwpDocument, controls: { list: num
       if (info.sectionIndex !== section || info.pageNumber !== number) continue;
       if (para && JSON.parse(doc.getPageOfPosition(section, para - 1)).page >= position.page) continue;
       const previous = position.page ? JSON.parse(doc.getPageInfo(position.page - 1)).pageNumber : 0;
-      if (number !== previous + 1) starts.set(key, number);
+      // An authored restart that happens to follow the preceding number
+      // must still restart after new pages are inserted into that section.
+      if (!para || number !== previous + 1) starts.set(key, number);
     }
   }
   return starts;

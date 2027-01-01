@@ -19,7 +19,10 @@ export function stageHwpSections(html: string, page: PageSettings) {
     return `<p>${token}</p>`;
   });
   return { html: staged, settings, columnDefaults, restore(Core: typeof HwpDocument, doc: HwpDocument, applyPage: (doc: HwpDocument, page: PageSettings, section: number) => void) {
-    if (settings.length === 1) return doc;
+    if (settings.length === 1 && page.pageNumberStart === undefined) return doc;
+    if (settings.some(s => s.pageNumberStart !== undefined &&
+        (!Number.isInteger(s.pageNumberStart) || s.pageNumberStart < 0 || s.pageNumberStart > 65535)))
+      throw Error('한글 파일의 구역 시작 쪽 번호는 0부터 65,535까지 지정할 수 있습니다.');
     let size = 0;
     const files = unzipSync(doc.exportHwpx(), { filter: file => {
       if ((size += file.originalSize) > documentLimits.documentInflatedBytes) throw Error('한글 구역 변환 데이터가 너무 큽니다.');
@@ -60,7 +63,9 @@ export function stageHwpSections(html: string, page: PageSettings) {
       // keeping any authored column change after a full-width introduction.
       const columns = settings[index].columns;
       const initialColumns = columns && !/<hp:colPr\b/.test(first.inner) ? hwpColumnControl(columns) : '';
-      const startOfSection = sectionDef + initialColumns;
+      const folio = settings[index].pageNumberStart;
+      const restart = folio === undefined ? '' : '<hp:ctrl><hp:newNum num="' + folio + '" numType="PAGE"/></hp:ctrl>';
+      const startOfSection = sectionDef + initialColumns + restart;
       const definition = openRun ? startOfSection : `<hp:run charPrIDRef="0">${startOfSection}</hp:run>`;
       body = body.slice(0, at) + definition + body.slice(at);
       files[`Contents/section${index}.xml`] = strToU8(start + body + end);

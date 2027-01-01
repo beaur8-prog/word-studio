@@ -942,9 +942,10 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
       const first = sheet.getAttribute('data-section-first') === 'true';
       const settings = original.differentFirstPage ? first ? { ...original, differentFirstPage: false, differentOddEven: false,
         header: original.firstHeader ?? '', footer: original.firstFooter ?? '', headerHtml: original.firstHeaderHtml, footerHtml: original.firstFooterHtml, pageNumbers: original.firstPageNumbers ?? false }
-        : { ...original, differentFirstPage: false } : original;
+        : { ...original, differentFirstPage: false, pageNumberStart: undefined } : original;
       if (!index) exportPage = settings;
-      const section = JSON.stringify(settings) !== JSON.stringify(previousPage);
+      const section = JSON.stringify(settings) !== JSON.stringify(previousPage) ||
+        (first && settings.pageNumberStart !== undefined);
       const marker = document.createElement('div');
       if (section) marker.dataset.sectionPage = JSON.stringify(settings);
       else marker.dataset.pageBreak = 'true';

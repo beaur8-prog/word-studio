@@ -12,7 +12,7 @@ import { restoreHwpFixedSpaces } from './fixed-spaces';
 export type CellPath = { controlIndex: number; cellIndex: number; cellParaIndex: number }[];
 type Equation = { script: string; fontSize: number; color: number; width: number; height: number };
 type PageReference = { target: string; start: number; end: number };
-export type SerializedControl = { offset: number; kind: string; numberType?: string; emptyHeader?: boolean; binaryItem?: string; noteId?: string; noteLabel?: string; bookmarkName?: string; fieldType?: string; fieldId?: string; boxedDigit?: string; circledNumber?: string; fieldArgument?: string };
+export type SerializedControl = { offset: number; kind: string; numberType?: string; emptyHeader?: boolean; binaryItem?: string; textFlow?: string; noteId?: string; noteLabel?: string; bookmarkName?: string; fieldType?: string; fieldId?: string; boxedDigit?: string; circledNumber?: string; fieldArgument?: string };
 export type SerializedTablePolicy = { pageBreak: 'NONE' | 'TABLE' | 'CELL'; repeatHeader: boolean; treatAsChar?: boolean; outerLeft?: number };
 type CellContent = { equations: Equation[]; controls: SerializedControl[]; breaks: number[]; pageReference?: PageReference; fixedSpaces?: number[]; tabStops?: DocumentTabStop[]; tablePolicies?: (SerializedTablePolicy | undefined)[] };
 type Paragraph = { key: string; tables: number; cell: boolean; offset: number; tabRef: string; width: number; tabCell?: Cell };
@@ -243,6 +243,7 @@ export function cellContents(doc: HwpDocument, files = serializedParts(doc)): Ma
         const control: SerializedControl = { offset: parent.paragraph.offset, kind: name };
         if (name === 'autoNum') control.numberType = attr('numType');
         if (name === 'header') control.emptyHeader = true;
+        if (name === 'pic') control.textFlow = attr('textFlow');
         if (name === 'ole') control.binaryItem = attr('binaryItemIDRef');
         if (name === 'compose' && attr('composeType') === 'SPREAD' && attr('charSz') === '-3') {
           const kind = attr('circleType'), value = entities(attr('composeText'));
