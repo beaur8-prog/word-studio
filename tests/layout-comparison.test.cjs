@@ -67,3 +67,46 @@ test('first visible positions do not depend on whitespace-only run boundaries', 
   assert.equal(visibleRunX({text:'한글',x:70}), 70);
   assert.equal(visibleRunX({text:'    한글',x:42}), null);
 });
+
+test('extra grids do not hide unrelated edge changes or claim a split or ambiguous label as a recovered table', async () => {
+  const {compareLayouts,failedChecks,regressions}=await tools;
+  const grid=(key,x,y=10,w=100,h=100)=>{
+    const box={x,y,w,h};
+    const cells=[{...box,row:0,col:0,rowSpan:1,colSpan:1}];
+    return {key,fragments:[{...box,cells,page:1}]};
+  };
+  const text=(id,body,x)=>paragraph(id,1,[body],true,x);
+  const source=page(text('a','unique anchor',25),text('b','one',125),
+    text('c','two',185),text('d','label',245),text('e','label',381));
+  source.tables=[grid('first',10),grid('both',115),grid('repeat1',225),grid('repeat2',350)];
+  const target=page(text('aa','unique anchor',480),text('bb','one',130),
+    text('cc','two',270),text('dd','label',372),text('ee','label',22));
+  target.tables=[grid('added',2),grid('L',115),grid('R',225),grid('dup',350),grid('moved',460)];
+  const result=compareLayouts(source,target);
+  assert.equal(result.tables.comparable,false);
+  assert.equal(result.tables.matchedTables,1);
+  assert.equal(result.tables.matchedCells,1);
+  assert.deepEqual(result.tables.unmatchedSource,['both','repeat1','repeat2']);
+  assert.equal(result.tables.checks[0].outputKey,'moved');
+  assert.ok(result.tables.cellEdgeMm.max>100);
+  assert.ok(failedChecks(result,options).includes('table-pages'));
+  assert.ok(regressions(compareLayouts(source,source),result,1).includes('first:edges'));
+  assert.ok(!JSON.stringify(result).includes('unique anchor'));
+});
+
+test('unique text in a nested table anchors only that table and never an overlapping float', async () => {
+  const {compareLayouts}=await tools;
+  const grid=(key,x,w)=>{
+    const box={x,y:20,w,h:120};
+    return {key,fragments:[{...box,cells:[{...box,row:0,col:0,rowSpan:1,colSpan:1}],page:1}]};
+  };
+  const source=page(paragraph('p',1,['inner'],true,100));
+  source.tables=[grid('T',10,250),grid('T/child',88,50)];
+  const actual=structuredClone(source);
+  actual.tables.unshift(grid('other',320,100));
+  const partial=compareLayouts(source,actual).tables;
+  assert.deepEqual(partial.unmatchedSource,['T']);
+  assert.equal(partial.checks[0].key,'T/child');
+  actual.tables.push(grid('float',72,40));
+  assert.equal(compareLayouts(source,actual).tables.matchedTables,0);
+});

@@ -84,12 +84,68 @@ function compareParagraphs(before,after) {
     samePages:pages,sameWrap:wraps,startShiftMm:stats(offsets),horizontalMm:stats(dx),verticalMm:stats(dy),checks};
 }
 
-function compareTables(before,after) {
+// Recover a partial comparison when a single table is added, omitted or
+// split. Never choose the nearest box in the OTHER document: that would
+// bias the layout error downwards. Resolve a paragraph inside its own
+// painted grid first, then use unique text to establish a bijection.
+function tableOwners(tables) {
+  const pages=new Map();
+  for(const table of tables)for(const frame of table.fragments){
+    if(!pages.has(frame.page))pages.set(frame.page,[]);
+    pages.get(frame.page).push({frame,table});
+  }
+  return function owner(paragraph){
+    const line=paragraph.lines[0];
+    if(!line || !Number.isFinite(line.x) || !Number.isFinite(line.y))return;
+    const x=line.x+.1,y=line.y+(line.h>0?line.h/2:.1);
+    const inside=r=>x>=r.x && x<r.x+r.w && y>=r.y && y<r.y+r.h;
+    // For nested grids take the innermost cell only. Intersecting
+    // floating grids with no containment are not evidence of a match.
+    let current;
+    for(const {frame,table} of pages.get(line.page)??[]){
+      if(!inside(frame))continue;
+      const cell=frame.cells.find(inside);
+      if(!cell)continue;
+      if(current && current.table!==table){
+        const encloses=(a,b)=>a.x<=b.x && a.y<=b.y && a.x+a.w>=b.x+b.w && a.y+a.h>=b.y+b.h;
+        if(encloses(cell,current.cell)===encloses(current.cell,cell))return;
+        if(encloses(cell,current.cell))continue;
+      }
+      current={table,cell};
+    }
+    return current;
+  };
+}
+
+function pairTables(source,actual) {
+  if(source.tables.length===actual.tables.length)
+    return source.tables.map((t,i)=>[t,actual.tables[i],'order']);
+  const findBefore=tableOwners(source.tables),findAfter=tableOwners(actual.tables);
+  const unique=indexParagraphs(source.paragraphs),target=indexParagraphs(actual.paragraphs);
+  const forward=new Map(),reverse=new Map();
+  const witness=(map,from,to)=>{
+    if(!map.has(from))map.set(from,to);
+    else if(map.get(from)!==to)map.set(from,null);
+  };
+  for(const [key,p] of unique){
+    if(!p?.inCell || !target.get(key))continue;
+    const a=findBefore(p),b=findAfter(target.get(key));
+    if(!a || !b)continue;
+    witness(forward,a.table,b.table);
+    witness(reverse,b.table,a.table);
+  }
+  const matched=[];
+  for(const t of source.tables){
+    const u=forward.get(t);
+    if(u && reverse.get(u)===t)matched.push([t,u,'unique-cell-text']);
+  }
+  return matched;
+}
+
+function compareTables(before,after,pairs) {
   const entries=[],tableErrors=[],cellErrors=[];
   let equalSplit=0,spanMatches=0,cellMatches=0,cellSamePage=0;
   const countCells=rows=>rows.reduce((n,row)=>n+row.fragments.reduce((total,f)=>total+f.cells.length,0),0);
-  // Pair logical tables in source order only when there is a bijection.
-  // A split into two unrelated tables must not silently shift every key.
   const comparable=before.length===after.length;
   const edge=(a,b)=>Math.max(Math.abs(a.x-b.x),Math.abs(a.y-b.y),Math.abs(a.x+a.w-b.x-b.w),Math.abs(a.y+a.h-b.y-b.h));
   const cells=fragments=>{
@@ -101,11 +157,10 @@ function compareTables(before,after) {
     }
     return list;
   };
-  if(comparable)before.forEach((t,i)=>{
-    const u=after[i];
+  for(const [t,u,pairing] of pairs){
     const sourcePages=t.fragments.map(f=>f.page),outputPages=u.fragments.map(f=>f.page);
     const source=cells(t.fragments),output=cells(u.fragments);
-    const info={key:t.key,sourcePages,outputPages,sameSplit:same(sourcePages,outputPages)&&source.size===output.size,
+    const info={key:t.key,outputKey:u.key,pairing,sourcePages,outputPages,sameSplit:same(sourcePages,outputPages)&&source.size===output.size,
       cells:[],sourceCells:source.size,outputCells:output.size,edgeMm:[]};
     entries.push(info);
     t.fragments.forEach((fragment,k)=>{
@@ -131,8 +186,11 @@ function compareTables(before,after) {
       }
     }
     if(info.sameSplit)equalSplit++;
-  });
-  return {source:before.length,output:after.length,comparable,sameSplit:equalSplit,edgeMm:stats(tableErrors),
+  }
+  const left=new Set(entries.map(t=>t.key)),right=new Set(entries.map(t=>t.outputKey));
+  return {source:before.length,output:after.length,comparable,matchedTables:entries.length,
+    unmatchedSource:before.filter(t=>!left.has(t.key)).map(t=>t.key),
+    unmatchedOutput:after.filter(t=>!right.has(t.key)).map(t=>t.key),sameSplit:equalSplit,edgeMm:stats(tableErrors),
     sourceCells:countCells(before),outputCells:countCells(after),matchedCells:cellMatches,sameSpan:spanMatches,
     cellSamePage,cellEdgeMm:stats(cellErrors),checks:entries};
 }
@@ -144,7 +202,7 @@ export function compareLayouts(source,actual) {
   }
   return {sourcePages:source.sheets.length,outputPages:actual.sheets.length,
     pageDelta:actual.sheets.length-source.sheets.length,paperSizeMm:stats(dimensions),
-    paragraphs:compareParagraphs(source.paragraphs,actual.paragraphs),tables:compareTables(source.tables,actual.tables)};
+    paragraphs:compareParagraphs(source.paragraphs,actual.paragraphs),tables:compareTables(source.tables,actual.tables,pairTables(source,actual))};
 }
 export function failedChecks(result,options) {
   const failed=[];

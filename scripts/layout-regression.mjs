@@ -67,7 +67,7 @@ function markdown(){
     report.generatedAt+' · '+report.platform+' · Chromium '+report.browser,'',
     '한글 형식의 기준은 내장 HWP 뷰어이고, DOCX의 기준은 Word Studio 인쇄입니다. 외부 Word와 한컴오피스는 측정하지 않았습니다.',
     '동일한 본문 또는 셀 안에서 공백을 제외한 텍스트가 양쪽에 한 번씩 나타나는 문단만 위치와 줄바꿈을 비교했습니다. 반복 문구와 미대응 문단은 일치로 세지 않습니다.',
-    '시작점은 같은 쪽에서 공백과 제어 문자를 제외한 첫 글자 영역의 좌상단을 비교합니다. 표는 논리 표 수가 같을 때 원본 순서와 행·열·반복 순번으로 대응합니다. 셀 경계는 네 변 중 최대 오차입니다.',
+    '시작점은 같은 쪽에서 공백과 제어 문자를 제외한 첫 글자 영역의 좌상단을 비교합니다. 표 개수가 같으면 순서대로, 다르면 양방향으로 한 표만 가리키는 고유 셀 문구로 대응합니다. 셀은 행·열·반복 순번으로 대조합니다. 셀 경계는 네 변 중 최대 오차입니다.',
     '허용치로 쪽수 차이 '+options.maxPages+'쪽, 위치 '+options.tolerance+'mm, 최소 문단 대응률 '+options.coverage+'%를 사용했습니다.',
     '','| 문서 | 단계 | 쪽수 | 대응/원본 | 같은 쪽/대응 | 같은 줄바꿈/대응 | 시작점 p95 (mm) | 같은 분할/표 | 같은 병합/셀 | 셀 경계 p95 (mm) | 회귀 |',
     '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
@@ -88,7 +88,7 @@ function markdown(){
       const d=r.driftFromSaveOne,p=r.comparison.paragraphs,t=r.comparison.tables;
       if(r.issues.length || r.regressions?.length || d)
         text.push('- '+safe(doc.name)+' · '+r.stage+' · '+(r.issues.join(', ')||'허용 범위 이내')+
-          ' · 문단 미대응 '+(p.source-p.matched)+'개 · 셀 수 '+t.sourceCells+' → '+t.outputCells+
+          ' · 문단 미대응 '+(p.source-p.matched)+'개 · 대응 표 '+t.matchedTables+'/'+t.source+'개 · 셀 수 '+t.sourceCells+' → '+t.outputCells+
           (d?' · 1차 저장 대비 '+d.sourcePages+' → '+d.outputPages+'쪽, 동일 줄바꿈 '+fraction(d.paragraphs.sameWrap,d.paragraphs.matched):'')+
           (r.regressions?.length?' · 이전 보고서 대비 회귀 '+r.regressions.length+'개':''));
     }
