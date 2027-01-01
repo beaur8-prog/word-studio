@@ -1,7 +1,7 @@
 import { strFromU8, strToU8 } from 'fflate';
-import documentLimits from '../../electron/document-limits.json';
+import documentLimits from '../../electron/document-limits.json' with { type: 'json' };
 
-type RasterFormat = 'bmp' | 'png';
+type RasterFormat = 'bmp' | 'png' | 'jpg';
 export type StagedRaster = {
   format: RasterFormat; encoded: string; bytes: number; width: number; height: number; marker: Uint8Array;
 };
@@ -42,14 +42,41 @@ function pngDimensions(header: DataView) {
   return { width, height };
 }
 
+// JPEG frame dimensions do not have a fixed offset. Skip length-delimited
+// APP/EXIF/ICC segments, never treating bytes in their payload or the
+// compressed scan as frame markers. The original bytes are not transcoded.
+function jpegDimensions(encoded: string) {
+  // Refuse pathological metadata instead of decoding a whole photograph
+  // just to find its size. Base64 offsets always end on a complete quartet.
+  const bytes = Uint8Array.from(atob(encoded.slice(0, 1_398_104)), c => c.charCodeAt(0));
+  if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return;
+  const word = (at: number) => bytes[at] * 256 + bytes[at + 1];
+  let at = 2;
+  while (at + 3 < bytes.length) {
+    if (bytes[at++] !== 0xff) return;
+    while (bytes[at] === 0xff) at++;
+    const key = bytes[at++];
+    if (key === 0 || key === 0xd9 || key === 0xda || key === 0xd8) return;
+    if (key === 1 || (key >= 0xd0 && key <= 0xd7)) continue;
+    const size = word(at);
+    if (!Number.isInteger(size) || size < 2 || at + size > bytes.length) return;
+    if (key === 0xc0 || key === 0xc1 || key === 0xc2) {
+      const height = word(at + 3), width = word(at + 5), channels = bytes[at + 7];
+      if (!width || !height || !channels || size !== 8 + channels * 3) return;
+      return { width, height };
+    }
+    at += size;
+  }
+}
+
 /** Preserve the native picture control without including the full raster in
  * one paste block. Explicit display dimensions keep the staging image inert
  * with respect to the space occupied by the picture. */
 export function stageLargeRaster(tag: string, limit: number, index: number): { tag: string; raster: StagedRaster } | undefined {
   if (!limit || tag.length <= limit || index < 1 || index > 0xffffff) return;
-  const source = /\ssrc="data:image\/(bmp|png);base64,([^"]+)"/i.exec(tag);
+  const source = /\ssrc="data:image\/(bmp|png|jpe?g);base64,([^"]+)"/i.exec(tag);
   if (!source) return;
-  const format = source[1].toLowerCase() as RasterFormat, encoded = source[2];
+  const format = source[1].toLowerCase().replace('jpeg', 'jpg') as RasterFormat, encoded = source[2];
   if (encoded.length <= limit || encoded.length % 4) return;
   const bytes = (encoded.length / 4) * 3 - (encoded.endsWith('==') ? 2 : encoded.endsWith('=') ? 1 : 0);
   if (bytes > documentLimits.embeddedImageBytes) return;
@@ -60,7 +87,7 @@ export function stageLargeRaster(tag: string, limit: number, index: number): { t
   const content = Uint8Array.from(atob(encoded.slice(0, 72)), char => char.charCodeAt(0));
   if (content.length !== 54) return;
   const header = new DataView(content.buffer);
-  const dimensions = format === 'bmp' ? bmpDimensions(header, bytes) : pngDimensions(header);
+  const dimensions = format === 'bmp' ? bmpDimensions(header, bytes) : format === 'jpg' ? jpegDimensions(encoded) : pngDimensions(header);
   if (!dimensions || Math.max(dimensions.width, dimensions.height) * 75 > 0x7fffffff) return;
   const marker = bitmapMarker(index);
   const cheapSource = ` src="data:image/bmp;base64,${btoa(String.fromCharCode(...marker))}"`;
@@ -88,7 +115,7 @@ export function restoreLargeRaster(picture: string, files: Archive, raster: Stag
   if (payload.length !== raster.bytes) throw failure();
   const bytes = new Uint8Array(raster.bytes);
   for (let i = 0; i < bytes.length; i++) bytes[i] = payload.charCodeAt(i);
-  const patched = original.replace(`href="${href}"`, `href="${target}"`).replace(/\bmedia-type="[^"]*"/, `media-type="image/${raster.format}"`);
+  const patched = original.replace(`href="${href}"`, `href="${target}"`).replace(/\bmedia-type="[^"]*"/, `media-type="image/${raster.format === 'jpg' ? 'jpeg' : raster.format}"`);
   if (href !== target) delete files[href];
   files[target] = bytes;
   files[metadata] = strToU8(manifest.replace(original, () => patched));
