@@ -12,7 +12,7 @@ const shapeId = (tag: string) => Number(/\bparaPrIDRef="(\d+)"/.exec(tag)?.[1]);
 const breakBefore = (shape: string) => /<hh:breakSetting\b[^>]*\bpageBreakBefore="1"/.test(shape);
 function plain(inner: string) {
   // Joining across a control, field or note would change its owner.
-  return !/<hp:(?!(?:run|t|tab|fwSpace|nbSpace|linesegarray|lineseg)\b)/.test(inner);
+  return !/<hp:(?!(?:run|t|tab|fwSpace|nbSpace|lineBreak|linesegarray|lineseg)\b)/.test(inner);
 }
 export function readFlowLines(doc: HwpDocument, source = layoutSource(doc)) {
   let bytes = 0;

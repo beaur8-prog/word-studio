@@ -125,13 +125,18 @@ export function captureFlowLines(root: HTMLElement) {
   for (const p of root.querySelectorAll<HTMLElement>('[' + flowLineAttribute + ']')) {
     if (
       p.closest('table,[data-column-count],[data-document-textbox],[data-document-note]') ||
-      p.querySelector('img,svg,br,[data-note-reference],[data-word-deletion]')
+      p.querySelector('img,svg,[data-note-reference],[data-word-deletion]')
     )
       continue;
     const raw = p.getAttribute(flowLineAttribute);
     const proof = parseFlowLine(raw);
     if (!proof) continue;
-    const text = (p.textContent ?? '').replace(/[\u00a0\u2007]/g, ' ');
+    let value = p;
+    if (p.querySelector('br')) {
+      value = p.cloneNode(true) as HTMLElement;
+      for (const line of value.querySelectorAll('br')) line.replaceWith('\n');
+    }
+    const text = (value.textContent ?? '').replace(/[\u00a0\u2007]/g, ' ');
     if (!proof[7][1].length && (text.length !== proof[5] || hwpWrapFingerprint(text) !== proof[7][0])) continue;
     // An explicit editor break is part of the document. The print pass
     // below also emits breaks, including between pieces of one paragraph.

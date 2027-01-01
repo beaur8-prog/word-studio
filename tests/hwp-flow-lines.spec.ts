@@ -142,8 +142,20 @@ test('a print-only split rejoins only if the active text and real break match in
       }
       doc.free();
     }
-    return { count: proof?.length, results };
+    const manual = await get(p('Alpha<hp:lineBreak/>Beta') + p('End', 1));
+    const sample = readFlowLines(manual)(0, 1);
+    manual.free();
+    const check = (body: string) => {
+      dom.innerHTML = '<p' + sample + '>' + body + '</p>';
+      return captureFlowLines(dom)?.length ?? 0;
+    };
+    return {
+      count: proof?.length,
+      results,
+      breaks: [check('<b>Alpha</b><br>Beta'), check('AlphaBeta'), check('Alph<br>aBeta')],
+    };
   });
+  expect(result.breaks).toEqual([1, 0, 0]);
   expect(result.count).toBe(2);
   expect(result.results).toEqual([
     [3, 2, 'AlphaBeta', 'End'],

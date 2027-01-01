@@ -410,3 +410,23 @@ test('short inline tables retain right alignment and recover pages only with mat
   expect(result.expected[1]).toBeGreaterThan(500);
   expect(result.results).toEqual([[4, ...result.expected], [4, ...result.expected], null, null, null, null]);
 });
+
+test('only a fitting inline picture gets a line origin after a restored table', async ({ page }) => {
+  await page.goto('/');
+  const checks = await page.evaluate(async () => {
+    const { pictureFollowingGrid } = await import('/src/hwp/native-flow-grid.ts');
+    const body =
+      '<hp:run charPrIDRef="0"><hp:pic id="5"><hp:pos treatAsChar="1"/></hp:pic></hp:run><hp:linesegarray><hp:lineseg textpos="0" vertpos="0" vertsize="2100" textheight="2100" baseline="1050" spacing="640" horzpos="0" horzsize="10100" flags="393216"/></hp:linesegarray>';
+    return [
+      pictureFollowingGrid(body, 55000, 57100) === body.replace('vertpos="0"', 'vertpos="55000"'),
+      !!pictureFollowingGrid(body, 55000, 57099),
+      ...[
+        body.replace('treatAsChar="1"', 'treatAsChar="0"'),
+        body.replace('vertpos="0"', 'vertpos="20"'),
+        body.replace('</hp:run>', '<hp:t>label</hp:t></hp:run>'),
+        body.replace('</hp:run>', '<hp:ctrl/></hp:run>'),
+      ].map((xml) => !!pictureFollowingGrid(xml, 55000, 60000)),
+    ];
+  });
+  expect(checks).toEqual([true, false, false, false, false, false]);
+});

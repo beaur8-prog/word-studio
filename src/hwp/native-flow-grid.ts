@@ -11,7 +11,15 @@ import {
   type FlowTable,
   type FlowInline,
 } from '../hwp-flow-grid';
-import { attributes, bodyLines, lineArray, metrics, readParts, restoreParagraph } from './native-column-lines';
+import {
+  attributes,
+  bodyLines,
+  lineArray,
+  metrics,
+  paragraphText,
+  readParts,
+  restoreParagraph,
+} from './native-column-lines';
 import { nativeSpacingKinds, type FlowShape } from '../hwp-flow-line';
 import { hwpWrapFingerprint } from '../hwp-text-advances';
 import { elementRanges } from './markup-ranges';
@@ -690,6 +698,37 @@ export function binaryProfile(
   }
 }
 
+/**
+ * A standalone picture line is normally stored with a zero offset.
+ * Once a measured table precedes it, zero can be read as a new sheet.
+ * Carry forward the verified line end, only for an unbroken inline
+ * picture that fits entirely inside the current text area.
+ */
+export function pictureFollowingGrid(inner: string, top: number, bodyHeight: number) {
+  if (
+    !inner.includes('<hp:pic ') ||
+    !bodyLines.test(inner) ||
+    /<hp:(?:tbl|ctrl|secPr|container|rect|equation|caption|lineBreak)\b/.test(inner) ||
+    inner.match(/<hp:pic\b/g)?.length !== 1 ||
+    paragraphText(inner).trim() ||
+    !head(inner, 'pos').includes('treatAsChar="1"')
+  )
+    return;
+  const lines = metrics(inner, true)[2];
+  if (
+    lines.length !== 1 ||
+    lines[0][1] !== 0 ||
+    !Number.isSafeInteger(top) ||
+    top <= 0 ||
+    !Number.isSafeInteger(lines[0][2]) ||
+    lines[0][2] <= 0 ||
+    top + lines[0][2] > bodyHeight
+  )
+    return;
+  lines[0][1] = top;
+  return inner.replace(bodyLines, '') + lineArray(lines);
+}
+
 /** Restore untouched whole grids after all other package rewrites. Always
  * verify the saved format, since the binary writer can paginate differently.
  * Edits and unsupported control arrangements use the live, editable grid. */
@@ -759,6 +798,16 @@ export function restoreFlowGrids(
           at = owners[edit.last].end;
           removed += edit.last - paragraph;
           paragraph = edit.last;
+          const next = owners[paragraph + 1];
+          if (options.scope === 'single' && next && !styles.hard(next) && !next.open.includes('columnBreak="1"')) {
+            const line = grid[2][2][0];
+            const body = pictureFollowingGrid(next.inner, line[1] + line[2] + line[5], height);
+            if (body !== undefined) {
+              result += source.slice(at, next.start) + next.open + body + '</hp:p>';
+              at = next.end;
+              paragraph++;
+            }
+          }
           grids.splice(index, edit.used.length);
           touched.push(...edit.plans);
           break;
