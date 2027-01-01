@@ -1291,7 +1291,10 @@ function paragraphOptions(node: JSONContent, defaultAfter = 150, measuredCellLin
   // Word's AUTO percentage scales its font line metrics, whereas native HWP
   // scales the em size. Keep the established physical fallback for other
   // readers; our ignorable policy restores live, run-dependent leading here.
-  const lineHeight = bodyLine && !bodyLine.precisePitch ? `${hwpBodyFallback(node, bodyLine)}px` : cellLine ? `${measuredCellLine ?? cellLine.base}px` :
+  const absoluteCellLine = cellLine && cellLine.base === cellLine.advance &&
+    (cellLine.rule === 'Fixed' && node.attrs?.wordLineRule === 'exact' ||
+     cellLine.rule === 'Minimum' && node.attrs?.wordLineRule === 'atLeast');
+  const lineHeight = absoluteCellLine ? node.attrs?.lineSpacing : bodyLine && !bodyLine.precisePitch ? `${hwpBodyFallback(node, bodyLine)}px` : cellLine ? `${measuredCellLine ?? cellLine.base}px` :
     node.attrs?.lineSpacing ??
     node.attrs?.lineHeight ??
     node.content
@@ -1818,7 +1821,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
             ...(context.list ? { numbering: context.list } : {}),
             ...(context.indent ? { indent: { left: context.indent } } : {}),
           }, cellLine ? JSON.stringify({
-            policy: encodeHwpCellLine(cellLine), line: paragraph.spacing?.line,
+            policy: encodeHwpCellLine(cellLine), line: paragraph.spacing?.line, rule: paragraph.spacing?.lineRule,
             // Run sizes are serialized as integral half-points too. Compare
             // against that representation, including source sizes like 9.6pt.
             font: Math.round(hwpCellFont(node, cellLine) * 1.5) / 1.5,

@@ -36,7 +36,11 @@ for (const format of ['hwp', 'hwpx']) test(`${format}: colored repeat headers re
         const layout = await createPrintLayout(generateHTML(doc.content, editorExtensions), doc.page);
         try {
           states.push({ pages: layout.pages, headers: [...layout.element.querySelectorAll<HTMLTableRowElement>('tr')].filter(r => r.cells[0]?.tagName === 'TH').map(row => [...row.cells].map(cell => {
-            const run = cell.querySelector('span') || cell, css = getComputedStyle(run);
+            // The outer span supplies the ink color. A nested strong mark
+            // can override its weight. Measure the element painting the text.
+            const runs = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+            while (runs.nextNode() && !runs.currentNode.textContent?.trim()) { /* ignore margins */ }
+            const css = getComputedStyle(runs.currentNode.parentElement || cell);
             return { text: cell.textContent, background: getComputedStyle(cell).backgroundColor, color: css.color, weight: css.fontWeight };
           })), bodyFills: [...layout.element.querySelectorAll<HTMLTableRowElement>('tr')].filter(r => r.cells[0]?.tagName === 'TD').map(r => [r.cells[0],r.cells[1]].map(c => getComputedStyle(c).backgroundColor)), body: [0, 1, 2, 3].map(i => [...layout.element.querySelectorAll<HTMLTableRowElement>('tr')].filter(r => r.cells[0]?.tagName === 'TD').map(r => r.cells[i]?.textContent || '').join('')) });
         } finally { layout.dispose(); }
@@ -51,6 +55,7 @@ for (const format of ['hwp', 'hwpx']) test(`${format}: colored repeat headers re
       expect(row.map(c => c.text)).toEqual(['BLUE HEADER', 'YELLOW HEADER', 'CLEAR HEADER', 'WHITE HEADER']);
       expect(row.map(c => c.background)).toEqual(['rgb(31, 78, 120)', 'rgb(255, 242, 204)', 'rgba(0, 0, 0, 0)', 'rgb(255, 255, 255)']);
       expect(row.map(c => c.color)).toEqual(['rgb(255, 255, 255)', 'rgb(192, 0, 0)', 'rgb(0, 0, 0)', 'rgb(0, 0, 0)']); expect(Number(row[0].weight)).toBeGreaterThanOrEqual(600);
+      for (const cell of row.slice(1)) expect(Number(cell.weight)).toBeLessThan(600);
     }
     for (const fills of state.bodyFills) expect(fills).toEqual(['rgb(255, 255, 255)', 'rgba(0, 0, 0, 0)']);
     expect(state.body).toEqual([4, 5, 6, 7].map(cell => Array.from({ length: 85 }, (_, p) => `BODY ${cell} ${p}`).join('')));

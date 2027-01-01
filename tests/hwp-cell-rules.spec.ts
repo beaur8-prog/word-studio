@@ -1,3 +1,4 @@
+import { strFromU8, unzipSync } from 'fflate';
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -48,7 +49,7 @@ test(`${format} ${rule}: native cell rule retains its meaning after font growth 
       const nativePolicy = target.attrs.hwpCellLine;
       target.content[0].text = 'Hgyp TEST '.repeat(8); target.content[0].marks.find((m: any) => m.type === 'textStyle').attrs.fontSize = '24pt';
       const resize = (n: any) => { if (n.type === 'tableCell') n.attrs.colwidth = [120]; n.content?.forEach(resize); }; resize(doc.content);
-      const edited = structuredClone(doc), states = [];
+      const edited = structuredClone(doc), states = [], saved = [];
       for (let save = 0; save < 3; save++) {
         const layout = await createPrintLayout(generateHTML(doc.content, editorExtensions), doc.page);
         try {
@@ -60,12 +61,25 @@ test(`${format} ${rule}: native cell rule retains its meaning after font growth 
           states.push({ pages: layout.pages, text: p.textContent, policy: p.dataset.hwpCellLine, height: p.getBoundingClientRect().height,
             advances: tops.slice(1).map((top, i) => top - tops[i]) });
         } finally { layout.dispose(); }
-        if (save < 2) { const loaded = await importFile(new File([await exportDocx(doc)], 'again.docx')); doc = { ...loaded.document, content: parseDocumentHtml(loaded.html!) }; }
+        if (save < 2) {
+          const blob = await exportDocx(doc);
+          saved.push([...new Uint8Array(await blob.arrayBuffer())]);
+          const loaded = await importFile(new File([blob], 'again.docx'));
+          doc = { ...loaded.document, content: parseDocumentHtml(loaded.html!) };
+        }
       }
-      return { nativePolicy, edited, states };
+      return { nativePolicy, edited, states, saved };
     } finally { session.close(); }
   }, { bytes: [...await fs.readFile(samples[`${rule}-${format}`].file)], format });
-  await fs.writeFile(info.outputPath('cell-rule.json'), JSON.stringify(result, null, 2));
+  await fs.writeFile(info.outputPath('cell-rule.json'), JSON.stringify({ ...result, saved: undefined }, null, 2));
+  // Standard Word readers only see the public rule and its twips.
+  if (rule !== 'SpaceOnly') for (const bytes of result.saved) {
+    const xml = strFromU8(unzipSync(Uint8Array.from(bytes))['word/document.xml']);
+    const p = xml.match(/<w:p\b[^>]*>[\s\S]*?<\/w:p>/g)?.find(s => s.includes('Hgyp TEST'));
+    const spacing = p?.match(/<w:spacing\b[^>]*\bw:line="[^"]+"[^>]*>/)?.[0];
+    expect(spacing).toContain(rule === 'Fixed' ? 'w:lineRule="exact"' : 'w:lineRule="atLeast"');
+    expect(spacing).toContain(rule === 'Fixed' ? 'w:line="360"' : 'w:line="400"');
+  }
   expect(result.nativePolicy).toContain(rule);
   for (const state of result.states) {
     expect(state.pages).toBe(1); expect(state.policy).toContain(rule); expect(state.text).toBe('Hgyp TEST '.repeat(8));

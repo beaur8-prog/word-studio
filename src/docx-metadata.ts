@@ -582,7 +582,9 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
             const unchangedStrut = strut === undefined || strut === null || typeof strut === 'number' && strut > 0 && strut <= 2000 &&
               Number.isFinite(stored.defaultFont) && stored.defaultFont > 0 && defaultFont === stored.defaultFont;
             if (line && font !== null && Number.isFinite(stored.font) && Math.abs(font - stored.font) < .08 &&
-              unchangedStrut && val(spacing, 'lineRule') === 'exact' && Number(val(spacing, 'line')) === stored.line) {
+              unchangedStrut && (stored.rule == null || stored.rule === 'exact' ||
+                stored.rule === 'atLeast' && line.rule === 'Minimum') &&
+              val(spacing, 'lineRule') === (stored.rule ?? 'exact') && Number(val(spacing, 'line')) === stored.line) {
               p.dataset.hwpCellLine = encodeHwpCellLine(line);
               p.style.lineHeight = `${line.base}px`;
               // Run sizes remain explicit. Preserve the original paragraph

@@ -75,6 +75,7 @@ import { hwpRunText, nativeLineTypography, preserveHwpBodyLineEnds, preserveHwpC
 import { restoreHwpFixedSpaces } from './fixed-spaces';
 import { metafilePreview, renderMetafile } from './metafile-preview';
 import { emptyLineCompatibilityWarning } from '../page-empty-lines';
+import { encodeHwpCellLine, parseHwpCellLine } from '../hwp-cell-line';
 import { encodeHwpBodyLine } from '../hwp-body-line';
 import { restoreNativeContinuationPlacement, restoreNativePaperHeaderTable, restoreNativeRasterTablePair } from './export-table-placement';
 import { restoreStandalonePictureLines } from './export-picture-line';
@@ -156,6 +157,16 @@ function absoluteLine(tag: string, props: Record<string, any>, shape?: LeadingRe
   // editable minimum, even when one run is taller than the floor.
   // Leave an exact whole-pixel strut in native units. The HTML paste
   // path reads the final pixel rule for terminal paragraphs in cells.
+  // Keep the terminal-line policy live when the user later changes
+  // the font or column. The line editor sees the authored advance,
+  // not the smaller last line of a paragraph that currently fits.
+  tag = tag.replace(/--hwp-cell-line:([^;"]+)/, (css, data) => {
+    const line = parseHwpCellLine(data);
+    const advance = value / 15;
+    if (!line || line.authoredTerminal || line.rule !== props.lineSpacingType ||
+        Math.abs(line.advance - props.lineSpacing) > .1 || advance < line.end) return css;
+    return '--hwp-cell-line:' + encodeHwpCellLine({ ...line, base: advance, advance });
+  });
   const pitch = fixed && value % 15 === 0 ? value / 15 + 'px' : value / 20 + 'pt';
   return cssStyle(tag, 'line-height:' + pitch + ';').replace(/>$/,
     ' data-word-line-rule="' + (fixed ? 'exact' : 'atLeast') + '" data-word-line="' + value / 20 + 'pt">');

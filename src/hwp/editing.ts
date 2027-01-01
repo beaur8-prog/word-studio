@@ -113,8 +113,10 @@ async function renderedBody(root: HTMLElement, doc: StudioDocument, checkpoint?:
       // Word's minimum is the authored floor, not the temporary height
       // used to paint a larger run, formula or picture in the editor.
       const rule = element.dataset.wordLineRule;
-      if (policy?.rule === 'Fixed' && line > 0 && line <= 2000 && element.closest('td[colspan],th[colspan]'))
-        paragraph.dataset.exportLeading = 'exact ' + Math.round(line * 15);
+      if (policy && (policy.rule === 'Fixed' || policy.rule === 'Minimum') &&
+          (element.closest('td[colspan],th[colspan]') && policy.rule === 'Fixed' ||
+           policy.base === policy.advance && rule === (policy.rule === 'Fixed' ? 'exact' : 'atLeast')))
+        paragraph.dataset.exportLeading = (policy.rule === 'Fixed' ? 'exact ' : 'atLeast ') + Math.round(policy.advance * 15);
       if (!projected && !policy && (rule === 'atLeast' || rule === 'exact')) {
         const authored = cssPixels(element.dataset.wordLine) ?? cssPixels(element.style.lineHeight);
         if (authored && authored >= 1 / 15 && authored <= 2000)

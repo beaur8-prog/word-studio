@@ -112,7 +112,7 @@ export function markWordReferenceDensity(root: HTMLElement) {
  * Keep the source multiplier in the document; measured pixels are view-only. */
 export function wordLineHeight(paragraph: HTMLElement, plainBody = false, referenceDensity = false) {
   const rule = paragraph.dataset.wordLineRule, source = paragraph.dataset.wordLine;
-  if (!rule || !source || rule === 'exact') return null;
+  if (!rule || !source || rule === 'exact' || paragraph.dataset.hwpCellLine) return null;
   const value = source === 'normal' && rule === 'auto' ? 1 : parseFloat(source);
   if (!Number.isFinite(value) || value <= 0) return null;
   // The paragraph contributes its font strut, including for empty paragraphs.
