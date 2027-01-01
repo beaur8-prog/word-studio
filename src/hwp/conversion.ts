@@ -2502,7 +2502,18 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
           !c.textDirection && cellParagraph >= 2 && !entities(text.replace(/<[^>]*>/g, '')).trim()
           ? finalGridGap(doc, section, para, control, index, cellParagraph - 1, px(c.width)) : undefined;
         const leading = gap ? 'margin-top:' + gap + 'px;' : '';
-        return absoluteLine(paragraphAutoSpace(cssStyle(tag, paragraphCssValue + leading + (tableSpaces ? 'line-height:0.1pt;' : mixed)), properties), properties, readShape);
+        const formatted = paragraphAutoSpace(cssStyle(tag, paragraphCssValue + leading + (tableSpaces ? 'line-height:0.1pt;' : mixed)), properties);
+        // The fixed advance is between baselines. A merged cell's only
+        // line can be shorter than that advance, and the measured row
+        // can be too shallow to carry an extra strut. At this point the
+        // terminal policy is still CSS, before the HTML reader lifts it.
+        if (properties.lineSpacingType === 'Fixed' && formatted.includes('--hwp-cell-line:') &&
+            final && cellParagraph === 1 && !c.textDirection && c.colSpan > 1 && c.rowSpan === 1 &&
+            !properties.spacingBefore && !properties.spacingAfter && cellPages.get(index)?.size === 1) {
+          const box = pageBoxes.find(b => b.cellIdx === index);
+          if (box && box.h + .2 < properties.lineSpacing + px(c.paddingTop + c.paddingBottom)) return formatted;
+        }
+        return absoluteLine(formatted, properties, readShape);
       } catch { return tag; }
     }
     if (tag === '</td>') {
