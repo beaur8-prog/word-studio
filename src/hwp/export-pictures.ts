@@ -1,3 +1,4 @@
+import { hancomPosition } from './picture-placement';
 import type { HwpDocument } from '@rhwp/core';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import documentLimits from '../../electron/document-limits.json';
@@ -15,15 +16,6 @@ function attributes(tag: string, values: Record<string, string | number>) {
   }
   return tag;
 }
-function position(g: ImageFloating) {
-  const h = g.horizontalPosition, v = g.verticalPosition;
-  const horizontal = h.relative === 'page' ? 'PAPER' : h.relative === 'margin' ? 'PAGE' : h.relative === 'column' ? 'COLUMN' : 'PARA';
-  const vertical = v.relative === 'page' ? 'PAPER' : v.relative === 'margin' ? 'PAGE' : 'PARA';
-  return { treatAsChar: 0, affectLSpacing: 0, flowWithText: 0, allowOverlap: 1, holdAnchorAndSO: 0,
-    vertRelTo: vertical, horzRelTo: horizontal, vertAlign: (v.align || 'top').toUpperCase(), horzAlign: (h.align || 'left').toUpperCase(),
-    vertOffset: units((v.offset || 0) - (g.margins?.top || 0)), horzOffset: units((h.offset || 0) - (g.margins?.left || 0)) };
-}
-
 type PictureRecord = {
   geometry?: ImageFloating;
   description: string;
@@ -163,7 +155,7 @@ export function stageHwpPictures(html: string, pasteLimit = 0) {
         if (g) {
           const wrapping = g.wrap!.type === 0 ? g.behindDocument ? 'BEHIND_TEXT' : 'IN_FRONT_OF_TEXT' : g.wrap!.type === 3 ? 'TOP_AND_BOTTOM' : 'SQUARE';
           pic = pic.replace(/^<hp:pic\b[^>]*>/, tag => attributes(tag, { textWrap: wrapping, textFlow: ({ left: 'LEFT_ONLY', right: 'RIGHT_ONLY', largest: 'LARGEST_ONLY' } as Record<string, string>)[g.wrap!.side || ''] || 'BOTH_SIDES' }))
-            .replace(/<hp:pos\b[^>]*\/>/, tag => attributes(tag, position(g)))
+            .replace(/<hp:pos\b[^>]*\/>/, tag => attributes(tag, hancomPosition(g)))
             .replace(/<hp:outMargin\b[^>]*\/>/, tag => attributes(tag, Object.fromEntries(['left', 'right', 'top', 'bottom'].map(key => [key, units((g.margins as Record<string, number> | undefined)?.[key])]))));
         }
         if (description) pic = pic.replace('</hp:pic>', () => `<hp:shapeComment>${escape(description)}</hp:shapeComment></hp:pic>`);

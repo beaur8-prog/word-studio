@@ -227,7 +227,7 @@ export function imageFloating(value: unknown): ImageFloating | undefined {
         !group && !paperDrawing && !hwpBodyFlow && !cellRasterFill
         ? { behindHeight: data.behindHeight } : {}),
       behindDocument: data.behindDocument === true,
-      allowOverlap: true,
+      allowOverlap: data.allowOverlap !== false,
       layoutInCell: data.layoutInCell !== false,
     };
   } catch {
@@ -337,6 +337,7 @@ export function drawingFloating(drawing: Element) {
       ...(/^\d+$/.test(anchor.getAttribute('relativeHeight') || '') ?
         { behindHeight: Number(anchor.getAttribute('relativeHeight')) } : {}),
       behindDocument: ['1', 'true', 'on'].includes(anchor.getAttribute('behindDoc') || ''),
+      allowOverlap: !["0", "false", "off"].includes(anchor.getAttribute("allowOverlap") || ""),
       layoutInCell: !["0", "false", "off"].includes(anchor.getAttribute("layoutInCell") || ""),
       ...(hwpBodyFlow ? { hwpBodyFlow } : {}),
       ...(paperDrawing ? { hwpPaperDrawing: paperDrawing } : {}),

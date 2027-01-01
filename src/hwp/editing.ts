@@ -24,6 +24,7 @@ import { hwpWrapFingerprint, parseHwpSourceWrap } from '../hwp-text-advances';
 import { fitMixedCellLines } from './fit-mixed-cell-lines';
 import { wordLayoutOptions } from '../word-trailing-spaces';
 import { pageMargins, paperDimensions, wordContentLanguage } from '../types';
+import { measuredPicturePosition } from './picture-placement';
 import { imageFloating, imageOutsidePaper } from '../image-floating';
 import { layoutTabs, parseTabStops } from '../document-tabs';
 import { paintHwpProgress, type HwpProgressReporter } from './progress';
@@ -901,7 +902,7 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
   if (notes.some(note => !/^\d+$/.test(note.dataset.noteLabel || ''))) warnings.push('각주·미주의 사용자 지정 표시는 한글의 숫자 번호로 바뀝니다. 본문 참조와 각주·미주 내용은 유지합니다.');
   if ([...root.querySelectorAll<HTMLElement>('[data-tab-stops]')].some(p => parseTabStops(p.dataset.tabStops).some(s => s.position < 0)))
     warnings.push('한글 형식에는 음수 탭 위치를 저장하지 않습니다. 양수 탭 위치와 본문은 유지합니다. 원래 탭 설정은 DOCX 또는 백업으로 보관하세요.');
-  warn('[data-image-floating]', '떠 있는 그림은 현재 인쇄 위치를 용지 기준 좌표로 저장합니다. 원래 문단·단에 연결된 이동 규칙은 바뀝니다.');
+  let projectedPicture = false;
   if ([...root.querySelectorAll<HTMLElement>('[data-image-floating]')].some(el => { const g = imageFloating(el.dataset.imageFloating); return g?.polygon || g?.wrap?.type === 2 || g?.wrap?.type === 4; })) warnings.push('그림 윤곽을 따르는 감싸기는 사각형 감싸기로 저장합니다. 표시된 그림과 쪽 위치는 유지합니다.');
   warn('[data-hwp-boxed-digit]', '네모 숫자는 한글로 저장할 때 숫자 텍스트로 유지됩니다. 네모 서식은 DOCX 또는 백업으로 보관하세요.');
   warn('[data-word-reference],[data-word-toc]', '목차와 캡션은 편집 가능한 문구로, 연결 가능한 쪽 참조는 한글 참조로 저장합니다. 한글에서 자동 갱신되지 않는 번호가 있을 수 있습니다.');
@@ -956,13 +957,12 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
         // Print hides drawings wholly outside their paper. Their empty
         // client rectangle has no page coordinates to project.
         if (imageOutsidePaper(image)) continue;
-        const box = image.getBoundingClientRect();
-        // Resolve paragraph/column/margin anchors on the printed sheet before
-        // its body is detached. Native page coordinates also survive section
-        // sizes and the explicit page fragments used by this writer.
-        image.dataset.imageFloating = JSON.stringify({ ...g,
-          horizontalPosition: { relative: 'page', offset: Math.round((box.left - paper.left) * 9525) },
-          verticalPosition: { relative: 'page', offset: Math.round((box.top - paper.top) * 9525) } });
+        const mapped = measuredPicturePosition(image, g, paper);
+        if (mapped.horizontalPosition.relative !== g.horizontalPosition.relative ||
+            mapped.verticalPosition.relative !== g.verticalPosition.relative ||
+            mapped.horizontalPosition.align !== g.horizontalPosition.align ||
+            mapped.verticalPosition.align !== g.verticalPosition.align) projectedPicture = true;
+        image.dataset.imageFloating = JSON.stringify(mapped);
       }
       const content = sheet.querySelector('.print-content');
       if (!index && content) paperHeaderTable = measuredPaperHeaderTable(content, sheet);
@@ -1014,6 +1014,7 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
       const pause = checkpoint?.();
       if (pause) await pause;
     }
+    if (projectedPicture) warnings.push('일부 떠 있는 그림은 원래 기준점과 인쇄 위치가 달라 용지 기준 좌표로 저장합니다. 문단을 옮길 때 그림 위치를 확인하세요.');
     root.innerHTML = pages.join('');
     logicalTables.restore(root, warnings);
     markContents(root);

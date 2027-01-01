@@ -1,3 +1,4 @@
+import { wordPicturePosition } from './picture-placement';
 import { sourcePicturePosition, inlinePositionAttribute } from '../inline-picture-position';
 import { parseReference } from '../reference-data';
 import { sourceTabbedColumnTail } from '../hwp-tabbed-column-tail';
@@ -2977,6 +2978,13 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
             !JSON.parse(doc.getPageTextLayout(position.page)).runs.some((run: any) => !run.headerFooter && run.text?.trim()))
           geometry.wrap = { type: 0 };
       } catch { /* Keep the declared wrap when page geometry is unavailable. */ }
+    }
+    if (!proof && !paperDrawing && [1, 3].includes(geometry.wrap.type)) {
+      try {
+        const sheet = JSON.parse(doc.getPageInfo(position.page));
+        Object.assign(geometry, wordPicturePosition(props, position, sheet,
+          () => JSON.parse(doc.getParagraphLineMetrics(section, para, '[]'))));
+      } catch { /* Keep resolved paper coordinates for unsupported layout metadata. */ }
     }
     if (image && /^image\/(png|jpeg|bmp|gif|webp)$/.test(image.mime))
       return `<img data-inline-image="true" data-image-floating="${escape(JSON.stringify(geometry))}" src="data:${image.mime};base64,${image.base64}" width="${position.w}" height="${position.h}" alt="${escape(props.description || '그림')}" />`;

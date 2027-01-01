@@ -503,6 +503,15 @@ export function applyHwpFlow(root: DocumentFragment, windowsMetrics = useWindows
     const [page, y, height, width, lines, top, body] = values;
     const bottom = Number(el.dataset.hwpBodyBottom);
     delete el.dataset.hwpBodyBottom;
+    // The -1 guide measures the picture itself. An image anchored above
+    // its owner must not pull the preceding paragraph up by the same
+    // distance again when the native anchor is restored.
+    if (lines === -1 && el.tagName === 'P') {
+      const img = el.querySelector<HTMLElement>('img[data-image-floating]');
+      const v = img && imageFloating(img.dataset.imageFloating)?.verticalPosition;
+      if (v?.relative === 'paragraph' && v.offset !== undefined && v.offset < 0 && !v.align)
+        return { page, y: y - v.offset / 9525, height, width, lines, top, body, bottom };
+    }
     return { page, y, height, width, lines, top, body, bottom };
   });
   for (const el of root.querySelectorAll<HTMLElement>('[data-hwp-guide]')) delete el.dataset.hwpGuide;
