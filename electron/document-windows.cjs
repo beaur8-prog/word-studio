@@ -128,7 +128,9 @@ function createDocumentWindows() {
       if (same && previous.protectOriginal)
         throw new Error('원본 파일을 보존하려면 다른 이름으로 저장해 주세요.');
       if (same && previous.extension !== file.extension) throw new Error('원본과 같은 형식으로 저장하세요.');
-      if (!directFormats.has(file.extension) || path.extname(filename).slice(1).toLowerCase() !== file.extension)
+      // Native Hancom and batch outputs are always separate, explicitly chosen copies.
+      const exportCopy = selectedPath && !bind && !same && ['hwpx', 'hwp', 'zip'].includes(file.extension);
+      if ((!directFormats.has(file.extension) && !exportCopy) || path.extname(filename).slice(1).toLowerCase() !== file.extension)
         throw new Error('선택한 형식에 맞는 확장자로 저장하세요.');
       const beforeReplace = same ? async () => {
         try { await checkVersion(filename, previous); }

@@ -40,7 +40,7 @@ declare global {
       saveFile(payload: {
         mode?: 'save' | 'saveAs' | 'export';
         name: string;
-        extension: "docx";
+        extension: "docx" | "hwpx" | "hwp" | "zip";
         data: Uint8Array;
       }): Promise<boolean | { name: string }>;
       openFile(): Promise<DesktopFile | null>;

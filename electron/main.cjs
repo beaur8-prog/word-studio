@@ -22,6 +22,7 @@ const INDEX_PATH = path.join(DIST_PATH, 'index.html');
 const MAX_FILE_BYTES = require('./document-limits.json').nativeFileBytes;
 const FORMAT_NAMES = {
   wordstudio: '편집본 (.wordstudio)', docx: 'Word 문서 (.docx)',
+  hwpx: '한글 표준 문서 (.hwpx)', hwp: '한글 문서 (.hwp)', zip: '일괄 변환 결과 (.zip)',
 };
 const CHROME_THEMES = {
   dark: { color: '#151515', symbolColor: '#f2f2f2', height: 40 },
@@ -93,12 +94,17 @@ function safeFilename(input, extension) {
 
 function decodeFilePayload(payload) {
   if (!payload || typeof payload !== 'object' || typeof payload.name !== 'string' ||
-      payload.extension !== 'docx') throw new TypeError('Choose a supported document format.');
+      !(payload.extension === 'docx' || (payload.mode === 'export' && ['hwpx', 'hwp', 'zip'].includes(payload.extension)))) throw new TypeError('Choose a supported document format.');
   if (!(payload.data instanceof Uint8Array) || payload.data.byteLength > MAX_FILE_BYTES) {
     throw new TypeError(`Choose a document no larger than ${MAX_FILE_BYTES / 1024 / 1024} MiB.`);
   }
-  return { name: safeFilename(payload.name, payload.extension), extension: payload.extension,
-    data: Buffer.from(payload.data.buffer, payload.data.byteOffset, payload.data.byteLength) };
+  const data = Buffer.from(payload.data.buffer, payload.data.byteOffset, payload.data.byteLength);
+  if (payload.extension !== 'docx') {
+    const magic = payload.extension === 'hwp' ? 'd0cf11e0a1b11ae1' : '504b0304';
+    if (data.subarray(0, magic.length / 2).toString('hex') !== magic)
+      throw new TypeError('내보내는 데이터가 선택한 형식과 일치하지 않습니다.');
+  }
+  return { name: safeFilename(payload.name, payload.extension), extension: payload.extension, data };
 }
 
 async function withNativeDialog(event, task) {
@@ -367,7 +373,8 @@ function installIPC() {
       return write();
     return withNativeDialog(event, async () => {
       const directory = await fileDirectory.current();
-      const name = binding?.protectOriginal ? path.parse(file.name).name + ' - 편집본.docx' : file.name;
+      const name = binding?.protectOriginal && file.extension === 'docx'
+        ? path.parse(file.name).name + ' - 편집본.docx' : file.name;
       const result = await fileDialogs.save(window, {
         title: binding?.protectOriginal ? '원본 보존 · 편집본 저장' : `${FORMAT_NAMES[file.extension]} 저장`,
         defaultPath: directory ? path.join(directory, name) : name,
@@ -375,8 +382,8 @@ function installIPC() {
         properties: ['createDirectory', 'showOverwriteConfirmation'],
       });
       if (result.canceled || !result.filePath) return false;
-      if (path.extname(result.filePath).toLowerCase() !== '.docx')
-        throw new Error('Word 문서 확장자(.docx)로 저장하세요.');
+      if (path.extname(result.filePath).toLowerCase() !== '.' + file.extension)
+        throw new Error(file.extension === 'docx' ? 'Word 문서 확장자(.docx)로 저장하세요.' : `.${file.extension} 확장자로 저장하세요.`);
       return write(result.filePath);
     });
   });

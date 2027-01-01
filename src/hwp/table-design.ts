@@ -1,0 +1,223 @@
+import type { HwpDocument } from '@rhwp/core';
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
+import documentLimits from '../../electron/document-limits.json';
+import { parseCellDiagonal } from '../cell-diagonals';
+import { hwpBorderWidthsMillimeters as widths } from './cell-borders';
+
+const sides = ['left', 'right', 'top', 'bottom'];
+const closest = (mm: number) => widths.reduce((best, w, i) =>
+  Math.abs(mm - w) < Math.abs(mm - widths[best]) ? i : best, 0);
+const types: Record<string, string> = {
+  solid: 'SOLID', double: 'DOUBLE_SLIM', dashed: 'DASH', dotted: 'DOT', hidden: 'NONE', none: 'NONE',
+};
+
+/** CSSOM can combine unrelated sides into three shorthands. Record the
+ * specified sides before the clipboard importer drops the border styles. */
+export function recordCellStrokes(cell: HTMLTableCellElement) {
+  const values = sides.map(side => {
+    const css = (key: string) => cell.style.getPropertyValue('border-' + side + '-' + key);
+    const color = /^rgb\((\d+),\s*(\d+),\s*(\d+)\)$/.exec(css('color'));
+    const size = /^([\d.]+)(px|pt|mm|cm)$/.exec(css('width'));
+    const type = types[css('style')];
+    if (!type || (!size && type !== 'NONE')) return '';
+    const hex = color ? color.slice(1).map(n => (+n).toString(16).padStart(2, '0')).join('') : '000000';
+    const w = size ? +size[1] * (size[2] === 'mm' ? 1 : size[2] === 'cm' ? 10 : 25.4 / (size[2] === 'pt' ? 72 : 96)) : 0;
+    return [w > 0 ? type : 'NONE', closest(w), hex].join(' ');
+  });
+  if (values.some(Boolean)) cell.dataset.exportStrokes = values.join(',');
+}
+
+function attrs(tag: string, values: Record<string, string | number>) {
+  return tag.replace(/ ([\w:]+)="[^"]*"/g, (field, key) =>
+    Object.hasOwn(values, key) ? ' ' + key + '="' + values[key] + '"' : field);
+}
+const number = (tag: string, key: string) => Number(new RegExp(' ' + key + '="(\\d+)"').exec(tag)?.[1]);
+const diagonal = (tag: string, name: string) =>
+  parseCellDiagonal(new RegExp(' data-cell-' + name + '="([^"]+)"').exec(tag)?.[1]);
+function border(source: string, tag: string) {
+  const values = / data-export-strokes="([^"]+)"/.exec(tag)?.[1].split(',') ?? [];
+  for (const [i, value] of values.entries()) {
+    const item = /^(SOLID|DOUBLE_SLIM|DASH|DOT|NONE) (\d+) ([a-f\d]{6})$/.exec(value);
+    if (!item || widths[+item[2]] === undefined || !sides[i]) continue;
+    source = source.replace(new RegExp('<hh:' + sides[i] + 'Border\\b[^>]*>'), edge =>
+      attrs(edge, { type: item[1], width: widths[+item[2]] + ' mm', color: '#' + item[3].toUpperCase() }));
+  }
+  const down = diagonal(tag, 'tl2br'), up = diagonal(tag, 'tr2bl'), stroke = down ?? up;
+  if (!stroke) return source;
+  if (down) source = source.replace(/<hh:backSlash\b[^>]*>/, line => attrs(line, { type: 'CENTER' }));
+  if (up) source = source.replace(/<hh:slash\b[^>]*>/, line => attrs(line, { type: 'CENTER' }));
+  const pen = '<hh:diagonal type="SOLID" width="' + widths[closest(stroke.size * 25.4 / 576)] +
+    ' mm" color="#' + (stroke.color === 'auto' ? '000000' : stroke.color.toUpperCase()) + '"/>';
+  return source.replace(/<hh:diagonal\b[^>]*\/>/g, '').replace(/<hh:bottomBorder\b[^>]*\/>/, match => match + pen);
+}
+
+type Grid = { rows: string[][]; allow: boolean; nested: boolean; repeat: boolean; flowing: boolean;
+  left: number; bottom: number; skip: boolean };
+function tables(html: string) {
+  const grids: Grid[] = [], stack: Grid[] = [];
+  for (const [tag] of html.matchAll(/<\/?table\b[^>]*>|<t(?:h|d|r)\b[^>]*>/gi)) {
+    if (tag.startsWith('</')) { stack.pop(); continue; }
+    if (tag.startsWith('<table')) {
+      const pixels = (field: string) => {
+        const px = Number(new RegExp(field + ':\\s*(-?[\\d.]+)px').exec(tag)?.[1] ?? 0);
+        return Number.isFinite(px) ? Math.max(0, Math.min(32767, Math.round(px * 75))) : 0;
+      };
+      const grid: Grid = { rows: [], allow: false, nested: stack.length > 0, repeat: false, flowing: false,
+        left: pixels('margin-left'), bottom: pixels('margin-bottom'),
+        skip: /data-table-anchor=|data-hwp-(?:inline-table|table-continuation|centered-borders|native-grid)/.test(tag) };
+      grids.push(grid); stack.push(grid);
+    } else {
+      const grid = stack.at(-1);
+      if (!grid) continue;
+      if (tag.startsWith('<tr')) {
+        grid.rows.push([]);
+        if (/data-(?:word-)?row-split="allow"/.test(tag)) grid.allow = true;
+        // All reimported tables receive data-hwp-grid-row. It is a sizing
+        // hint, not a reason to lose the table's flow on the next save.
+      } else {
+        if (/data-cell-split="allow"/.test(tag)) grid.allow = true;
+        grid.rows.at(-1)?.push(tag);
+      }
+    }
+  }
+  for (const grid of grids) {
+    grid.repeat = !!grid.rows[0]?.length && grid.rows[0].every(tag => tag.startsWith('<th'));
+    grid.flowing = !grid.nested && !grid.skip && (grid.allow || grid.rows.length > 1 || grid.left > 0 || grid.bottom > 0);
+  }
+  return grids;
+}
+
+/** Apply native, editable grid properties to the generated Hancom package.
+ * Require a one-to-one match at every nesting level; never guess a cell from
+ * text or from a flat table index after the engine changed its structure. */
+export function planTableDesigns(html: string) {
+  const plans = tables(html);
+  return (Core: typeof HwpDocument, doc: HwpDocument, warnings: string[]) => {
+    if (!plans.length) return doc;
+    let size = 0;
+    const files = unzipSync(doc.exportHwpx(), { filter(file) {
+      if ((size += file.originalSize) > documentLimits.documentInflatedBytes) throw Error('표 서식 데이터가 너무 큽니다.');
+      return true;
+    } });
+    const header = strFromU8(files['Contents/header.xml']);
+    const fills = new Map<number, string>();
+    for (const [item] of header.matchAll(/<hh:borderFill\b[^>]*>[\s\S]*?<\/hh:borderFill>/g))
+      fills.set(number(item, 'id'), item);
+    const known = new Map<string, number>(), added: string[] = [];
+    let mismatched = false, sharedPen = false, next = 0;
+    const stack: { plan: Grid; row: number; cell: number }[] = [];
+    let host: number | undefined;
+    for (const path of Object.keys(files).filter(name => /^Contents\/section\d+\.xml$/.test(name)).sort((a,b) => a.localeCompare(b, 'en', {numeric:true}))) {
+      const xml = strFromU8(files[path]);
+      if (!xml.includes('<hp:tbl ')) continue;
+      const edits = new Map<number, string>();
+      let depth = 0;
+      for (const m of xml.matchAll(/<\/?hp:(?:tbl|tr|p)\b[^>]*>|<hp:(?:tc|pos|outMargin)\b[^>]*>/g)) {
+        const tag = m[0];
+        if (tag.startsWith('<hp:p ')) { if (depth++ === 0) host = m.index; continue; }
+        if (tag === '</hp:p>') { depth--; continue; }
+        if (tag.startsWith('<hp:tbl ')) {
+          const plan = plans[next++];
+          if (!plan || plan.rows.length !== number(tag, 'rowCnt') || plan.nested !== !!stack.length) {
+            mismatched = true; break;
+          }
+          stack.push({ plan, row: -1, cell: 0 });
+          if (plan.flowing) {
+            edits.set(m.index!, attrs(tag, { pageBreak: plan.allow ? 'CELL' : 'TABLE',
+              repeatHeader: Number(plan.repeat), textWrap: 'TOP_AND_BOTTOM' }));
+            // An empty HTML paste carrier inherits Body's 20px left margin.
+            // The actual table owns the offset. Do not touch text paragraphs.
+            if (host !== undefined && depth === 1) {
+              const before = xml.slice(host, m.index!);
+              const open = /^<hp:p\b[^>]*>/.exec(before)?.[0];
+              if (open && number(open, 'paraPrIDRef') === 1 && !/<hp:t\b|<hp:tbl\b/.test(before))
+                edits.set(host, attrs(open, { paraPrIDRef: 0 }));
+            }
+          }
+          continue;
+        }
+        const current = stack.at(-1);
+        if (!current) continue;
+        const { plan, row } = current;
+        if (tag === '</hp:tbl>') { stack.pop(); if (row + 1 !== plan.rows.length) mismatched = true; }
+        else if (tag.startsWith('<hp:tr')) { current.row++; current.cell = 0; }
+        else if (tag === '</hp:tr>') { if (plan.rows[row]?.length !== current.cell) mismatched = true; }
+        else if (row < 0 && plan.flowing && tag.startsWith('<hp:pos '))
+          edits.set(m.index!, attrs(tag, { treatAsChar: 0, flowWithText: 1, allowOverlap: 0, horzRelTo: 'COLUMN',
+            vertRelTo: 'PARA', horzAlign: 'LEFT', vertAlign: 'TOP', horzOffset: plan.left, vertOffset: 0 }));
+        else if (row < 0 && plan.flowing && tag.startsWith('<hp:outMargin '))
+          edits.set(m.index!, attrs(tag, { left: 0, right: 0, top: 0, bottom: plan.bottom }));
+        else if (tag.startsWith('<hp:tc ')) {
+          const cell = plan.rows[row]?.[current.cell++];
+          const original = fills.get(number(tag, 'borderFillIDRef'));
+          if (!cell || !original) { mismatched = true; break; }
+          const down = diagonal(cell, 'tl2br'), up = diagonal(cell, 'tr2bl');
+          if (down && up && (down.color !== up.color || down.size !== up.size)) sharedPen = true;
+          const item = border(original, cell);
+          if (item === original) continue;
+          const key = item.replace(/ id="\d+"/, '');
+          let id = known.get(key);
+          if (!id) {
+            id = fills.size + added.length + 1;
+            if (id > 65535) throw Error('한글 표 테두리 종류 한도를 초과했습니다.');
+            known.set(key, id);
+            added.push(item.replace(/ id="\d+"/, ' id="' + id + '"'));
+          }
+          edits.set(m.index!, attrs(tag, { borderFillIDRef: id }));
+        }
+      }
+      if (edits.size) files[path] = strToU8(xml.replace(/<hp:(?:tbl|p|tc|pos|outMargin)\b[^>]*>/g,
+        (tag, offset) => edits.get(offset) ?? tag).replace(/<hp:linesegarray\b[^>]*>[\s\S]*?<\/hp:linesegarray>/g, ''));
+    }
+    if (mismatched || stack.length || next !== plans.length) {
+      warnings.push('표 구조를 정확히 대조할 수 없어 일부 표의 테두리와 쪽 나눔에 기본값을 사용했습니다.');
+      return doc;
+    }
+    if (sharedPen) warnings.push('한글은 한 셀의 두 대각선이 한 가지 색과 굵기를 공유합니다.');
+    if (added.length) files['Contents/header.xml'] = strToU8(header.replace(/(<hh:borderFills\b[^>]*\bitemCnt=")\d+"/,
+      (_, start) => start + (fills.size + added.length) + '"').replace('</hh:borderFills>', () => added.join('') + '</hh:borderFills>'));
+    if (!added.length && !plans.some(plan => plan.flowing)) return doc;
+    return new Core(zipSync(files, { level: 1 }));
+  };
+}
+
+/** A printed table may contain header copies and two halves of one cell.
+ * Save its unsplit rows once and let the Hancom table paginate. A genuine
+ * section break, an anchor or intervening content must never be removed. */
+export function captureNativeTables() {
+  const snapshots: HTMLTableElement[] = [];
+  return {
+    capture(table: HTMLTableElement) {
+      if (table.closest('td,th,[data-column-count],[data-document-textbox]') ||
+          table.matches('[data-table-anchor],[data-hwp-table-continuation],[data-hwp-inline-table-top],[data-hwp-native-grid]') ||
+          table.querySelector('[data-image-floating],[data-note-reference],[data-section-page],[data-page-break]')) return;
+      const copy = table.cloneNode(true) as HTMLTableElement;
+      table.dataset.exportGrid = String(snapshots.length);
+      snapshots.push(copy);
+    },
+    restore(root: HTMLElement, warnings: string[]) {
+      const parts = new Map<number, HTMLTableElement[]>();
+      for (const grid of root.querySelectorAll<HTMLTableElement>('table[data-export-grid]')) {
+        const index = Number(grid.dataset.exportGrid);
+        delete grid.dataset.exportGrid;
+        if (!parts.has(index)) parts.set(index, []);
+        parts.get(index)!.push(grid);
+      }
+      for (const [index, grids] of parts) {
+        if (grids.length < 2 || !snapshots[index]) continue;
+        const adjacent = grids.slice(1).every((grid, i) => {
+          const marker = grid.previousElementSibling;
+          return marker?.matches('div[data-page-break]') && marker.previousElementSibling === grids[i] &&
+            !marker.textContent && marker.childElementCount === 0;
+        });
+        if (!adjacent) {
+          warnings.push('구역이나 다른 본문이 사이에 있는 표는 인쇄 쪽별로 저장했습니다.');
+          continue;
+        }
+        for (const grid of grids.slice(1)) { grid.previousElementSibling!.remove(); grid.remove(); }
+        grids[0].replaceWith(snapshots[index]);
+      }
+      snapshots.length = 0;
+    },
+  };
+}

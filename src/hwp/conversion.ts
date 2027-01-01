@@ -24,7 +24,10 @@ import { activeHwpHorizontalMargin, parseHwpHorizontalMargins, type PageSettings
 import documentLimits from '../../electron/document-limits.json';
 import type { HwpProgressReporter } from './progress';
 import type { HwpLayoutMetadata } from './layout-metadata';
-import { cellContents, matchesHwpUrl, restoreCellContent, restoreHardLineBreaks, entities, type CellPath } from './cell-content';
+import { planTableDesigns } from './table-design';
+import { stageParagraphStyles, paragraphStyleReader } from './paragraph-styles';
+import { hancomLinkTarget } from './hyperlinks';
+import { cellContents, restoreCellContent, restoreHardLineBreaks, entities, type CellPath } from './cell-content';
 import { serializedParts } from './serialized-parts';
 import { olePreview } from './ole-preview';
 import { objectImageSizes, pictureCrop, watermarkOpacities } from './object-image-sizes';
@@ -2482,6 +2485,7 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
   if (metadata?.conversionBlock) throw new Error(metadata.conversionBlock);
   onProgress?.({ label: '문서의 표·그림 구조를 확인하는 중…' });
   const warnings = new Set<string>(metadata?.warnings);
+  const styledParagraph = paragraphStyleReader(doc);
   const controls: Control[] = JSON.parse(doc.getControls());
   const splitCellLines = new Map<string, HwpPaintedLine[]>();
   const bodyLines = new Map<string, HwpPaintedLine[]>();
@@ -3724,21 +3728,21 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
           const field = unknown.length === fields.length ? fields[unknown.indexOf(c)] : undefined;
           const bookmark = field?.fieldType === 'BOOKMARK' ? hwpBookmark(field.bookmarkName) : undefined;
           if (bookmark) { appendInline(bookmark); continue; }
-          if (field?.fieldId && paragraphControls.length === 1) {
+          if (field?.fieldId) {
             const entries = equationMetadata().get(wrapKey)!.controls;
-            const end = entries[1];
-            if (field.fieldType === 'HYPERLINK' && entries.length === 2 && entries[0] === field &&
-                end.kind === 'fieldEnd' && end.fieldId === field.fieldId && end.offset > pos && end.offset <= textLength) {
+            const end = entries[entries.indexOf(field) + 1];
+            if (field.fieldType === 'HYPERLINK' && end?.kind === 'fieldEnd' && end.fieldId === field.fieldId && end.offset > pos && end.offset <= textLength) {
               const url = doc.getTextRange(section, para, pos, end.offset - pos);
               const label = inline(range(pos, end.offset));
-              if (matchesHwpUrl(url, field.fieldArgument) && !/<(?:a|img|br|svg)\b/i.test(label) &&
+              const target = hancomLinkTarget(url, field.fieldArgument);
+              if (target && !/<(?:a|img|br|svg)\b/i.test(label) &&
                   entities(label.replace(/<[^>]*>/g, '')) === url) {
-                appendInline(`<a href="${escape(url)}">${label}</a>`);
+                appendInline(`<a href="${escape(target)}">${label}</a>`);
                 cursor = end.offset;
                 continue;
               }
             }
-            if (field.fieldType === 'CLICK_HERE' && entries.length === 1 && pos < textLength) {
+            if (field.fieldType === 'CLICK_HERE' && paragraphControls.length === 1 && entries.length === 1 && pos < textLength) {
               const next = equationMetadata().get(`${section}:${para + 1}`)?.controls;
               if (next?.length === 1 && next[0].kind === 'fieldEnd' && next[0].fieldId === field.fieldId &&
                   next[0].offset > 0 && next[0].offset <= doc.getParagraphLength(section, para + 1) &&
@@ -3986,6 +3990,13 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
                 controlHtml = controlHtml.replace(/^<table\b/, `<table data-table-anchor="${escape(JSON.stringify({ x: position.x, y: Math.max(0, gap), bottom: 0,
                   overlay: props.vertRelTo === 'Page' ? 'page-bottom' : 'paper-bottom' }))}"`);
             }
+          }
+          if (inlineProperties && !inlineTable && !inlineProperties.hasCaption && !inlineProperties.allowOverlap && !inlineProperties.outerLeft &&
+              inlineProperties.horzRelTo === 'Column' && inlineProperties.vertRelTo === 'Para' && inlineProperties.horzAlign === 'Left' &&
+              inlineProperties.textWrap === 'TopAndBottom' && inlineProperties.horzOffset > 0 && inlineProperties.horzOffset <= 32767 &&
+              !controlHtml.includes('data-table-anchor=')) {
+            const inset = Math.round(px(inlineProperties.horzOffset) * 100) / 100;
+            controlHtml = controlHtml.replace(/^<table\b[^>]*>/, tag => cssStyle(tag, 'margin-left:' + inset + 'px;'));
           }
           if (inlineTable && columnCount === 1) {
             const position = controlPosition(section, para, c.controlIndex);
@@ -4342,7 +4353,7 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
               ' data-hwp-prior-picture="true"');
           } else if (pos) open = open.replace(/^<p\b/, '<p' + guide(pos.page, pos.y, pos.h, pos.w, -1));
         }
-        append(open + content + '</p>', before);
+        append(styledParagraph(section, para, open, content, properties), before);
       }
       onProgress?.({ label: '본문·표·그림을 변환하는 중…', completed: globalPara + 1, total, unit: '문단' });
     }
@@ -4532,7 +4543,9 @@ export function serializeHwp(Core: typeof HwpDocument, html: string, page: PageS
     const furniture = stageHwpFurniture(sections.html, sections.settings);
     const notes = stageHwpNotes(furniture.html);
     const pictures = stageHwpPictures(notes.html, nativeStructuredPasteBytes);
-    const fields = stageHwpFields(pictures.html);
+    const restoreDesigns = planTableDesigns(pictures.html);
+    const styles = stageParagraphStyles(pictures.html);
+    const fields = stageHwpFields(styles.html);
     const navigation = stageHwpTextNavigation(fields.html);
     const columns = stageHwpColumns(navigation.html, page, sections.columnDefaults);
     let characters = stageHwpCharacterStyles(columns.html);
@@ -4553,6 +4566,7 @@ export function serializeHwp(Core: typeof HwpDocument, html: string, page: PageS
       withCharacters = null;
     }
     const warnings: string[] = [];
+    if (fields.skippedLinks) warnings.push('지원하지 않는 링크 ' + fields.skippedLinks + '개는 표시 내용만 저장했습니다.');
     if (withCharacters === null && characters.hasSourceFonts) {
       // Font attribution is optional. Retry with the established width
       // transport so unsupported font runs cannot remove unrelated widths.
@@ -4572,6 +4586,8 @@ export function serializeHwp(Core: typeof HwpDocument, html: string, page: PageS
     if (withTextBoxes !== doc) { doc.free(); doc = withTextBoxes; }
     const withPictures = pictures.restore(Core, doc);
     if (withPictures !== doc) { doc.free(); doc = withPictures; }
+    const withStyles = styles.restore(Core, doc, warnings);
+    if (withStyles !== doc) { doc.free(); doc = withStyles; }
     const withFields = fields.restore(Core, doc);
     if (withFields !== doc) { doc.free(); doc = withFields; }
     const withNavigation = navigation.restore(Core, doc);
@@ -4587,6 +4603,8 @@ export function serializeHwp(Core: typeof HwpDocument, html: string, page: PageS
     if (withEmptyParagraphs && withEmptyParagraphs !== doc) { doc.free(); doc = withEmptyParagraphs; }
     const withTables = tables.restore(Core, doc);
     if (withTables !== doc) { doc.free(); doc = withTables; }
+    const designed = restoreDesigns(Core, doc, warnings);
+    if (designed !== doc) { doc.free(); doc = designed; }
     const withColumns = columns.restore(Core, doc);
     if (withColumns !== doc) { doc.free(); doc = withColumns; }
     const withNotes = notes.restore(Core, doc);

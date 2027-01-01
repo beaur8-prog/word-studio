@@ -21,6 +21,8 @@ import { importEditableHwp } from '../hwp/editing';
 import { HwpReader } from '../hwp/HwpReader';
 import type { EditableHwp } from '../hwp/conversion';
 import { Sheet } from './Sheet';
+import { ConversionDialog } from '../ConversionDialog';
+import type { Conversion } from '../local-conversion';
 import { TableTools } from './TableTools';
 import { EditorRibbon } from './EditorRibbon';
 import { ModeSwitch } from './ModeSwitch';
@@ -46,6 +48,13 @@ type Panel = 'menu' | 'find' | 'pages' | 'view' | 'share' | 'table' | 'recent' |
 export default function AndroidApp() {
   const [documentState, setDocumentState] = useState(blank);
   const tabletAPI = useRef<AndroidEditorAPI | null>(null), tabletFileBusy = useRef(false), tabletSessionId = useRef<string | null>(null);
+  const [conversion, setConversion] = useState<Conversion | null>(null);
+  const convert = (mode: Conversion) => {
+    if (running.current || sharePending.current || tabletFileBusy.current || composingNow.current) return;
+    tabletFileBusy.current = true;
+    setPanel(null);
+    setConversion(mode);
+  };
   const [tabletSource, setTabletSource] = useState<StudioDocument | null>(null);
   const [shortWindow, setShortWindow] = useState(false);
   const [tablet, setTablet] = useState(() => !!(window as any).__studioHostConfig?.tablet || window.matchMedia('(min-width: 840px)').matches);
@@ -360,6 +369,8 @@ export default function AndroidApp() {
     return () => window.removeEventListener('studio-native-print', printFromKeyboard);
   }, []);
   const back = (native = false) => {
+    const convertDialog = document.querySelector<HTMLDialogElement>('.conversion-dialog[open]');
+    if (convertDialog) { convertDialog.dispatchEvent(new Event('cancel', { cancelable: true })); return; }
     if (running.current || sharePending.current || tabletFileBusy.current || (native && performance.now() < navigationGuard.current)) return;
     const viewer = document.querySelector<HTMLElement>('.android-presentation');
     if (viewer) { viewer.dispatchEvent(new Event('studio-presentation-close')); return; }
@@ -478,10 +489,16 @@ export default function AndroidApp() {
     {status && opened && <div className="android-status">{status}</div>}
     {message && !panel && <div className="android-message" role="status"><span>{message}</span><button aria-label="알림 닫기" onClick={() => setMessage('')}>닫기</button></div>}
     {operation && <div className="android-operation" role="status"><progress aria-label={operation.label} /><span>{operation.label}</span>{operation.cancellable ? <button onClick={cancel}>취소</button> : <p>시스템 선택창에서 작업을 완료하거나 취소해 주세요.</p>}</div>}
+    {conversion && <ConversionDialog mode={conversion} snapshot={snapshot} saved={setMessage} close={() => {
+      setConversion(null);
+      tabletFileBusy.current = false;
+      resumeIncoming();
+    }}/>}
     {panel && <Sheet title={panel === 'menu' ? '문서 메뉴' : panel === 'find' ? '문서에서 찾기' : panel === 'pages' ? '쪽 이동' : panel === 'view' ? '보기 설정' : panel === 'share' ? '공유·사본 저장' : panel === 'table' ? '표 도구' : panel === 'recent' ? '최근 문서·복구본' : '변경 내용 보관'} onClose={() => setPanel(null)}>
       {message && <p role="status">{message}</p>}
       {panel === 'menu' && <><button onClick={openFile}>다른 파일 열기</button><button onClick={newDocument}>새 문서</button>
         <button onClick={() => setPanel('recent')}>최근 문서·복구본</button>
+        <button onClick={() => convert('batch')}>폴더 일괄 변환</button>
         {original && /\.(hwp|hwpx)$/i.test(original.name) && <button onClick={() => { setPanel(null); setHwp(original); }}>한글 원본 보기</button>}{opened && <><button onClick={startPresentation}>전체 화면 뷰어</button><button onClick={() => setPanel('share')}>공유·사본 저장</button><button onClick={() => print()}>인쇄·PDF 저장</button></>}
         {opened && <label>문서 제목<input aria-label="문서 제목" value={documentState.title} onChange={event => {
           const title = event.target.value;
@@ -508,6 +525,8 @@ export default function AndroidApp() {
       {panel === 'share' && <><button disabled={!original || !!operation || sharing} onClick={() => share(true)}>원본 파일 공유</button>
         <button disabled={!!operation} onClick={() => share(false)}>Word 편집본 사본 준비</button>{preparedShare && <button disabled={sharing} onClick={() => void runShare(preparedShare)}>준비된 사본 공유</button>}
         <button disabled={!!operation} onClick={() => void save()}>Word 문서 사본 저장 (.docx)</button>
+        <button disabled={!!operation || composing} onClick={() => convert('hwpx')}>한글 표준 문서 (.hwpx) 내보내기</button>
+        <button disabled={!!operation || composing} onClick={() => convert('hwp')}>한글 문서 (.hwp) 내보내기</button>
         <button disabled={!!operation || composing} onClick={() => print()}>인쇄·PDF 저장</button><p>원본은 덮어쓰지 않습니다. {ANDROID_PRINT_HELP}</p></>}
       {panel === 'recent' && <>{readHistory().length ? readHistory().map(doc => <button key={doc.id} onClick={() => protect(() => void run('복구본을 읽는 중…', signal => install(doc, null, signal)))}>{doc.title} · {new Date(doc.updatedAt).toLocaleString()}</button>) : <p>보관된 복구본이 없습니다.</p>}</>}
       {panel === 'leave' && <><p>변경한 내용을 파일 사본이나 기기의 복구본에 보관한 뒤 이동할 수 있습니다.</p><button onClick={() => { continuation.current = null; setPanel(null); }}>계속 편집</button>

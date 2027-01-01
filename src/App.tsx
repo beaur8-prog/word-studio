@@ -100,6 +100,8 @@ import { TableContextMenu } from './TableContextMenu';
 import { layoutHwpReservedHeader } from './hwp-reserved-header';
 import { HwpReader } from './hwp/HwpReader';
 import { importEditableHwp } from './hwp/editing';
+import { ConversionDialog } from './ConversionDialog';
+import type { Conversion } from './local-conversion';
 import { HwpProgressPanel } from './hwp/ProgressPanel';
 import { paintHwpProgress, type HwpOperation, type HwpProgressReporter } from './hwp/progress';
 import type { EditableHwp } from './hwp/conversion';
@@ -408,7 +410,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     [saved, setSaved] = useState("새 문서"),
     [toast, setToast] = useState(""),
     [modal, setModal] = useState<
-      "new" | "link" | "header" | "comment" | "stats" | "about" | "keys" | null
+      "new" | "link" | "header" | "comment" | "stats" | "about" | "keys" | Conversion | null
     >(null),
     [modalValue, setModalValue] = useState(""),
     [linkError, setLinkError] = useState(false),
@@ -1022,6 +1024,17 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       setOpenRequestVersion(version => version + 1);
     });
   }, [editor, busy, modal, updates.open, command, failedTransition, hwpFile, hwpOperation, openRequestVersion, fileOperation, disk.active]);
+  const conversion = modal === 'hwpx' || modal === 'hwp' || modal === 'batch' ? modal : null;
+  const convert = (mode: Conversion) => {
+    if (!editor || editor.view.composing || busy || fileActionPending.current || nativeFileOperation.current) return;
+    setFileMenu(false);
+    setModal(mode);
+  };
+  useEffect(() => {
+    if (!conversion) return;
+    session.current?.onBusy?.(true);
+    return () => session.current?.onBusy?.(false);
+  }, [conversion]);
   const toggleFileMenu = () => {
     setFileMenu((open) => !open);
     if (fileMenu) editor?.commands.focus();
@@ -1049,7 +1062,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     return true;
   };
   const save = async (mode: SaveMode = 'save'): Promise<boolean> => {
-    if (!editor) return false;
+    if (!editor || conversion) return false;
     // A second Save may arrive while the first DOCX is being serialized or
     // written. Remember only the last explicitly requested revision. Never
     // replay a cancelled dialog or capture typing that happened after Save.
@@ -1243,6 +1256,9 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     { name: "PDF로 내보내기", icon: FileDown, terms: "PDF 인쇄 저장", hint: "PDF", action: () => print(true) },
     { name: "인쇄 미리보기", icon: Printer, hint: "페이지 확인", action: showPreview },
     { name: "인쇄", icon: Printer, hint: "Ctrl+P", action: () => print() },
+    { name: "한글 표준 문서로 내보내기", icon: FileText, hint: "HWPX", terms: "hwpx 저장 변환", action: () => convert('hwpx') },
+    { name: "한글 문서로 내보내기", icon: FileText, hint: "HWP", terms: "hwp 저장 변환", action: () => convert('hwp') },
+    { name: "폴더 일괄 변환", icon: FolderOpen, hint: "ZIP", terms: "batch 폴더 변환", action: () => convert('batch') },
     {
       name: "찾기 및 바꾸기", icon: Search, terms: "검색 탐색",
       hint: "Ctrl+F",
@@ -1268,7 +1284,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       if (e.isComposing || e.keyCode === 229) return;
       if (document.querySelector('.update-dialog[open]')) return;
       if (document.querySelector('.hwp-reader[open]')) return;
-      if (document.querySelector('.save-failure-dialog[open]')) return;
+      if (document.querySelector('.save-failure-dialog[open], .conversion-dialog[open]')) return;
       if (e.key === "Escape") {
         if ((outputLayout.current || pendingPreview.current) && !fileActionPending.current && !overlays.current.modal && !overlays.current.command) {
           closePreview();
@@ -1315,7 +1331,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       if (a === 'updates' || a === 'updates-check') { showUpdates.current(a === 'updates-check'); return; }
       if (document.querySelector('.update-dialog[open]')) return;
       if (document.querySelector('.hwp-reader[open]')) return;
-      if (document.querySelector('.save-failure-dialog[open]')) return;
+      if (document.querySelector('.save-failure-dialog[open], .conversion-dialog[open]')) return;
       if ((outputLayout.current || pendingPreview.current) && a !== 'print' && a !== 'export-pdf') return;
       const map: Record<string, string> = {
         new: "새 문서",
@@ -2934,7 +2950,19 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                     <span>인쇄 모양으로 PDF 만들기</span>
                   </button>
                 </div>
-                <p>문서는 Word 형식(.docx)으로 저장됩니다. 다른 형식으로 열었던 원본은 그대로 유지됩니다.</p>
+                <h3>한글 파일과 일괄 변환</h3>
+                <div className="format-cards">
+                  <button onClick={() => convert('hwpx')}>
+                    <FileText size={26}/><strong>한글 표준 문서 (.hwpx)</strong><span>표준 형식으로 사본 내보내기</span>
+                  </button>
+                  <button onClick={() => convert('hwp')}>
+                    <FileText size={26}/><strong>한글 문서 (.hwp)</strong><span>HWP 5.x 사본 내보내기</span>
+                  </button>
+                  <button onClick={() => convert('batch')}>
+                    <FolderOpen size={26}/><strong>폴더 일괄 변환</strong><span>문서와 변환 보고서를 ZIP으로 저장</span>
+                  </button>
+                </div>
+                <p>기본 저장 형식은 Word 문서(.docx)입니다. 한글 파일은 별도 사본으로 내보냅니다.</p>
               </section>
               <h3 className="recent-title">최근 작업한 문서</h3>
               {readPreviousVersions().find(d => d.id === documentId) && <button className="recent-document" onClick={() => {
@@ -2966,7 +2994,8 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
           </div>
         </div>
       )}
-      {modal && (
+      {conversion ? <ConversionDialog mode={conversion} snapshot={() => disk.snapshot().doc}
+        close={() => setModal(null)} saved={notify}/> : modal && (
         <EditorDialog key={modal} dismiss={() => setModal(null)}>
           <section className={`dialog ${modal === "new" ? "template-dialog" : ""}`}>
             <div className="dialog-heading">
@@ -2980,7 +3009,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                     stats: "문서 통계",
                     about: "Word Studio",
                     keys: "단축키 안내",
-                  }[modal]
+                  }[modal as Exclude<typeof modal, Conversion>]
                 }
               </h2>
               <IconButton label="대화상자 닫기" onClick={() => setModal(null)}>

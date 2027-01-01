@@ -1,0 +1,103 @@
+import { expect, test, type Page } from '@playwright/test';
+
+async function cycles(page: Page, html: string, repeats = 2) {
+  await page.goto('/');
+  return page.evaluate(async ({ html, repeats }) => {
+    const { parseDocumentHtml, editorExtensions } = await import('/src/extensions.ts');
+    const { generateHTML } = await import('/node_modules/.vite/deps/@tiptap_react.js');
+    const { exportDocx, importFile } = await import('/src/document-io.ts');
+    const { exportEditableHwp, importEditableHwp } = await import('/src/hwp/editing.ts');
+    const { HwpReaderSession } = await import('/src/hwp/reader.ts');
+    const doc = { format:'word-studio', version:1, title:'왕복 검사', comments:[], updatedAt:new Date().toISOString(),
+      page: {size:'A4', orientation:'portrait', margin:20, header:'', footer:'', pageNumbers:false}, content:parseDocumentHtml(html) };
+    const word = async (input: any) => {
+      const saved = await exportDocx(input);
+      const opened = await importFile(new File([saved], 'test.docx'));
+      return opened.html ? { ...opened.document, content: parseDocumentHtml(opened.html) } : opened.document;
+    };
+    const start = await word(doc);
+    const reports = [];
+    for (const format of ['hwpx', 'hwp']) {
+      let source = start;
+      for (let i = 0; i < repeats; i++) {
+        const saved = await exportEditableHwp(source, format);
+        const reader = new HwpReaderSession();
+        try {
+          const info = await reader.open(new File([saved.blob], 'test.' + format));
+          const sheets = [];
+          for (let p = 0; p < info.count; p++) {
+            const { svg } = await reader.page(p, 'print');
+            const xml = new DOMParser().parseFromString(svg, 'image/svg+xml');
+            sheets.push([...xml.querySelectorAll('text')].map(t => t.textContent).join('').replace(/\s+/g, ''));
+          }
+          const imported = importEditableHwp(await reader.editable(), 'copy.' + format);
+          source = await word(imported);
+          const root = document.createElement('div');
+          root.innerHTML = generateHTML(source.content, editorExtensions);
+          const table = root.querySelector('table');
+          const header = table?.rows[0]?.cells[0];
+          const paragraph = root.querySelector<HTMLElement>(':scope > p');
+          const heading = root.querySelector<HTMLElement>(':scope > h2');
+          reports.push({
+            format, cycle:i + 1, sheets, pages:info.count, inputPages:saved.wordPages, text:root.textContent,
+            links:[...root.querySelectorAll('a')].map(a => [a.getAttribute('href'), a.textContent]),
+            heading:[heading?.dataset.wordParagraphStyle, heading?.style.lineHeight, heading?.style.marginBottom],
+            indents:[paragraph?.style.marginLeft, paragraph?.style.textIndent, paragraph?.style.marginTop, paragraph?.style.marginBottom],
+            tables:root.querySelectorAll('table').length, rows:table?.rows.length,
+            tableMargins:[table?.style.marginLeft, table?.style.marginBottom],
+            diagonals:[header?.dataset.cellTl2br, table?.rows[0].cells[1]?.dataset.cellTr2bl],
+            padding:header?.style.padding, color:header?.style.borderTopColor, header:header?.tagName,
+            split:table?.rows[1]?.dataset.rowSplit, secondHeader:root.querySelector('table table tr > *')?.tagName,
+          });
+        } finally { reader.close(); }
+      }
+    }
+    return reports;
+  }, { html, repeats });
+}
+
+test('DOCX styles, insets, mixed text links and cell geometry survive two cycles in both editable formats', async ({ page }) => {
+  const records = await cycles(page, '<h2>제목</h2><p style="margin-left:36px;text-indent:-12px;margin-top:5px;margin-bottom:6px">' +
+    '시작 <a href="https://test.example/a?b=c&amp;d=1"><strong>링크</strong>입니다</a> 중간 <a href="mailto:user@demo.example">메일</a> 끝</p>' +
+    '<table style="margin-left:14px;margin-bottom:18px"><tr><th colwidth="240" data-cell-tl2br="6 ff0000" style="border:1pt solid #008000;padding:2px 6px 4px 5px"><p>분류</p></th>' +
+    '<th colwidth="190" data-cell-tr2bl="6 0000ff"><p>구분</p></th></tr><tr data-row-split="allow"><td colwidth="240"><p>전</p>' +
+    '<table><tr><th colwidth="96"><p>중첩 첫째</p></th><th colwidth="104"><p>중첩 둘째</p></th></tr><tr><td colspan="2" colwidth="96,104"><p>병합</p></td></tr></table>' +
+    '<p>후</p></td><td colwidth="190"><p>셀 <a href="https://site.example/">주소</a> 뒤</p></td></tr></table><p>끝</p>');
+  expect(records).toHaveLength(4);
+  for (const r of records) {
+    expect(r.indents).toEqual(['36px', '-12px', '5px', '6px']);
+    expect(r.heading[0]).toBe('Heading2');
+    expect(r.heading[2]).toBe('12px');
+    expect(r.heading).toEqual(records[0].heading);
+    expect(r.links).toEqual([['https://test.example/a?b=c&d=1', '링크입니다'], ['mailto:user@demo.example', '메일'], ['https://site.example/', '주소']]);
+    expect(r.text).toContain('전중첩 첫째중첩 둘째병합후');
+    expect(r.text).not.toContain('WORDSTUDIO-');
+    expect(r).toMatchObject({pages:1, inputPages:1, tables:2, rows:2, tableMargins:['14px','18px'],
+      diagonals:['6 ff0000','6 0000ff'], padding:'2px 6px 4px 5px', color:'rgb(0, 128, 0)', header:'TH', split:'allow', secondHeader:'TH'});
+  }
+});
+
+test('one long grid remains one table with real repeating titles on all three pages', async ({ page }) => {
+  const rows = Array.from({length:54}, (_,i) => '<tr data-row-split="allow" style="height:45px"><td colwidth="170"><p>ROW' +
+    (i+1) + '</p></td><td colwidth="260"><p>본문 내용 ' + (i+1) + '</p></td></tr>').join('');
+  const records = await cycles(page, '<p style="margin-left:22px;text-indent:13px">처음</p>' +
+    '<table style="margin-left:12px;margin-bottom:12px"><tr><th colwidth="170"><p>열 이름</p></th><th colwidth="260"><p>상세 항목</p></th></tr>' +
+    rows + '</table><p>마지막</p>');
+  for (const r of records) {
+    expect(r.indents.slice(0,2)).toEqual(['22px','13px']);
+    expect(r).toMatchObject({pages:3,inputPages:3,tables:1,rows:55,header:'TH',split:'allow'});
+    expect(r.text?.match(/열 이름/g)).toHaveLength(1);
+    expect(r.sheets.every(s => s.includes('열이름'))).toBe(true);
+    expect(r.sheets.join('').match(/ROW\d+/g)).toEqual(Array.from({length:54}, (_,i) => 'ROW'+(i+1)));
+  }
+});
+
+test('link controls refuse mismatched ranges, credentials and active content', async ({page}) => {
+  await page.goto('/');
+  expect(await page.evaluate(async () => {
+    const { hancomLinkTarget, hancomLinkStart } = await import('/src/hwp/hyperlinks.ts');
+    return [hancomLinkTarget('https://good.example/', 'https://other.example/;1;0;0;'),
+      hancomLinkTarget('label', 'javascript:alert(1);1;0;0;'), hancomLinkStart('https://user:pass@example.com', 1),
+      hancomLinkStart('file:///a', 2), hancomLinkStart('https://example.com\nbad', 3)].some(Boolean);
+  })).toBe(false);
+});

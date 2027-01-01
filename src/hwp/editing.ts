@@ -42,6 +42,7 @@ import { measuredAuthoredSingleLines, type AuthoredSingleLine, measuredAuthoredT
 import { measuredNativePageHead, type NativePageHead } from './export-page-head';
 import { measuredNativeTableFragment } from './export-native-table-fragment';
 import type { AuthoredNativeTableFragment } from '../table-anchor-data';
+import { recordCellStrokes, captureNativeTables } from './table-design';
 import { measuredEmptyTableRows, type EmptyTableRows } from './export-empty-table-rows';
 
 async function renderedBody(root: HTMLElement, doc: StudioDocument, checkpoint?: LayoutCheckpoint) {
@@ -78,14 +79,21 @@ async function renderedBody(root: HTMLElement, doc: StudioDocument, checkpoint?:
       if (bodyLine) paragraph.style.lineHeight = `${bodyLine.percent}%`;
       else if (line > 0 && font > 0) paragraph.style.lineHeight = `${Math.round(line / font * 100)}%`;
       for (const property of ['font-family', 'font-size', 'font-weight', 'font-style', 'color']) span.style.setProperty(property, computed.getPropertyValue(property));
-      if (element.children.length === 1 && element.firstElementChild?.hasAttribute(nativeStandalonePictureAttribute) &&
-          element.firstElementChild.getAttribute('src')?.startsWith('data:image/bmp;base64,')) {
-        const indent = parseFloat(computed.textIndent), left = parseFloat(computed.marginLeft);
-        // CSSOM combines the margins, but native paste reads only the
-        // longhand. Keep the measured picture's authored hanging offset.
-        if (indent < 0 && left > -indent)
-          paragraph.setAttribute('style', `${paragraph.style.cssText} margin-left: ${computed.marginLeft};`);
+      const heading = /^H([1-6])$/.exec(element.tagName)?.[1];
+      const id = element.dataset.wordParagraphStyle;
+      if (heading || id && id !== 'Normal') {
+        paragraph.dataset.exportKey = heading && (!id || id === 'Normal') ? 'Heading' + heading : id!;
+        paragraph.dataset.exportName = element.dataset.wordParagraphStyleName || (heading ? 'Heading ' + heading : id!);
       }
+      // CSSOM collapses the margins to shorthand, which the native HTML
+      // reader ignores. It also adds a positive first-line indent to the
+      // entire paragraph. Counteract that once in the transport, not in
+      // the editable document or at each subsequent re-open.
+      const indent = parseFloat(computed.textIndent) || 0;
+      const left = (parseFloat(computed.marginLeft) || 0) - Math.max(0, indent);
+      const insets = 'margin-left:' + left + 'px;margin-right:' + computed.marginRight +
+        ';margin-top:' + computed.marginTop + ';margin-bottom:' + computed.marginBottom + ';';
+      paragraph.setAttribute('style', paragraph.style.cssText.replace(/(?:^|;)\s*margin(?:-(?:left|right|top|bottom))?\s*:[^;]*/gi, '') + ';' + insets);
       if (element.tagName === 'P' && !element.childNodes.length && element.style.fontSize && font > 0 && line > 0) {
         const parent = element.parentElement;
         const compactCellLine = parent?.matches('td,th') &&
@@ -124,6 +132,7 @@ async function renderedBody(root: HTMLElement, doc: StudioDocument, checkpoint?:
       const rows = [...table.rows].filter(row => row.closest('table') === table);
       for (const [index, row] of rows.entries()) {
         for (const cell of row.cells) {
+          recordCellStrokes(cell);
           const widths = cell.getAttribute('colwidth')?.split(',').map(Number);
           if (widths?.length && widths.every(n => Number.isFinite(n) && n > 0)) cell.style.width = `${widths.reduce((sum, n) => sum + n, 0)}px`;
           else cell.style.width = `${cell.getBoundingClientRect().width}px`;
@@ -825,7 +834,8 @@ async function measureEditableHwp(source: EditableHwp, name: string, onProgress?
 
 /** Explicitly inventory information that the shared HTML bridge cannot carry.
  * These warnings precede the save dialog, including when the writer reports no loss. */
-export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hwpx', onProgress?: HwpProgressReporter) {
+export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hwpx', onProgress?: HwpProgressReporter, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   if (onProgress) { onProgress({ label: '저장할 본문과 서식을 준비하는 중…' }); await paintHwpProgress(); }
   const root = document.createElement('div');
   const source = generateHTML(doc.content, editorExtensions);
@@ -836,7 +846,6 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
   if ([...root.querySelectorAll<HTMLElement>('[data-section-page]')].some(el => JSON.parse(el.dataset.sectionPage!).breakType === 'continuous')) warnings.push('같은 쪽의 연속 구역은 인쇄 쪽 단위로 저장합니다. 쪽 안에서 바뀌는 여백·머리말은 첫 구역 설정을 따를 수 있습니다.');
   const notes = [...root.querySelectorAll<HTMLElement>('[data-document-note]')].map(note => note.cloneNode(true) as HTMLElement);
   if (notes.some(note => !/^\d+$/.test(note.dataset.noteLabel || ''))) warnings.push('각주·미주의 사용자 지정 표시는 한글의 숫자 번호로 바뀝니다. 본문 참조와 각주·미주 내용은 유지합니다.');
-  warn('a', '링크는 표시된 텍스트만 저장합니다. 책갈피 위치는 유지합니다.');
   if ([...root.querySelectorAll<HTMLElement>('[data-tab-stops]')].some(p => parseTabStops(p.dataset.tabStops).some(s => s.position < 0)))
     warnings.push('한글 형식에는 음수 탭 위치를 저장하지 않습니다. 양수 탭 위치와 본문은 유지합니다. 원래 탭 설정은 DOCX 또는 백업으로 보관하세요.');
   warn('[data-image-floating]', '떠 있는 그림은 현재 인쇄 위치를 용지 기준 좌표로 저장합니다. 원래 문단·단에 연결된 이동 규칙은 바뀝니다.');
@@ -844,15 +853,16 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
   warn('[data-hwp-boxed-digit]', '네모 숫자는 한글로 저장할 때 숫자 텍스트로 유지됩니다. 네모 서식은 DOCX 또는 백업으로 보관하세요.');
   warn('[data-word-overlap]', '겹쳐 쓰기와 특수 문자는 표시된 텍스트로 저장합니다.');
   warn('table', '표의 병합과 내용은 저장하지만 복잡한 셀 너비·테두리·쪽 나눔은 달라질 수 있습니다.');
-  warn('h1,h2,h3,h4,h5,h6', '제목은 글자·문단 서식으로 저장합니다. Word 제목 수준은 유지되지 않습니다.');
   if (doc.comments.length) warnings.push(`검토 메모 ${doc.comments.length}개는 한글 파일에 저장되지 않습니다. Word Studio 백업을 함께 보관하세요.`);
   const allSettings = [doc.page, ...[...root.querySelectorAll<HTMLElement>('[data-section-page]')].map(el => JSON.parse(el.dataset.sectionPage!))];
   if (allSettings.some(page => page.differentFirstPage)) warnings.push('첫 쪽만 다른 머리말·꼬리말은 별도의 한글 구역으로 저장해 현재 쪽의 모양을 유지합니다.');
   if (allSettings.some(page => [page.headerHtml, page.footerHtml, page.evenHeaderHtml, page.evenFooterHtml].some(html => html?.includes('data-image-floating')))) warnings.push('머리말·꼬리말의 그림은 저장하지만 떠 있는 개체의 좌표·겹침은 달라질 수 있습니다.');
-  const layout = await createPrintLayout(source, doc.page, onProgress, undefined, { paintHwpCellLines: false, hwpNativeExport: true,
+  const logicalTables = captureNativeTables();
+  const layout = await createPrintLayout(source, doc.page, onProgress, signal, { paintHwpCellLines: false, hwpNativeExport: true,
+    captureHwpTable: logicalTables.capture,
     language: wordContentLanguage(doc.wordDefaultLanguage), interactive: !!onProgress });
   let rendered: Awaited<ReturnType<typeof renderedBody>>, exportPage = doc.page;
-  const checkpoint = onProgress ? layoutCheckpoint(() => {}) : undefined;
+  const checkpoint = onProgress || signal ? layoutCheckpoint(() => signal?.throwIfAborted()) : undefined;
   const wordPages = layout.pages;
   const tableLeads: NonNullable<ReturnType<typeof measuredTableLead>>[] = [];
   const continuations: TablePlacement[] = [];
@@ -869,7 +879,6 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
   try {
     if (onProgress) { onProgress({ label: '한글 문서의 쪽 나누기를 준비하는 중…' }); await paintHwpProgress(); }
     warnings.push(...layout.warnings);
-    if (wordPages > 1) warnings.push('Word 인쇄 쪽 경계를 유지하도록 표·문단을 쪽 단위로 나누어 저장합니다. 이어진 표가 여러 표로 나뉘고 반복 머리행이 각 표에 포함될 수 있습니다.');
     // Preserve Word's measured page boundaries. Letting one enormous HTML table
     // reflow in the engine can collapse hundreds of pages into a few dozen.
     let previousPage = doc.page;
@@ -945,6 +954,7 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
       if (pause) await pause;
     }
     root.innerHTML = pages.join('');
+    logicalTables.restore(root, warnings);
     root.querySelectorAll('[data-flow-widget]').forEach(widget => widget.remove());
     unwrapHwpCellPrefixes(root);
     clearHwpNestedCellFaceProjection(root);
@@ -1005,11 +1015,14 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
     rendered = await renderedBody(root, doc, checkpoint);
     if (rendered.fallback) warnings.push('복잡한 글상자는 한글 저장 시 일반 문단으로 바뀝니다. 원래 위치와 도형은 DOCX 또는 백업으로 보관하세요.');
   } finally { layout.dispose(); }
+  signal?.throwIfAborted();
   const session = new HwpReaderSession();
+  const stop = () => session.close();
+  signal?.addEventListener('abort', stop, { once: true });
   try {
     const result = await session.export(rendered.html, exportPage, format, onProgress, rendered.boxes,
       { pages: wordPages, tableLeads, continuations, paperHeaderTable, rasterTablePairs, terminalEmptyFonts, terminalPageBreaks, authoredTerminalWraps, authoredSingleLines, pageHeads, authoredTableFragments, emptyTableRows, emptyParagraphs: rendered.emptyParagraphs });
     warnings.push(`쪽 수 비교: Word 인쇄 ${wordPages}쪽 → ${format.toUpperCase()} 원본 보기 ${result.pages}쪽.` + (wordPages !== result.pages ? ' 쪽 배치가 달라졌습니다. 정확한 쪽 참조가 필요한 문서는 원본과 대조하세요.' : ' 쪽 수가 같아도 세부 배치는 다를 수 있습니다.'));
-    return { blob: new Blob([new Uint8Array(result.bytes)], { type: format === 'hwp' ? 'application/x-hwp' : 'application/vnd.hancom.hwpx' }), warnings: [...new Set([...warnings, ...result.warnings])] };
-  } finally { session.close(); }
+    return { wordPages, outputPages: result.pages, blob: new Blob([new Uint8Array(result.bytes)], { type: format === 'hwp' ? 'application/x-hwp' : 'application/vnd.hancom.hwpx' }), warnings: [...new Set([...warnings, ...result.warnings])] };
+  } finally { signal?.removeEventListener('abort', stop); session.close(); }
 }

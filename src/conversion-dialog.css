@@ -1,0 +1,34 @@
+.conversion-dialog {
+  box-sizing: border-box; width: min(520px, 96vw); max-height: min(88dvh, 720px);
+  border: 1px solid var(--chrome-border); border-radius: 12px; padding: 0;
+  background: var(--chrome-surface); color: var(--chrome-text); font-size: 14px;
+  box-shadow: 0 14px 46px #0003;
+}
+.conversion-dialog[open] { display: flex; flex-direction: column; }
+.conversion-dialog::backdrop { background: #10182766; }
+.conversion-dialog header, .conversion-dialog footer, .conversion-inputs { display: flex; align-items: center; gap: 8px; }
+.conversion-dialog header { justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--chrome-border); }
+.conversion-dialog h2 { font-size: 18px; margin: 0; }
+.conversion-dialog section { padding: 0 20px; overflow: auto; line-height: 1.55; overflow-wrap: anywhere; }
+.conversion-dialog p, .conversion-dialog li { margin: 12px 0; }
+.conversion-dialog ul { padding-left: 20px; color: var(--chrome-secondary); }
+.conversion-dialog progress, .conversion-dialog select { width: 100%; }
+.conversion-dialog select { display: block; padding: 8px; margin: 6px 0 14px; color: inherit; background: var(--chrome-field); }
+.conversion-dialog footer { padding: 14px 16px; border-top: 1px solid var(--chrome-border); justify-content: flex-end; flex-wrap: wrap; }
+.conversion-dialog button, .conversion-inputs label {
+  cursor: pointer; background: var(--chrome-field); color: inherit; border: 1px solid var(--chrome-border);
+  border-radius: 6px; padding: 8px 12px; font: inherit; min-height: 36px; display: inline-flex;
+  justify-content: center; align-items: center; gap: 6px;
+}
+.conversion-dialog button:disabled { opacity: .5; cursor: default; }
+.conversion-dialog button.primary { background: #1859a8; color: white; }
+.conversion-dialog button:hover:not(:disabled), .conversion-inputs label:hover { filter: brightness(.91); }
+.conversion-inputs { flex-wrap: wrap; }
+.conversion-inputs label { position: relative; overflow: hidden; }
+.conversion-inputs input { position: absolute; inset: 0; cursor: pointer; opacity: 0; width: 100%; }
+.conversion-inputs label:focus-within { outline: 2px solid var(--accent); }
+.conversion-dialog [role=alert] { color: light-dark(#a32b24, #ffaba4); }
+@media (max-height: 460px) {
+  .conversion-dialog header, .conversion-dialog footer { padding: 4px 10px; }
+  .conversion-dialog { max-height: 97dvh; }
+}

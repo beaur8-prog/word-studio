@@ -2,6 +2,7 @@ import type { HwpDocument } from '@rhwp/core';
 import type { CellPath, SerializedTablePolicy } from './cell-content';
 import { hwpTableGrid } from './table-grid';
 import { cellParagraphCss, cellParagraphKey, physicalLineHeight, paragraphAutoSpace, sourceCellBoundsTolerance } from './paragraph-layout';
+import { hwpCellDiagonals } from './cell-diagonals';
 import { hwpCellBorders, hwpCompoundBorderAttributes, hwpExplicitWhiteFill } from './cell-borders';
 import { characterScaleProperty } from '../character-scale';
 import { hwpSourceWrapAttribute, parseHwpSourceWrap, hwpWrapFingerprint, normalizeHwpWrapText } from '../hwp-text-advances';
@@ -224,7 +225,12 @@ export function nestedTableGeometry(doc: HwpDocument, section: number, paragraph
     }
   }
   const sharedRow = form === 'shared';
-  let depth = 0, cell = 0, cellParagraph = 0, row = 0;
+  let depth = 0, cell = 0, cellParagraph = 0, row = 0, inHeader = false;
+  let diagonal: ReturnType<typeof hwpCellDiagonals> | undefined;
+  if (cells.some(c => c.diagonalSlash || c.diagonalBackSlash)) {
+    try { diagonal = hwpCellDiagonals(doc, JSON.parse(doc.getTableCellBboxesByPath(section, paragraph, json))); }
+    catch { /* A drawing without verified geometry stays unpainted. */ }
+  }
   const style = (tag: string, css: string) => tag.includes('style="') ? tag.replace(/style="([^"]*)"/, (_, old) => `style="${old};${css}"`) : tag.replace(/>$/, ` style="${css}">`);
   return html.replace(/<\/?(?:table|tr|td|p)\b[^>]*>/g, (tag, offset: number) => {
     if (/^<table\b/.test(tag)) {
@@ -326,13 +332,16 @@ export function nestedTableGeometry(doc: HwpDocument, section: number, paragraph
       const tableSpaces = tag.includes('data-hwp-inline-table-spaces="true"');
       return paragraphAutoSpace(style(tag, css + (tableSpaces ? 'line-height:0.1pt;' : '')), properties);
     }
+    if (tag === '</td>') return inHeader ? '</th>' : tag;
     if (!/^<td\b/.test(tag)) return tag;
     cellParagraph = 0;
     const c = cells[cell++]; if (!c) return tag;
+    inHeader = !!c.isHeader && !!policy?.repeatHeader;
+    if (inHeader) tag = tag.replace(/^<td/, '<th');
     if (sharedRow) tag = tag.replace(/padding:([\d.]+)px ([\d.]+)px;/,
       (_, y, x) => `padding:${Math.max(0, Number(y) - 1)}px ${Math.max(0, Number(x) - 1)}px;`);
     if (declaredCellBreak && c.rowSpan > 1 && (!c.isHeader || !policy.repeatHeader)) tag = tag.replace(/>$/, ' data-cell-split="allow">');
     const widths = columns.slice(c.col, c.col + c.colSpan).map(n => Math.max(1, Math.round(n)));
-    return style(tag.replace(/>$/, `${hwpCompoundBorderAttributes(c)} colwidth="${widths.join(',')}">`), `width:${Math.round(c.width / 75 * 100) / 100}px;vertical-align:${['top', 'middle', 'bottom'][c.verticalAlign] ?? 'top'};${hwpExplicitWhiteFill(c, whiteFills)}${hwpCellBorders(c)}`);
+    return style(tag.replace(/>$/, `${diagonal?.(c) ?? ''}${hwpCompoundBorderAttributes(c)} colwidth="${widths.join(',')}">`), `width:${Math.round(c.width / 75 * 100) / 100}px;vertical-align:${['top', 'middle', 'bottom'][c.verticalAlign] ?? 'top'};${hwpExplicitWhiteFill(c, whiteFills)}${hwpCellBorders(c)}`);
   });
 }

@@ -1,3 +1,4 @@
+import { hancomLinkTarget, xmlText } from './hyperlinks';
 import { boxedDigitHtml } from '../hwp-boxed-digit';
 import { circledComposition, circledCompositionHtml } from './circled-composition';
 import type { HwpDocument } from '@rhwp/core';
@@ -78,35 +79,44 @@ function verifiedFieldParagraph(content: string, source: string, controls: Seria
   return { plain, spans, values };
 }
 
-// A hidden or different target stays on the warning path.
-export function matchesHwpUrl(url: string, command?: string) {
-  return /^https?:\/\/[^\s<>"'\\]+$/i.test(url) &&
-    command?.replace(/\\([:;?&=])/g, '$1') === url + ';1;0;0;';
-}
-
 export function cellUrlHtml(content: string, source: string, controls: SerializedControl[]) {
   const [begin, end] = controls;
-  if (controls.length !== 2 || begin.fieldType !== 'HYPERLINK') return;
-  // A link can end at the start of an otherwise empty paragraph. Keep
-  // the paragraph slot, without inventing a label or an active target.
-  if (begin.kind === 'fieldBegin' && end.kind === 'fieldEnd' &&
+  if (!end || begin.fieldType !== 'HYPERLINK') return;
+  if (controls.length === 2 && begin.kind === 'fieldBegin' && end.kind === 'fieldEnd' &&
       begin.fieldId && begin.fieldId === end.fieldId && begin.offset === 0 && end.offset === 0) {
     if (!source && /^<!--\s*rhwp:\s*셀 안 Field\b(?:(?!-->)[\s\S])*-->$/.test(content.trim())) return '<p></p>';
     return verifiedFieldParagraph(content, source, controls, true)?.plain;
   }
   const line = verifiedFieldParagraph(content, source, controls);
-  const url = source.slice(begin.offset, end.offset);
-  if (!line || !matchesHwpUrl(url, begin.fieldArgument)) return;
-  let offset = 0, index = 0;
-  for (const span of line.spans) {
-    const value = line.values[index++];
-    if (offset === begin.offset && value === url) {
-      const start = span.index! + line.plain.indexOf('<span');
-      return line.plain.slice(0, start) + '<a href="' + url.replaceAll('&', '&amp;') + '">' +
-        span[0] + '</a>' + line.plain.slice(start + span[0].length);
-    }
-    offset += value.length;
+  if (!line) return;
+  const ranges: { start: number; end: number; target: string }[] = [];
+  for (let i = 0; i < controls.length; i += 2) {
+    const from = controls[i], to = controls[i + 1];
+    const label = source.slice(from.offset, to.offset);
+    const target = hancomLinkTarget(label, from.fieldArgument);
+    if (!target || from.fieldType !== 'HYPERLINK' ||
+        (/^(?:https?:\/\/|mailto:|www\.)/i.test(source.slice(from.offset)) && label !== target)) return;
+    ranges.push({ start: from.offset, end: to.offset, target });
   }
+  // Layout runs need not end on the link boundary. Split only intersecting
+  // runs after the clipboard text and all field pairs have been verified.
+  let position = 0, current = 0;
+  let result = line.plain.slice(0, line.plain.indexOf('<span'));
+  for (const [i, span] of line.spans.entries()) {
+    const limit = position + line.values[i].length;
+    const opening = span[0].slice(0, span[0].indexOf('>') + 1);
+    while (position < limit) {
+      const link = ranges[current];
+      const inside = link && position >= link.start;
+      const stop = Math.min(limit, inside ? link.end : link?.start ?? limit);
+      if (stop <= position || /[\ud800-\udbff]/.test(source[stop - 1])) return;
+      if (inside && position === link.start) result += '<a href="' + xmlText(link.target) + '">';
+      result += opening + xmlText(source.slice(position, stop)) + '</span>';
+      if (inside && stop === link.end) { result += '</a>'; current++; }
+      position = stop;
+    }
+  }
+  if (current === ranges.length) return result + '</p>';
 }
 
 export function cachedCellField(content: string, source: string, controls: SerializedControl[]) {
@@ -171,7 +181,7 @@ export function cellContents(doc: HwpDocument, files = serializedParts(doc)): Ma
         if (parent?.name === 'script' && parent.equation) parent.equation.script += decoded;
         if (parent?.name === 'stringParam' && parent.referenceArgument && parent.referenceArgument.fieldArgument !== '!') {
           const argument = (parent.referenceArgument.fieldArgument ?? '') + decoded;
-          parent.referenceArgument.fieldArgument = argument.length <= 1024 ? argument : '!';
+          parent.referenceArgument.fieldArgument = argument.length <= 8200 ? argument : '!';
         }
         if (parent?.name === 't' && stack.at(-2)?.name === 'run' && parent.paragraph) parent.paragraph.offset += decoded.length;
         continue;
@@ -427,7 +437,7 @@ export function restoreCellContent(doc: HwpDocument, section: number, para: numb
               continue;
             }
           }
-          if (data?.controls[0]?.fieldType === 'HYPERLINK' && controls.length === 1 && controls[0].type === 'Field') {
+          if (data?.controls[0]?.fieldType === 'HYPERLINK' && controls.length > 0 && data.controls.length === controls.length * 2 && controls.every(c => c.type === 'Field')) {
             const linked = cellUrlHtml(content, doc.getTextInCellByPath(section, para, json, 0, 0xffffffff), data.controls);
             if (linked) {
               parts.push(annotate(scriptFonts(linked, path, paragraphKey), p, paragraphKey));

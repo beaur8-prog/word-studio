@@ -69,6 +69,7 @@ export type PrintLayoutProgress = { label: string; completed?: number; total?: n
 const PX = 96 / 25.4;
 const dimensions = paperDimensions;
 type PrintOptions = WordLayoutOptions & { nativeDesktop?: boolean; paintHwpCellLines?: boolean; hwpNativeExport?: boolean; interactive?: boolean;
+  captureHwpTable?: (source: HTMLTableElement) => void;
   hwpBreaks?: { targets: number[]; omitted: Set<number> } };
 
 /** Build one measured page tree used unchanged by preview, PDF and native printing. */
@@ -550,6 +551,7 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
     const cellFlow = !firstFragment && table.querySelector(':scope > colgroup > col')
       ? (fixedGrid ? 'reopened-grid' : 'split-row-end') : undefined;
     table.remove();
+    wordLayout.captureHwpTable?.(table);
     const rows = Array.from(table.rows);
     const rowIndices = firstFragment?.rows === rows.length ? new WeakMap(rows.map((row, index) => [row, index])) : undefined;
     let nextFragment = false, finishedFirstFragment = false;
