@@ -63,7 +63,7 @@ function flowAnchor(raw?:string) {
 }
 
 type Grid = { rows: string[][]; allow: boolean; nested: boolean; repeat: boolean; flowing: boolean;
-  left: number; bottom: number; skip: boolean };
+  left: number; bottom: number; anchored: boolean; skip: boolean };
 function tables(html: string) {
   const grids: Grid[] = [], stack: Grid[] = [];
   for (const [tag] of html.matchAll(/<\/?table\b[^>]*>|<t(?:h|d|r)\b[^>]*>/gi)) {
@@ -76,6 +76,7 @@ function tables(html: string) {
       const raw=/\sdata-table-anchor="([^"]+)"/.exec(tag)?.[1];
       const anchor=flowAnchor(raw&&entities(raw));
       const grid: Grid = { rows: [], allow: false, nested: stack.length > 0, repeat: false, flowing: false,
+        anchored: !!anchor,
         left: anchor?Math.round(anchor.x*75):pixels('margin-left'), bottom: anchor?Math.round(anchor.bottom*75):pixels('margin-bottom'),
         skip: (!!raw&&!anchor) || /data-hwp-(?:inline-table|table-continuation|centered-borders|native-grid)/.test(tag) };
       grids.push(grid); stack.push(grid);
@@ -95,7 +96,10 @@ function tables(html: string) {
   }
   for (const grid of grids) {
     grid.repeat = !!grid.rows[0]?.length && grid.rows[0].every(tag => tag.startsWith('<th'));
-    grid.flowing = !grid.nested && !grid.skip && (grid.allow || grid.rows.length > 1 || grid.left > 0 || grid.bottom > 0);
+    // A DOCX round trip materializes the editor's default 18px table
+    // gap. It is not an anchor for an otherwise inline, unsplittable row.
+    const reserve = grid.bottom > 0 && (grid.anchored || grid.bottom !== 18 * 75);
+    grid.flowing = !grid.nested && !grid.skip && (grid.allow || grid.rows.length > 1 || grid.left > 0 || reserve);
   }
   return grids;
 }
