@@ -1354,6 +1354,9 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
         save: "저장",
         "save-as": "다른 이름으로 저장",
         "export-docx": "Word 문서로 내보내기",
+        "export-hwpx": "한글 표준 문서로 내보내기",
+        "export-hwp": "한글 문서로 내보내기",
+        "batch-convert": "폴더 일괄 변환",
         "export-pdf": "PDF로 내보내기",
         print: "인쇄",
       };

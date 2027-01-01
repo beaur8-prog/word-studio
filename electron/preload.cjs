@@ -1,7 +1,7 @@
 'use strict';
 
 const { contextBridge, ipcRenderer } = require('electron');
-const MENU_ACTIONS = new Set(['new', 'open', 'save', 'save-as', 'export-docx', 'export-pdf', 'print', 'updates', 'updates-check']);
+const MENU_ACTIONS = new Set(['new', 'open', 'save', 'save-as', 'export-docx', 'export-hwpx', 'export-hwp', 'batch-convert', 'export-pdf', 'print', 'updates', 'updates-check']);
 
 // One operation across all document panels, including HWP/PDF exports.
 // Keep the synchronous latch in the preload so rapid clicks cannot race IPC.

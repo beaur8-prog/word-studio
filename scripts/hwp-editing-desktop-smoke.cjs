@@ -50,7 +50,8 @@ async function main() {
     await page.locator('.tiptap td').filter({ hasText: '테이블 속 한글' }).locator('p').first().fill('NATIVE 편집한 표 2026');
     await app.evaluate(({ dialog, Menu }) => {
       const fileMenu = Menu.getApplicationMenu().items.find(item => item.label === 'File');
-      if (fileMenu.submenu.items.some(item => /Export Hangul/.test(item.label))) throw Error('Unexpected Hangul export');
+      if (fileMenu.submenu.items.filter(item => /Export Hangul/.test(item.label)).length !== 2)
+        throw Error('Expected separate HWPX and HWP export actions');
       dialog.showSaveDialog = async (_window, options) => {
         globalThis.filters = options.filters;
         return { canceled: true };
