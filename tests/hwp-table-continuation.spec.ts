@@ -397,3 +397,28 @@ test('continued rows retain the centred height only for ordered lines inside bot
   });
   expect(values).toEqual([88, null, null, null, null, null]);
 });
+
+test('a grid fitted by the original viewer needs a common ratio, a real page edge and every merged cell', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { sourceFittedPageRows } = await import('/src/hwp/source-table-continuation');
+    const cells = [[0,0,2],[0,1,1],[1,1,1],[2,0,1],[2,1,1]].map(([row,col,rowSpan],index) =>
+      ({row,col,rowSpan,index,colSpan:1}));
+    const boxes = [[100,147],[100,49],[149,98],[247,49],[247,49]].map(([y,h],cellIdx) =>
+      ({pageIndex:2,cellIdx,row:cells[cellIdx].row,y,h}));
+    const call = (bottom=298) => sourceFittedPageRows(cells,boxes,[50,100,50],() => ({top:20,bottom,columns:1})) ?? null;
+    const observed = [call(),call(302)];
+    boxes[0].h -= 2;
+    observed.push(call());
+    boxes[0].h += 2;
+    boxes[2].pageIndex = 3;
+    observed.push(call());
+    boxes[2].pageIndex = 2;
+    boxes[2].h += 3;
+    boxes[2].y -= 3;
+    boxes[1].h -= 3;
+    observed.push(call());
+    return observed;
+  });
+  expect(result).toEqual([[49,98,49],null,null,null,null]);
+});

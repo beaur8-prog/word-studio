@@ -10,6 +10,44 @@ import { hwpWrapFingerprint, normalizeHwpWrapText } from '../hwp-text-advances';
 type Cell = { index: number; row: number; col: number; rowSpan: number; colSpan: number; isHeader?: boolean };
 type CellBox = { cellIdx: number; pageIndex: number; row: number; y: number; h: number };
 
+// A floating grid may be fitted as a whole to the end of the page.
+// A single short row is insufficient evidence. Check every physical edge,
+// including vertical merges, against one common reduction of the stored grid.
+// The result is still a row minimum: later edits can increase the height.
+export function sourceFittedPageRows(cells: readonly Cell[], boxes: readonly CellBox[],
+  minimum: readonly number[], body: (page: number) => BodyBounds) {
+  const first = boxes[0];
+  if (!first || minimum.length < 3 || cells.length !== boxes.length ||
+      !minimum.every(h => Number.isFinite(h) && h > 0 && h <= 2000)) return;
+  const bounds = body(first.pageIndex);
+  if (bounds.columns !== 1 || !boxes.every(b => b.pageIndex === first.pageIndex &&
+      b.y >= bounds.top - .1 && b.h > 0 && b.y + b.h <= bounds.bottom + .1)) return;
+  const byId = new Map(boxes.map(b => [b.cellIdx, b]));
+  if (byId.size !== boxes.length) return;
+  const edges = new Map<number, number>();
+  for (const c of cells) {
+    const b = byId.get(c.index);
+    if (!b || b.row !== c.row || c.row < 0 || !(c.rowSpan > 0) || c.row + c.rowSpan > minimum.length) return;
+    if (c.rowSpan === 1) {
+      edges.set(c.row, b.y);
+      if (c.row === minimum.length - 1) edges.set(minimum.length, b.y + b.h);
+    }
+  }
+  if (edges.size !== minimum.length + 1) return;
+  const full = minimum.reduce((a, b) => a + b, 0);
+  const top = edges.get(0)!, bottom = edges.get(minimum.length)!;
+  const ratio = (bottom - top) / full;
+  if (!(top + full > bounds.bottom && ratio >= .9 && ratio < .995)) return;
+  for (const c of cells) {
+    const b = byId.get(c.index)!;
+    if (Math.abs(b.y - edges.get(c.row)!) > .11 ||
+        Math.abs(b.y + b.h - edges.get(c.row + c.rowSpan)!) > .2) return;
+  }
+  const heights = minimum.map((_, row) => Math.round(100 * (edges.get(row + 1)! - edges.get(row)!)) / 100);
+  if (heights.every((h, row) => h >= 1 && h < minimum[row] && Math.abs(h - minimum[row] * ratio) <= .16))
+    return heights;
+}
+
 // In a form the first full-width clause can span the page edge.
 // Use the height of each preceding row only when the complete grid,
 // including every vertical merge, reaches that same split cell.

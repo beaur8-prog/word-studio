@@ -46,7 +46,7 @@ import { hwpTableGrid, measuredHwpColumns, measuredVerticalOverhang, mergedCellF
 import { sourceCentersContinuedBorders, sourceCentersMultilineRowBorders, sourceCentersTableBorders } from './source-centered-table-borders';
 import { sourceMergedOverhang } from './source-merged-overhang';
 import {
-  sourceMatchesRowHeights, sourceMatchesIntactRow, sourceCenteredRowMinimum, sourceCoverRowHeights, sourceExpandedFirstRows, sourceMergeAfterHeader, sourceSplitGridHeight,
+  sourceMatchesRowHeights, sourceMatchesIntactRow, sourceCenteredRowMinimum, sourceCoverRowHeights, sourceFittedPageRows, sourceExpandedFirstRows, sourceMergeAfterHeader, sourceSplitGridHeight,
   sourceSplitRowMinimum, sourceStandaloneTail, sourceRepeatsFirstRow, sourceRepeatedBandEnds, sourceAlignedHeaderEnds, sourceCellAfterGaps,
   sourceContinuedRowReserve, sourceEmptyMergeCuts, sourceFirstTableOverhang, sourceIntactTopRow, sourceTableContinuation,
   sourceUnsplitHeaderStarts,
@@ -284,6 +284,11 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
   const horizontalInset = (value: number, width: number) => Math.max(0, px(value) -
     ((compactForm || narrowGrid) && px(width) < 85 ? Math.min(px(value) * .4, 2.5) : compactForm ? .75 : 0));
   const paintedRows = new Map<number, number>();
+  if (!tableProperties.treatAsChar && !tableProperties.cellSpacing && !tableProperties.hasCaption &&
+      !tableProperties.allowOverlap && tableProperties.pageBreak === 2 && dims.colCount > 1) {
+    const fitted = sourceFittedPageRows(cells, pageBoxes, rows, sourceBody);
+    fitted?.forEach((height, row) => paintedRows.set(row, height));
+  }
   if (compactForm || paired || paddedGrid) {
     const single = new Set(cells.filter(c => c.rowSpan === 1).map(c => c.index));
     for (const box of pageBoxes) if (single.has(box.cellIdx) && box.h > 0)
@@ -1802,7 +1807,9 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
           inkHeight: exactInkHeight ?? pitches.get(`height:${key}`),
           final,
           lines: JSON.parse(doc.getLineInfoInCell(section, para, control, index, cellParagraph - 1, 0)).lineCount,
-          simple: !/<(?:img|table)\b|<!--\s*rhwp:/i.test(text),
+          // A page visibility switch paints no inline content. Other controls
+          // may still require the full final-line advance.
+          simple: !/<(?:img|table)\b|<!--\s*rhwp:(?!\s*셀 안 PageHide\b)/i.test(text),
         };
         // A tall inline image can set the first baseline advance. It does
         // not set the leading for the remaining text-only lines.

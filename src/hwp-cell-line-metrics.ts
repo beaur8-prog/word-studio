@@ -102,7 +102,9 @@ export function hwpCellHasMultipleLines(p: HTMLElement, range = document.createR
     const style = getComputedStyle(walker.currentNode.parentElement!);
     range.selectNodeContents(walker.currentNode);
     for (const rect of range.getClientRects()) if (rect.width > .1 && rect.height > 1) {
-      const font = `${style.font}:${rect.height}`;
+      // A computed shorthand can be empty for two different font faces.
+      // Their tops can differ on a single shared baseline.
+      const font = `${style.fontFamily}:${style.fontSize}:${style.fontStyle}:${style.fontWeight}:${rect.height}`;
       const previous = seen.get(font);
       if (previous !== undefined && Math.abs(rect.top - previous) > .75) return true;
       seen.set(font, rect.top);
