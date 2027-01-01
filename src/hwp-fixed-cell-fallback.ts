@@ -165,7 +165,53 @@ export function projectFixedCell(p: HTMLElement): HwpSourceAdvancePlan | undefin
   }
 }
 
+const labelRuns = 'span[style*="font-family"]:not([data-hwp-source-advance-run])';
+
+// A substitute font can make a middle dot or pair of parentheses wider.
+// Measure the actual styled text including any character scaling. Return a
+// view-only adjustment, never a target line break or stored DOCX spacing.
+export function narrowCellTracking(p: HTMLElement, zoom = 1) {
+  if (p.style.textAlign !== 'center' || !p.dataset.hwpSourceWrap?.includes('"cellWidth"') ||
+      !(zoom > 0) || p.querySelector(':not(span),[data-flow-widget],[data-docx-tab],[data-word-overlap]')) return;
+  const proof = parseHwpSourceWrap(p.dataset.hwpSourceWrap);
+  const cell = p.parentElement, label = p.textContent || '';
+  if (!proof?.cellWidth || proof.ends.length !== 1 || proof.ends[0] !== normalizeHwpWrapText(label).length ||
+      !(cell instanceof HTMLTableCellElement) || cell.colSpan !== 1 || cell.rowSpan !== 1 ||
+      Math.abs(cell.getBoundingClientRect().width / zoom - proof.cellWidth.outer) > 1.2 ||
+      !/^[가-힣0-9· ()]{3,36}$/u.test(label) || !label.includes('·') || proof.fingerprint !== hwpWrapFingerprint(label)) return;
+  const spans = [...p.querySelectorAll<HTMLElement>(labelRuns)];
+  if (!spans.length || spans.map(s => s.textContent).join('') !== label ||
+      spans.some(s => s.style.cssText !== spans[0].style.cssText)) return;
+  const css = getComputedStyle(spans[0]), width = parseFloat(getComputedStyle(p).width), size = parseFloat(css.fontSize);
+  const ratio = Number(spans[0].style.getPropertyValue('--word-character-scale') || '100') / 100;
+  if (!(ratio >= .75 && ratio <= 1 && width > 0 && size >= 6 && size <= 48) ||
+      (p.style.transform || 'scaleX(1)') !== 'scaleX(' + ratio + ')' || familyName(css.fontFamily) !== 'malgun gothic' ||
+      Math.abs(width * ratio - proof.cellWidth.text) > 2 || parseFloat(css.wordSpacing)) return;
+  const probe = document.createElement('span');
+  probe.lang = p.closest<HTMLElement>('[lang]')?.lang || document.documentElement.lang;
+  probe.setAttribute('aria-hidden', 'true');
+  probe.style.cssText = 'position:fixed;top:0;left:-100000px;visibility:hidden;white-space:pre;width:max-content';
+  for (const prop of ['fontFamily', 'fontWeight', 'fontStyle', 'fontSize', 'letterSpacing', 'fontKerning', 'fontFeatureSettings'] as const)
+    probe.style[prop] = css[prop];
+  probe.textContent = label;
+  document.body.append(probe);
+  try {
+    const excess = probe.getBoundingClientRect().width - width;
+    if (!(excess > 0 && excess < size * .06 * label.length)) return;
+    const delta = Math.ceil((excess + .5) * 15 / label.length) / 15;
+    if (delta > size * .065) return;
+    probe.style.letterSpacing = (parseFloat(css.letterSpacing) || 0) - delta + 'px';
+    if (probe.getBoundingClientRect().width <= width) return 'letter-spacing:' + probe.style.letterSpacing;
+  } finally { probe.remove(); }
+}
+
 export function layoutFixedCells(table: HTMLTableElement, missing: ReadonlySet<string>) {
-  for (const p of table.querySelectorAll<HTMLElement>(selector))
-    if (missing.has(familyName(p.style.fontFamily)) && missingFixedCellCandidate(p)) projectFixedCell(p);
+  for (const p of table.querySelectorAll<HTMLElement>(selector)) {
+    if (!missing.has(familyName(p.style.fontFamily))) continue;
+    const tracking = narrowCellTracking(p);
+    if (tracking) {
+      for (const span of p.querySelectorAll<HTMLElement>(labelRuns))
+        span.style.cssText += ';' + tracking;
+    } else if (missingFixedCellCandidate(p)) projectFixedCell(p);
+  }
 }

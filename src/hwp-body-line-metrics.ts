@@ -145,7 +145,8 @@ function storedBodyHeight(paragraph: HTMLElement, line: HwpBodyLine, active = fa
       paragraph.matches('[data-print-paragraph-fragment],[data-paragraph-border-box],[data-word-paragraph-bottom-border]') ||
       paragraph.querySelector('a,[id],mark,u,s,del')) return;
   const source = parseHwpSourceWrap(paragraph.dataset.hwpSourceWrap), text = paragraph.textContent ?? '';
-  if (!source?.bodyWidth || source.fingerprint !== hwpWrapFingerprint(text) ||
+  const bodyWidth = source?.bodyWidth ?? (measured ? source?.authoredBodyLines?.width : undefined);
+  if (!source || !bodyWidth || source.fingerprint !== hwpWrapFingerprint(text) ||
       source.ends.at(-1) !== normalizeHwpWrapText(text).length) return;
   // A fallback can add empty leading to a line with different run sizes.
   // Longer paragraphs need an independent witness for each line pitch.
@@ -156,18 +157,21 @@ function storedBodyHeight(paragraph: HTMLElement, line: HwpBodyLine, active = fa
     if (line.align || Math.abs(pitches[0] - line.base) > .07) return;
   } else if (!grid || grid.pageCut || grid.terminalInk || count < 3 || count > 10 ||
       Math.abs(grid.size - line.font) > .07 || Math.abs(grid.pitch - line.base) > .07 ||
-      Math.abs(grid.width - source.bodyWidth) > .15) return;
+      Math.abs(grid.width - bodyWidth) > .15) return;
   if (paragraphLineOffsets(paragraph).length + 1 !== count) return;
   const box = paragraph.getBoundingClientRect(), style = getComputedStyle(paragraph), scale = documentScale(paragraph);
   const indent = parseFloat(style.textIndent) || 0, height = pair ? pair[0].pitch + pair[1].pitch :
     pitches ? pitches.reduce((a, b) => a + b, 0) : count * line.base;
   const difference = box.height / scale - height;
-  const maxLeadingDifference = uniform || measured ? 2 + 1 / 16 : 1;
+  // Different fallback ascenders can contribute extra leading at each
+  // junction. Accept this only with matching line count, advances and ink.
+  const maxLeadingDifference = measured && grid ? Math.min(2 * (count - 1), line.base / 4) + 1 / 16 :
+    uniform || measured ? 2 + 1 / 16 : 1;
   if (measured && (paragraph.closest('li,td,th,[data-column-count],[data-document-note],[data-document-textbox]') ||
       paragraph.querySelector(viewFurniture) || Math.abs(parseFloat(style.marginLeft) + indent) > .1 || parseFloat(style.marginRight))) return;
   if (measured && grid && (Math.abs(indent + grid.hanging) > .1 || Math.abs(parseFloat(style.fontSize) - grid.size) > .07)) return;
   if (style.textAlign !== 'justify' || style.direction !== 'ltr' || style.writingMode !== 'horizontal-tb' ||
-      style.transform !== 'none' || indent > 0 || Math.abs(box.width / scale - indent - source.bodyWidth) > .15 ||
+      style.transform !== 'none' || indent > 0 || Math.abs(box.width / scale - indent - bodyWidth) > .15 ||
       (active ? Math.abs(difference) > 1 / 64 : difference <= 1 / 64 || difference > maxLeadingDifference)) return;
   const range = document.createRange();
   const walker = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);

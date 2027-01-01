@@ -1,4 +1,4 @@
-import { missingFixedCellCandidate, prepareFixedCellFace, projectFixedCell } from './hwp-fixed-cell-fallback';
+import { narrowCellTracking, missingFixedCellCandidate, prepareFixedCellFace, projectFixedCell } from './hwp-fixed-cell-fallback';
 import { familyName } from './hwp/source-fonts';
 import { editorPaperRects } from './editor-visible-pages';
 import { fitWindowsSplitInk, windowsSplitInkCandidate } from './hwp-cell-ink-layout';
@@ -101,6 +101,13 @@ async function editorAdvances(view: EditorView, cache: WeakMap<ModelNode, Cached
             box.left >= bounds.left - .5 && box.right <= bounds.right + .5 &&
             box.top >= bounds.top - .5 && box.bottom <= bounds.bottom + .5)) {
         append(node, pos + 1, approved.plan, parseFloat(css.marginRight) || 0);
+        return;
+      }
+    }
+    if (missing.has('malgun gothic') && actual.style.textAlign === 'center' && node.childCount === 1 && node.firstChild?.isText) {
+      const style = narrowCellTracking(actual, scale ??= documentScale(stack ?? view.dom));
+      if (style) {
+        append(node, pos + 1, { runs: [{ from: 0, to: node.content.size, style }] }, 0);
         return;
       }
     }

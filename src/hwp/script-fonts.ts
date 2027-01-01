@@ -182,8 +182,10 @@ type ColumnPaintLine = { y: number; h: number; page: number; charStart?: number 
  * conversion already represents certain source space codes in its own form. */
 function preserveHwpMeasuredLineEnds(html: string, text: string, readLines: () => string,
   body?: BodyLineWitness, columnPaint?: readonly ColumnPaintLine[]) {
-  if (text.length > 20000 || /[\u0000-\u001f\uD800-\uDFFF\ufffc]/u.test(text) ||
-      !/^<p\b[^>]*>[\s\S]*<\/p>$/i.test(html) || /<(?!\/?(?:p|span|strong|b|i|em|u)\b)/i.test(html)) return html;
+  const hardPair = !!body?.terminalBodyBottom && body.painted.length === 2 && text.split('\n').length === 2 &&
+    text.indexOf('\n') + 1 === body.painted[1].charStart && (html.match(/<br\b/gi) ?? []).length === 1;
+  if (text.length > 20000 || /[\u0000-\u001f\uD800-\uDFFF\ufffc]/u.test(hardPair ? text.replace('\n', '') : text) ||
+      !/^<p\b[^>]*>[\s\S]*<\/p>$/i.test(html) || /<(?!\/?(?:p|span|strong|b|i|em|u)\b)/i.test(hardPair ? html.replace(/<br\b[^>]*>/i, '') : html)) return html;
   const literal = hwpRunText(html);
   const normalized = normalizeHwpWrapText(literal);
   if (!normalized || normalized !== normalizeHwpWrapText(text) ||
@@ -233,6 +235,7 @@ function preserveHwpMeasuredLineEnds(html: string, text: string, readLines: () =
         lines.every(line => Math.abs(line.baseline - last.baseline) <= .04) &&
         bodyBottom >= body.painted.at(-1)!.y + size - .05 && bodyBottom < body.painted.at(-1)!.y + pitch
         ? { bodyBottom, baseline: last.baseline } : undefined;
+      if (hardPair && (!terminalInk || literal !== text)) return html;
       const witness = { origin: body.origin, width, hanging: body.hanging, size, pitch };
       geometry = singleNative ? { ...earlier, authoredNativeLine: { ...witness,
         top: lines[0].verticalPosition, ascent: lines[0].baseline, typography: singleNative } }

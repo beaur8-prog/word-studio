@@ -22,7 +22,7 @@ import { layoutEditorHwpCenteredBorders } from './hwp-centered-table-borders';
 import { paginateParagraph } from './editor-paragraph-pagination';
 import { paragraphFitBottom } from './paragraph-fit';
 import { editorHwpNoteEnd, type EditorNoteEnd } from './hwp-note-end-editor';
-import { editorLineTopGap, editorSourceBodyEnd } from './hwp-body-end-editor';
+import { editorLineTopGap, editorSourceBodyEnd, hangingPairBottom } from './hwp-body-end-editor';
 import { wholeListItem } from './list-fragments';
 import { canHideEmptyPageLine, hiddenEmptyLineClass } from './page-empty-lines';
 
@@ -466,6 +466,9 @@ export const Pagination = Extension.create({
                     const nativeEmptyLine = hideEmptyLines && hiddenEmptyLines.get(page) === 2;
                     fitHeight -= Math.max(0, paragraph.getBoundingClientRect().bottom -
                       paragraphFitBottom(paragraph, suppressBottomSpacing, nativeEmptyLine)) / scale;
+                    if (suppressBottomSpacing && y + fitHeight > end + .5 && !piece.references?.length &&
+                        paragraph.dataset.hwpSourceWrap?.includes('"terminalInk"') && !reserve(page, []))
+                      fitHeight = hangingPairBottom(paragraph, scale, end - y) ?? fitHeight;
                     if (suppressBottomSpacing && paragraph instanceof HTMLParagraphElement &&
                         paragraph.dataset.hwpSourceWrap?.includes('"noteTerminal"') &&
                         !onPage.has(page) && refs.length === 2 && refs.every(ref => ref.page === page)) {

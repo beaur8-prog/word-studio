@@ -36,6 +36,7 @@ import { layoutWordContextualSpacing } from './word-contextual-spacing';
 import { layoutWordListLabels } from './word-list-labels';
 import { layoutHwpCellLines, matchHwpCellStruts, type HwpPrintCellCache } from './hwp-cell-line-metrics';
 import { layoutHwpAuthoredCellTerminals } from './hwp-authored-cell-terminal';
+import { hangingPairBottom } from './hwp-body-end-editor';
 import { layoutCellCharacterScale, releaseCentredScale } from './cell-character-scale';
 import { layoutHwpInlineTextBoxLines } from './hwp-inline-textbox-print';
 import { hwpFloatingBoxFontFallback, hwpFloatingBoxProofSelector, layoutHwpFloatingTextBoxLines } from './hwp-floating-textbox-print';
@@ -305,6 +306,12 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
       else if (wordLayout.paintHwpCellLines !== false)
         paintedBottom = sourceBodyEndBottom(last, content) ?? sourceForcedBodyEndBottom(last, content) ??
           sourceFootnoteEndBottom(last, content, footnotes);
+    }
+    if (last && paintedBottom === undefined && ordinaryBottom > bodyBottom && !preserveBottomLeading &&
+        last.dataset.hwpSourceWrap?.includes('"terminalInk"')) {
+      const y = last.getBoundingClientRect().top;
+      const fit = hangingPairBottom(last, 1, content.getBoundingClientRect().bottom - y);
+      if (fit !== undefined) paintedBottom = y + fit;
     }
     return !hasDeferredNote(content) && (!last || (paintedBottom ?? ordinaryBottom) <= bodyBottom ||
       tableBorderFits(last, content, bodyBottom))

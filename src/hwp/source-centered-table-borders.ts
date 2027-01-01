@@ -153,35 +153,44 @@ export function sourceCentersContinuedBorders(doc: HwpDocument, section: number,
 function sourceCentersPlainRows(doc: HwpDocument, section: number, paragraph: number, control: number,
   cells: Cell[], byCell: Map<number, Box>, painted: ReadonlyMap<string, HwpPaintedLine[]>) {
   if (!cells.length || !cells.every(c => !c.isHeader && c.rowSpan === 1 && c.colSpan === 1 &&
-      c.borderTop.type === 1 && c.borderBottom.type === 1 && c.paddingTop > 0 && c.paddingBottom > 0)) return false;
-  const rows = new Map<number, { y: number; height: number; tight: boolean }>();
+      [1, 8].includes(c.borderTop.type) && [1, 8].includes(c.borderBottom.type) && c.paddingTop > 0 && c.paddingBottom > 0)) return false;
+  const rows = new Map<number, { y: number; height: number; tight: boolean; stored: boolean }>();
   for (const cell of cells) {
     const box = byCell.get(cell.index);
     if (!box || box.row !== cell.row || !(box.h > 0) || cell.height / 75 > box.h + sourceCellBoundsTolerance) return false;
-    const row = rows.get(cell.row) ?? { y: box.y, height: box.h, tight: false };
+    const row = rows.get(cell.row) ?? { y: box.y, height: box.h, tight: false, stored: false };
     if (Math.abs(row.y - box.y) > sourceCellBoundsTolerance || Math.abs(row.height - box.h) > sourceCellBoundsTolerance) return false;
     const count = doc.getCellParagraphCount(section, paragraph, control, cell.index);
-    if (!count) return false;
+    if (!count || count > 128) return false;
     let start = Infinity, end = -Infinity;
     for (let index = 0; index < count; index++) {
       const path = JSON.stringify([{ controlIndex: control, cellIndex: cell.index, cellParaIndex: index }]);
       const { stored, controlCount, lines } = JSON.parse(doc.getParagraphLineMetrics(section, paragraph, path));
-      if (!stored || controlCount || lines?.length !== 1) return false;
+      if (!stored || controlCount || !lines?.length || lines.length > 32) return false;
       const ink = painted.get(`${section}:${paragraph}:${control}:${cell.index}:${index}`);
       if (!ink?.length && !doc.getTextInCellByPath(section, paragraph, path, 0, 0xffffffff).trim()) continue;
-      if (ink?.length !== 1 || ink[0].page !== box.pageIndex || !(ink[0].h > 0) ||
-          Math.abs(lines[0].textHeight - ink[0].h) > sourceCellBoundsTolerance) return false;
-      start = Math.min(start, ink[0].y);
-      end = Math.max(end, ink[0].y + ink[0].h);
+      if (!ink || ink.length !== lines.length) return false;
+      for (const [i, line] of ink.entries()) {
+        if (line.page !== box.pageIndex || !(line.h > 0) ||
+            Math.abs(lines[i].textHeight - line.h) > sourceCellBoundsTolerance ||
+            i && (lines[i].textStart !== line.charStart ||
+              Math.abs(line.y - ink[0].y - (lines[i].verticalPosition - lines[0].verticalPosition)) > sourceCellBoundsTolerance)) return false;
+        start = Math.min(start, line.y);
+        end = Math.max(end, line.y + line.h);
+      }
     }
     const top = start - box.y - cell.paddingTop / 75;
     const bottom = box.y + box.h - end - cell.paddingBottom / 75;
     if (top < -sourceCellBoundsTolerance || bottom < -sourceCellBoundsTolerance) return false;
     row.tight ||= Math.abs(top) <= sourceCellBoundsTolerance && Math.abs(bottom) <= sourceCellBoundsTolerance;
+    row.stored ||= Math.abs(cell.height / 75 - box.h) <= sourceCellBoundsTolerance;
     rows.set(cell.row, row);
   }
   const ordered = [...rows.entries()].sort(([a], [b]) => a - b);
-  return ordered.length >= 2 && ordered.every(([index, row], i) => index === i && row.tight &&
+  // A title or closing row can have a larger explicit minimum. Never
+  // infer the border model from rows whose line heights leave slack.
+  return ordered.filter(([, row]) => row.tight).length >= 2 &&
+    ordered.every(([index, row], i) => index === i && (row.tight || row.stored) &&
     (!i || Math.abs(ordered[i-1][1].y + ordered[i-1][1].height - row.y) <= sourceCellBoundsTolerance));
 }
 

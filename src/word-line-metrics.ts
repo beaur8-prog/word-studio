@@ -119,6 +119,18 @@ export function wordLineHeight(paragraph: HTMLElement, plainBody = false, refere
   // Then measure text with its own resolved run font, never with an ancestor's
   // font that may not support those glyphs (e.g. a smaller CJK run in Latin text).
   const style = getComputedStyle(paragraph);
+  // A top-aligned inline illustration already grows its line box. In
+  // a table applying an estimated "normal" CJK line to the whole paragraph
+  // can add leading above every image again on each DOCX reopen. Respect
+  // the stored minimum when it accommodates all the text beside the image.
+  if (rule === 'atLeast' && paragraph.dataset.wordTextAlignment === 'top' && /(?:pt|px)$/.test(source) &&
+      paragraph.closest('td,th') && paragraph.querySelector('img[data-inline-image]:not([data-image-floating])') &&
+      !paragraph.querySelector('sup,sub,[data-docx-tab],[data-note-reference],[data-image-floating]')) {
+    const minimum = value * (source.endsWith('pt') ? 4 / 3 : 1);
+    const textFits = !paragraph.textContent?.trim() || minimum >= parseFloat(style.fontSize) &&
+      [...paragraph.querySelectorAll('span,strong,b,i,em')].every(run => parseFloat(getComputedStyle(run).fontSize) <= minimum);
+    if (textFits) return minimum;
+  }
   if (rule === 'auto') {
     const native = nativeWordAutoHeight(paragraph, style);
     if (native !== null) return native * value;

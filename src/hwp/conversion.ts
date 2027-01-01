@@ -2213,6 +2213,26 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
             }
           }
         }
+        // A fallback can widen punctuation in a short centred label. Keep
+        // one-line evidence only if the stored and painted line agree.
+        if (char.fontFamily === '맑은 고딕' && outer && outer <= 240 && c.rowSpan === 1 && c.colSpan === 1 &&
+            final && !tag.includes(hwpSourceWrapAttribute) && !c.textDirection &&
+            properties.alignment === 'center' && !properties.indent && !properties.marginLeft && !properties.marginRight &&
+            paintedCount === 1 && fitCount === 1 && !pitches.has('cross-page:' + key) &&
+            text.includes('·') && !/<(?:a|img|svg|br|sup|sub|table)\b/i.test(text)) {
+          const label = hwpRunText(text), available = outer - px(c.paddingLeft + c.paddingRight);
+          if (available > 8 && available <= outer && /^[가-힣\d· ()]{3,36}$/u.test(label) && /[가-힣]/.test(label)) {
+            const address = JSON.stringify([{ controlIndex: control, cellIndex: index, cellParaIndex: cellParagraph - 1 }]);
+            const original = JSON.parse(doc.getParagraphLineMetrics(section, para, address));
+            const ink = splitCellLines.get(key);
+            if (original.stored && !original.controlCount && original.lines?.length === 1 && ink?.length === 1 &&
+                Math.abs(original.lines[0].width - available) < sourceCellBoundsTolerance) {
+              const shape = { fingerprint: hwpWrapFingerprint(label), ends: [normalizeHwpWrapText(label).length],
+                cellWidth: { outer, text: Math.round(available * 1000) / 1000 } };
+              tag = tag.replace(/>$/, ' ' + hwpSourceWrapAttribute + '="' + escape(JSON.stringify(shape)) + '">');
+            }
+          }
+        }
         // A small centred label can have an unscaled separator between
         // two compressed runs. Preserve the witness for just this line.
         if (outer && outer <= 256 && c.rowSpan === 1 && c.colSpan === 1 && cellParagraph === 1 && final &&
@@ -3596,7 +3616,9 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
           ? nativeLineTypography(doc, section, para, textLength) : undefined;
         if (painted.length >= 2 || nativeSingle) {
           const terminalBodyBottom = !continuedBody && !hangingList && painted.length >= 2 && !properties.marginRight && columnCount === 1 &&
-            !noteStory && para + 1 < paragraphCount && pitches.get(`page:${section}:${para + 1}`) === wrapPage + 1
+            !noteStory && para + 1 < paragraphCount && (pitches.get(`page:${section}:${para + 1}`) === wrapPage + 1 ||
+              painted.length === 2 && text.includes('\n') && next?.ctrlId === 'tbl' &&
+              controlPosition(section, para + 1, next.controlIndex)?.page === wrapPage + 1)
             ? JSON.parse(doc.getPageInfo(wrapPage)).footerArea?.y : undefined;
           const witnessed = preserveHwpBodyLineEnds(whole, text, () => doc.getParagraphLineMetrics(section, para, '[]'), {
             origin: { page: wrapPage + 1, x: bodyX, y: wrapY }, hanging: -properties.indent, painted, tailRightMargin, nativeSingle, terminalBodyBottom, continuedBody, pageCut,

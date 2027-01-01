@@ -1,6 +1,6 @@
 import { parseHwpBodyLine } from './hwp-body-line';
-import { measuredHwpLineInk } from './hwp-line-ink';
-import { hwpWrapFingerprint, parseHwpSourceWrap } from './hwp-text-advances';
+import { measuredHwpInkLines, measuredHwpLineInk } from './hwp-line-ink';
+import { hwpWrapFingerprint, normalizeHwpWrapText, parseHwpSourceWrap } from './hwp-text-advances';
 
 // An automatic move normally places the first baseline at the top margin.
 // Keep a separate HWP paragraph space only when both source coordinates
@@ -32,13 +32,16 @@ function ordinaryLine(paragraph: HTMLParagraphElement) {
     !paragraph.querySelector(unsupported);
 }
 
-function relativeRunBoxes(paragraph: HTMLParagraphElement, scale: number, shift = 0) {
+function relativeRunBoxes(paragraph: HTMLParagraphElement, scale: number, shift = 0, visible = false) {
   const frame = paragraph.getBoundingClientRect(), range = document.createRange();
   const walker = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT), boxes: number[][] = [];
   while (walker.nextNode()) {
     const text = walker.currentNode as Text;
     if (!text.data.trim()) continue;
-    range.selectNodeContents(text);
+    if (visible) {
+      range.setStart(text, text.data.length - text.data.trimStart().length);
+      range.setEnd(text, text.data.trimEnd().length);
+    } else range.selectNodeContents(text);
     const rects = [...range.getClientRects()].filter(box => box.width > 0 && box.height > 0);
     if (rects.length !== 1) return;
     const [box] = rects;
@@ -59,6 +62,56 @@ function cloneLine(paragraph: HTMLParagraphElement, host: HTMLElement) {
   clone.lang = paragraph.closest<HTMLElement>('[lang]')?.lang || document.documentElement.lang;
   host.append(clone);
   return clone;
+}
+
+/** A hard line break in a two-line hanging paragraph does not require
+ * trailing leading after the second line. Test actual painted glyphs, not
+ * the paragraph's nominal height. No inline content is removed or scaled. */
+export function hangingPairBottom(p: HTMLElement, scale: number, room: number) {
+  if (!(p instanceof HTMLParagraphElement) || !p.dataset.hwpSourceWrap?.includes('"terminalInk"') ||
+      !(scale > 0 && room > 0) || !p.querySelector('br:not(.ProseMirror-trailingBreak)') ||
+      p.closest('td,th,li,[data-document-note],[data-column-count],[data-document-textbox]') ||
+      p.matches('[data-print-paragraph-fragment],[data-paragraph-border-box],[data-word-paragraph-bottom-border]') ||
+      p.querySelector(':not(span,strong,b,i,em,br),[data-docx-tab],[data-document-field],[data-note-reference],[data-word-overlap]')) return;
+  const proof = parseHwpSourceWrap(p.dataset.hwpSourceWrap), pair = proof?.authoredBodyLines;
+  if (!pair?.terminalInk || !proof || proof.ends.length !== 2 || pair.pageCut || pair.alignment ||
+      !(room >= pair.pitch + pair.size - .2 && room < 2 * pair.pitch)) return;
+  const css = getComputedStyle(p);
+  if (css.textAlign !== 'justify' || css.direction !== 'ltr' || css.writingMode !== 'horizontal-tb' ||
+      css.transform !== 'none' || css.textShadow !== 'none' || css.backgroundColor !== 'rgba(0, 0, 0, 0)' ||
+      parseFloat(css.borderTopWidth) || parseFloat(css.borderBottomWidth) || parseFloat(css.marginRight) ||
+      Math.abs(parseFloat(css.fontSize) - pair.size) > .08 || Math.abs(parseFloat(css.lineHeight) - pair.pitch) > .12 ||
+      Math.abs(parseFloat(css.textIndent) + pair.hanging) > .15 ||
+      Math.abs(parseFloat(css.marginLeft) - pair.hanging) > .15 ||
+      Math.abs(parseFloat(css.width) + pair.hanging - pair.width) > .2) return;
+  const host = document.createElement('div');
+  host.className = p.closest('.tiptap') ? 'tiptap' : 'print-content';
+  host.style.cssText = 'position:fixed;left:-100000px;top:0;width:max-content;height:auto;visibility:hidden;pointer-events:none';
+  document.body.append(host);
+  try {
+    const copy = cloneLine(p, host);
+    const gaps = copy.querySelectorAll('.pagination-gap.ProseMirror-widget,.pagination-cell-gap.ProseMirror-widget');
+    for (const gap of gaps) gap.remove();
+    if (copy.querySelectorAll('br').length !== 1 || copy.querySelector('[data-flow-widget]')) return;
+    const br = copy.querySelector('br')!;
+    const range = document.createRange();
+    range.selectNodeContents(copy); range.setEndBefore(br);
+    const first = range.toString();
+    const text = first + '\n' + copy.textContent!.slice(first.length);
+    if (hwpWrapFingerprint(text) !== proof.fingerprint ||
+        normalizeHwpWrapText(first).length !== proof.ends[0] || normalizeHwpWrapText(text).length !== proof.ends[1]) return;
+    const box = copy.getBoundingClientRect();
+    if (Math.abs(box.height - 2 * pair.pitch) > .25 ||
+        Math.abs(box.width - p.getBoundingClientRect().width / scale) > .1) return;
+    const current = relativeRunBoxes(p, scale, 0, true), comparison = relativeRunBoxes(copy, 1, 0, true);
+    if (!current || !comparison || current.length !== comparison.length ||
+        comparison.some((run, i) => run.some((x, j) => !(gaps.length && j === 1) && Math.abs(x - current[i][j]) > .1))) return;
+    const lines = measuredHwpInkLines(copy, 1, pair.size, true);
+    if (lines?.length !== 2 || lines[0].top < box.top || lines[1].top < lines[0].bottom ||
+        Math.abs(lines[1].baseline - lines[0].baseline - pair.pitch) > .2) return;
+    const bottom = lines[1].bottom - box.top;
+    if (bottom <= room) return bottom;
+  } finally { host.remove(); }
 }
 
 function provenInk(paragraph: HTMLParagraphElement, clone: HTMLParagraphElement, scale: number, maxFont: number) {

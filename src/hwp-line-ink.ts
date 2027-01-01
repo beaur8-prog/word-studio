@@ -22,8 +22,8 @@ export function measuredHwpLineInk(line: HTMLElement, scale: number, maxFont: nu
 
 /** Each text node must already fit one visual line. Callers can temporarily
  * split nodes at natural boundaries without changing the authored paragraph. */
-export function measuredHwpInkLines(paragraph: HTMLElement, scale: number, maxFont: number) {
-  return inkLines(paragraph, scale, maxFont, false, false);
+export function measuredHwpInkLines(paragraph: HTMLElement, scale: number, maxFont: number, hardBreaks = false) {
+  return inkLines(paragraph, scale, maxFont, hardBreaks, false, hardBreaks);
 }
 
 /** Measure the visible contours of natural lines without changing their layout. */

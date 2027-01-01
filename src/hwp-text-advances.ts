@@ -167,7 +167,8 @@ export function parseHwpSourceWrap(value: unknown): HwpSourceWrap | undefined {
       if (singleBodyFallback !== undefined && (singleBodyFallback !== true || source.ends.length !== 1 ||
           !origin || bodyWidth === undefined || cellWidth || columnWidth !== undefined || source.ends[0] < 12 || source.ends[0] > 160)) return;
       if (!singleBodyFallback && !authoredNativeLine && !authoredPageHead && !forcedBodyEnd && !inlineTextBox && !floatingBox && source.ends.length === 1 && (!cellWidth || origin !== undefined || bodyWidth !== undefined ||
-          source.ends[0] < 2 || source.ends[0] > (scaleRun || authoredCellFace || cellWidthFallback ? 160 : singleCellLine || scaledCellLine ? 40 : 12))) return;
+          source.ends[0] < 2 || source.ends[0] > (scaleRun || authoredCellFace || cellWidthFallback ? 160 : singleCellLine || scaledCellLine ? 40 :
+            cellWidth.outer <= 240 && Object.keys(source).length === 3 ? 36 : 12))) return;
       if (origin !== undefined && !validOrigin(origin)) return;
       if (cellWidth !== undefined && (!cellWidth || !Number.isFinite(cellWidth.outer) || !Number.isFinite(cellWidth.text) ||
           cellWidth.text <= 0 || cellWidth.text > cellWidth.outer || cellWidth.outer > 10000)) return;
