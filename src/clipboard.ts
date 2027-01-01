@@ -90,12 +90,7 @@ export async function pasteClipboard(editor: Editor, notify: (message: string) =
   synchronizeTextSelection(editor);
   editor.view.focus();
   const shortcut = /Mac/i.test(navigator.platform) ? '⌘V' : 'Ctrl+V';
-  if (window.wordDesktop?.paste) {
-    try { await window.wordDesktop.paste(); }
-    catch { notify(`문서에서 ${shortcut}로 붙여넣으세요.`); }
-    return;
-  }
-
+  const nativePaste = window.wordDesktop?.paste;
   const { doc, selection } = editor.state;
   const root = editor.view.dom;
   pendingReads.get(editor)?.abort();
@@ -121,7 +116,35 @@ export async function pasteClipboard(editor: Editor, notify: (message: string) =
   }, guard);
   for (const event of ['pointerdown', 'compositionstart', 'beforeinput'])
     root.addEventListener(event, cancel, guard);
+  const current = () => !editor.isDestroyed && pendingReads.get(editor) === request;
+  const validTarget = () => {
+    if (!current()) return false;
+    if (!request.signal.aborted) synchronizeTextSelection(editor);
+    return !request.signal.aborted && editor.isEditable && !editor.view.composing &&
+      editor.state.doc === doc && editor.state.selection.eq(selection);
+  };
+  const retry = () => { if (current()) notify('삽입 위치나 편집 상태가 바뀌었습니다. 다시 붙여넣으세요.'); };
   try {
+    if (nativePaste) {
+      // Electron delivers a paste event to the currently focused element.
+      // Keep the check alive even after cancellation, since focus may have
+      // moved to another field while the command crossed the process boundary.
+      let received = false;
+      const intercept = (event: ClipboardEvent) => {
+        received = true;
+        if (event.target instanceof Node && root.contains(event.target) && validTarget()) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        retry();
+      };
+      root.ownerDocument.addEventListener('paste', intercept, true);
+      try {
+        await nativePaste();
+        // Chromium may dispatch the event just after the IPC acknowledgement.
+        if (!received) await new Promise(resolve => setTimeout(resolve, 0));
+      } finally { root.ownerDocument.removeEventListener('paste', intercept, true); }
+      return;
+    }
     let html = '', text = '';
     if (navigator.clipboard.read) {
       const items = await navigator.clipboard.read();
@@ -132,18 +155,12 @@ export async function pasteClipboard(editor: Editor, notify: (message: string) =
       if (!html && item?.types.includes('text/plain')) text = await (await item.getType('text/plain')).text();
     } else text = await navigator.clipboard.readText();
 
-    if (editor.isDestroyed || pendingReads.get(editor) !== request) return;
-    if (!request.signal.aborted) synchronizeTextSelection(editor);
-    if (request.signal.aborted || !editor.isEditable || editor.view.composing ||
-        editor.state.doc !== doc || !editor.state.selection.eq(selection)) {
-      notify('삽입 위치나 편집 상태가 바뀌었습니다. 다시 붙여넣으세요.');
-      return;
-    }
+    if (!validTarget()) return retry();
     if (html) editor.view.pasteHTML(clipboardHtml(html));
     else if (text) editor.view.pasteText(text);
     else notify('클립보드에 붙여넣을 글이나 표가 없습니다.');
   } catch (error) {
-    if (!editor.isDestroyed && pendingReads.get(editor) === request) notify(error instanceof Error &&
+    if (current()) notify(error instanceof Error &&
       error.message.startsWith('붙여넣을 표') ? error.message : `문서에서 ${shortcut}로 붙여넣으세요.`);
   } finally {
     if (pendingReads.get(editor) === request) pendingReads.delete(editor);

@@ -218,3 +218,78 @@ test('Word table copy sends quoted TSV with the rich HTML and preserves ordinary
   });
   expect(plain).toBe('첫 문단\n\n둘째 문단');
 });
+
+test('a desktop paste command cannot overwrite a later selection or another field', async ({ page }) => {
+  await page.goto('/');
+  const outcome = await page.locator('.document-stack .tiptap').evaluate(async node => {
+    const { pasteClipboard } = await import('/src/clipboard.ts');
+    const editor = (node as HTMLElement & { editor: import('@tiptap/core').Editor }).editor;
+    const notices: string[] = [];
+    const deliver = (value: string) => {
+      const data = new DataTransfer();
+      data.setData('text/plain', value);
+      return document.activeElement!.dispatchEvent(new ClipboardEvent('paste', {
+        clipboardData: data, bubbles: true, cancelable: true,
+      }));
+    };
+    const paste = () => pasteClipboard(editor, note => notices.push(note));
+    editor.commands.setContent('<p>원래 문서</p>');
+    editor.commands.setTextSelection(6);
+    editor.view.focus();
+    let release!: () => void;
+    const previous = window.wordDesktop;
+    try {
+      // The native bridge sends a paste event, never the clipboard contents.
+      window.wordDesktop = { paste: () => new Promise<void>(resolve => { release = resolve; }) } as typeof previous;
+      const first = paste();
+      editor.commands.selectAll();
+      deliver('이전 요청');
+      release();
+      await first;
+      const kept = editor.getText();
+      editor.commands.setTextSelection(6);
+      const second = paste();
+      const field = document.createElement('input');
+      document.body.append(field);
+      field.focus();
+      const forwarded = deliver('다른 입력란');
+      release();
+      await second;
+      field.remove();
+      editor.view.focus();
+      editor.commands.setTextSelection(6);
+      window.wordDesktop!.paste = async () => { setTimeout(() => deliver(' 정상'), 0); };
+      await paste();
+      const accepted = editor.getText();
+      editor.commands.undo();
+      const undone = editor.getText();
+      editor.commands.setTextSelection(6);
+      deliver(' 직접');
+      return { kept, forwarded, accepted, undone, direct: editor.getText(), notices };
+    } finally { window.wordDesktop = previous; }
+  });
+  expect(outcome.kept).toBe('원래 문서');
+  expect(outcome.forwarded).toBe(false);
+  expect(outcome.accepted).toBe('원래 문서 정상');
+  expect(outcome.undone).toBe('원래 문서');
+  expect(outcome.direct).toBe('원래 문서 직접');
+  expect(outcome.notices).toHaveLength(2);
+});
+
+test('typing, paste and more typing in one task remain three reversible edits', async ({ page }) => {
+  await page.goto('/');
+  const states = await page.locator('.document-stack .tiptap').evaluate(node => {
+    const editor = (node as HTMLElement & { editor: import('@tiptap/core').Editor }).editor;
+    editor.view.focus();
+    editor.commands.insertContent('처음');
+    const data = new DataTransfer();
+    data.setData('text/plain', '중간');
+    node.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    editor.commands.insertContent('끝');
+    const steps = [editor.getText()];
+    for (let i = 0; i < 3; i++) { editor.commands.undo(); steps.push(editor.getText()); }
+    for (let i = 0; i < 3; i++) { editor.commands.redo(); steps.push(editor.getText()); }
+    return steps;
+  });
+  expect(states).toEqual(['처음중간끝', '처음중간', '처음', '', '처음', '처음중간', '처음중간끝']);
+});

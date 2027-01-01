@@ -29,6 +29,16 @@ export const DocumentHistory = Extension.create({
   name: 'documentHistory',
   addProseMirrorPlugins: () => [new Plugin<Metadata | undefined>({
     key: documentMetadata,
+    // Pasting is one command even when the user types directly on either
+    // side of it within the history delay. Keep the editor's original paste
+    // transaction, including the selection and clipboard metadata.
+    filterTransaction(tr) {
+      if (tr.getMeta('paste')) closeHistory(tr);
+      return true;
+    },
+    appendTransaction(transactions, _previous, state) {
+      return transactions.some(tr => tr.getMeta('paste')) ? closeHistory(state.tr) : null;
+    },
     state: {
       init: () => undefined,
       apply(tr, previous) {
