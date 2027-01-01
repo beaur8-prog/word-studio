@@ -42,6 +42,7 @@ import { refitMixedCellLines } from './hwp/fit-mixed-cell-lines';
 import { restoreHwpWordTracking } from './hwp-word-cell-tracking';
 import { restoreHwpGridInsets } from './hwp-word-grid-insets';
 import { hwpSourceSpacesAttribute, hwpSourceSpacesNamespace, hwpSourceWrapAttribute, parseHwpSourceWrap } from './hwp-text-advances';
+import { parseFlowGrid } from './hwp-flow-grid';
 import { parseColumnLines } from './hwp-column-lines';
 import { encodeHwpBodyLine, hwpBodyLineNamespace, parseHwpBodyLine } from './hwp-body-line';
 const parse = (text: string) => new DOMParser().parseFromString(text, 'application/xml');
@@ -462,6 +463,8 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
             const inlineTop = hwpInlineTableTop(sourceTable.getAttributeNS(paragraphTableNamespace, 'inlineOuterTop'));
             if (!stored && !floating && inlineTop !== undefined && !table.closest('td,th'))
               table.setAttribute(hwpInlineTableTopAttribute, String(inlineTop));
+            const flowGrid=sourceTable.getAttributeNS(paragraphTableNamespace,'flowGrid');
+            if (!table.closest('td,th') && parseFlowGrid(flowGrid)) table.dataset.hwpFlowGrid=flowGrid!;
             const columnLines=sourceTable.getAttributeNS(paragraphTableNamespace,'columnLines');
             if(!table.closest('td,th') && parseColumnLines(columnLines)?.[3]) table.dataset.hwpColumnLines=columnLines!;
             const inlineBottom = hwpInlineTableBottom(sourceTable.getAttributeNS(paragraphTableNamespace, 'inlineOuterBottom'));

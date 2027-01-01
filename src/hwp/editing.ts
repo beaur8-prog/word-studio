@@ -1077,6 +1077,7 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
       [box.dataset.documentTextbox, box.getAttribute(nativeBoxAnchor)] as const);
     const tableProofs = [...root.querySelectorAll<HTMLTableElement>('table')].map(table => ({
       anchor: table.hasAttribute(nativeContinuedTableAttribute) ? table.dataset.tableAnchor : undefined,
+      flow: table.dataset.exportFlowGrid ? table.dataset.hwpTableContinuation || table.dataset.hwpFlowGrid : undefined,
       source: table.hasAttribute(nativeOverhangOriginAttribute) ? table.dataset.hwpTableContinuation : undefined,
     }));
     const compactRows = root.querySelector(`tr[${hwpNativeCompactRowAttribute}]`)
@@ -1094,7 +1095,8 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
     }
     const tables = root.querySelectorAll<HTMLTableElement>('table');
     if (tables.length === tableProofs.length) tables.forEach((table, index) => {
-      const { anchor, source } = tableProofs[index];
+      const { anchor, source, flow } = tableProofs[index];
+      if (flow && (table.dataset.hwpTableContinuation || table.dataset.hwpFlowGrid) === flow) table.dataset.exportFlowGrid = 'true';
       if (anchor && table.dataset.tableAnchor === anchor) table.setAttribute(nativeContinuedTableAttribute, '');
       if (source && table.dataset.hwpTableContinuation === source) table.setAttribute(nativeOverhangOriginAttribute, 'true');
     });

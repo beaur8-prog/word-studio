@@ -89,7 +89,8 @@ function tables(html: string) {
           (stack.length > 0 || /data-hwp-inline-table-(?:top|bottom)=/.test(tag)) &&
           /margin-bottom:\s*[\d.]+px/.test(tag),
         left: anchor?Math.round(anchor.x*75):pixels('margin-left'), bottom: anchor?Math.round(anchor.bottom*75):pixels('margin-bottom'),
-        skip: (!!raw&&!anchor) || /data-hwp-(?:inline-table|table-continuation|centered-borders|native-grid)/.test(tag) };
+        skip: (!!raw&&!anchor) || /data-hwp-(?:inline-table|centered-borders|native-grid)/.test(tag) ||
+          tag.includes('data-hwp-table-continuation=') && !tag.includes('data-export-flow-grid=') };
       grids.push(grid); stack.push(grid);
     } else {
       const grid = stack.at(-1);
@@ -276,9 +277,15 @@ export function captureNativeTables() {
     capture(table: HTMLTableElement) {
       if (table.closest('td,th,[data-column-count],[data-document-textbox]') ||
           (table.hasAttribute('data-table-anchor') && !flowAnchor(table.dataset.tableAnchor)) ||
-          table.matches('[data-hwp-table-continuation],[data-hwp-inline-table-top],[data-hwp-native-grid]') ||
+          table.matches('[data-hwp-inline-table-top],[data-hwp-native-grid]') ||
           table.querySelector('[data-image-floating],[data-note-reference],[data-section-page],[data-page-break]')) return;
       const copy = table.cloneNode(true) as HTMLTableElement;
+      // The measurements belong to the whole grid. Do not clone them into
+      // every page or attach them to a copy of the repeating header.
+      if (copy.dataset.hwpFlowGrid || copy.dataset.hwpTableContinuation) {
+        copy.dataset.exportFlowGrid = 'true';
+        delete table.dataset.hwpFlowGrid;
+      }
       table.dataset.exportGrid = String(snapshots.length);
       snapshots.push(copy);
       // Identify an automatically sized, splittable body row before the

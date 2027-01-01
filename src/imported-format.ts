@@ -17,6 +17,7 @@ import { paragraphTextAlignment } from './paragraph-text-alignment';
 import { parseWordParagraphBottomBorder } from './word-paragraph-border';
 import { paragraphBorderBoxAttribute, parseParagraphBorderBox } from './paragraph-border-box';
 import { parseWordReflection, wordParagraphReflectionAttribute } from './word-reflection';
+import { flowGridFormat } from './hwp-flow-grid';
 import { columnLinesFormat } from './hwp-column-lines';
 import { hwpSourceSpacesAttribute, hwpSourceWrapAttribute, parseHwpSourceWrap } from './hwp-text-advances';
 import { characterScaleProperty, parseCharacterScale } from './character-scale';
@@ -252,6 +253,7 @@ export const ImportedFormat = Extension.create({
           },
           renderHTML: (a: Record<string, unknown>) => parseHwpRelatedTableLayout(a.hwpRelatedTableLayout)
             ? { [hwpRelatedTableLayoutAttribute]: a.hwpRelatedTableLayout } : {} },
+        hwpFlowGrid: flowGridFormat,
         hwpTableContinuation: { default: null,
           parseHTML: (el: HTMLElement) => parseHwpTableContinuation(el.dataset.hwpTableContinuation) ? el.dataset.hwpTableContinuation : null,
           renderHTML: (a: Record<string, unknown>) => parseHwpTableContinuation(a.hwpTableContinuation)

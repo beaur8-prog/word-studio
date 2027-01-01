@@ -117,6 +117,7 @@ import { projectedHwpCellTop } from './hwp-cell-top-leading';
 import { projectedHwpQuestionSpacing } from './hwp-question-pair';
 import { cellTablePosition } from './cell-table-position';
 import { tableAnchor, tableWrapFits } from './table-anchor';
+import { parseFlowGrid } from './hwp-flow-grid';
 import { parseColumnLines } from './hwp-column-lines';
 import { hwpInlineTableBottom, hwpInlineTableTop, hwpKeptTablePage, hwpTableTopGap } from './table-anchor-data';
 import { encodeHwpBodyLine, hwpBodyEmptyLine, hwpBodyTextLine, hwpBodyFallback, type HwpBodyLine } from './hwp-body-line';
@@ -369,7 +370,9 @@ export function validateDocument(input: unknown): StudioDocument {
           )
         )
           fail("본문 속성 형식이 올바르지 않습니다.");
-        if (typeof attr === "string" && key !== "src" && key !== "hwpCellRasterFill" && attr.length > ((type === 'sectionBreak' || type === 'sectionContent') && key === 'page' ? MAX_FILE_BYTES : 10000))
+        const maxAttribute = (type === 'sectionBreak' || type === 'sectionContent') && key === 'page'
+          ? MAX_FILE_BYTES : key === 'hwpFlowGrid' || key === 'hwpColumnLines' ? 65535 : 10000;
+        if (typeof attr === "string" && key !== "src" && key !== "hwpCellRasterFill" && attr.length > maxAttribute)
           fail("본문 속성이 너무 깁니다.");
         if (typeof attr === "number" && !Number.isFinite(attr))
           fail("본문 수치 속성이 올바르지 않습니다.");
@@ -427,6 +430,8 @@ export function validateDocument(input: unknown): StudioDocument {
       fail('한글 중첩 표의 조판 정보가 올바르지 않습니다.');
     if (attrs?.hwpRelatedTableLayout != null && (type !== 'table' || !parseHwpRelatedTableLayout(attrs.hwpRelatedTableLayout)))
       fail('한글 표와 인라인 표의 연속 조판 정보가 올바르지 않습니다.');
+    if (attrs?.hwpFlowGrid != null && (type !== 'table' || !parseFlowGrid(attrs.hwpFlowGrid)))
+      throw new Error('올바르지 않은 한글 표 줄 정보입니다.');
     if (attrs?.hwpTableContinuation != null && (type !== 'table' || !parseHwpTableContinuation(attrs.hwpTableContinuation)))
       fail('한글 표의 이어지는 조각 정보가 올바르지 않습니다.');
     if (attrs?.hwpHeaderEdge != null && (type !== 'table' || typeof attrs.hwpHeaderEdge !== 'boolean'))
@@ -2105,7 +2110,8 @@ export async function exportDocx(document: StudioDocument, { interactive = false
           !anchor && !nestedPosition && parseHwpNativeGrid(node.attrs?.hwpNativeGrid) ? node.attrs?.hwpNativeGrid : undefined,
           !anchor && !nestedPosition ? hwpInlineTableBottom(node.attrs?.hwpInlineTableBottom) : undefined, measured,
           !!paragraphAnchor && !nestedPosition && !!repeated && node.attrs?.hwpCenteredBorders === 'continuation' && node.attrs.hwpHeaderEdge === true,
-          !nestedPosition && parseColumnLines(node.attrs?.hwpColumnLines)?.[3] ? node.attrs?.hwpColumnLines : undefined);
+          !nestedPosition && parseColumnLines(node.attrs?.hwpColumnLines)?.[3] ? node.attrs?.hwpColumnLines : undefined,
+          !nestedPosition && parseFlowGrid(node.attrs?.hwpFlowGrid) ? node.attrs?.hwpFlowGrid : undefined);
         // Missing imported CSS uses the editor's 18px table gap. Furniture
         // and note tables have a zero default, passed through nested blocks.
         tableSpacing.set(table, anchor ? 0 : Math.max(0, cssPoints(node.attrs?.tableSpacing) ?? (context.tableGap ?? 18) * .75) * 4 / 3);

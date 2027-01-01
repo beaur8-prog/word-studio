@@ -1,0 +1,159 @@
+import { deflateSync, inflateSync, strFromU8, strToU8 } from 'fflate';
+import { validParagraphLines, type ParagraphLines } from './hwp-column-lines';
+
+// The native writer needs the original cell line starts, not the print
+// fragments with duplicated headers. Only measurements and text hashes
+// travel with the table. Never store source documents, runs or markup.
+export const flowGridAttribute = 'data-hwp-flow-grid';
+export type FlowTable = [
+  rows: number,
+  columns: number,
+  width: number,
+  height: number,
+  outerLeft: number,
+  outerRight: number,
+  outerTop: number,
+  outerBottom: number,
+  innerLeft: number,
+  innerRight: number,
+  innerTop: number,
+  innerBottom: number,
+  x: number,
+  y: number,
+];
+export type FlowCell = [
+  row: number,
+  column: number,
+  rows: number,
+  columns: number,
+  width: number,
+  height: number,
+  left: number,
+  right: number,
+  top: number,
+  bottom: number,
+  custom: number,
+];
+export type FlowParagraph = [metrics: ParagraphLines, before: number, after: number];
+export type FlowGrid = [
+  bodyWidth: number,
+  bodyHeight: number,
+  carrier: ParagraphLines,
+  tables: FlowTable[],
+  cells: FlowCell[],
+  paragraphs: FlowParagraph[],
+  breaks: [row: number, column: number, from: number, to: number][],
+];
+
+const maxLength = 512 * 1024;
+const int = (v: unknown, low = 0, high = 32767) =>
+  typeof v === 'number' && Number.isSafeInteger(v) && v >= low && v <= high;
+const count = (v: unknown, limit: number) => Array.isArray(v) && v.length > 0 && v.length <= limit;
+const size = (n: unknown) => int(n, 1, 400000);
+function valid(input: unknown): input is FlowGrid {
+  if (!Array.isArray(input) || input.length !== 7) return false;
+  const [width, height, host, tables, cells, paragraphs, breaks] = input;
+  if (
+    !size(width) ||
+    !size(height) ||
+    !validParagraphLines(host, false, true) ||
+    host[1].length ||
+    !count(tables, 128) ||
+    !count(cells, 8192) ||
+    !count(paragraphs, 8192) ||
+    !count(breaks, cells.length)
+  )
+    return false;
+  for (const item of tables) {
+    if (
+      !Array.isArray(item) ||
+      item.length !== 14 ||
+      !int(item[0], 1, 4096) ||
+      !int(item[1], 1, 512) ||
+      !size(item[2]) ||
+      !int(item[3], 1, 32000000) ||
+      item.slice(4, 12).some((n) => !int(n)) ||
+      !int(item[12], -400000, 400000) ||
+      !int(item[13], -400000, 400000)
+    )
+      return false;
+  }
+  for (const item of cells) {
+    if (
+      !Array.isArray(item) ||
+      item.length !== 11 ||
+      !int(item[0], 0, 4095) ||
+      !int(item[1], 0, 511) ||
+      !int(item[2], 1, 4096) ||
+      !int(item[3], 1, 512) ||
+      !size(item[4]) ||
+      !int(item[5], 1, 4000000) ||
+      item.slice(6, 10).some((n) => !int(n)) ||
+      !int(item[10], 0, 1)
+    )
+      return false;
+  }
+  for (const p of paragraphs)
+    if (
+      !Array.isArray(p) ||
+      p.length !== 3 ||
+      !validParagraphLines(p[0], true, true) ||
+      !int(p[1], 0, 400000) ||
+      !int(p[2], 0, 400000)
+    )
+      return false;
+  const [rows, cols] = tables[0];
+  let last = -1;
+  for (const cut of breaks) {
+    if (
+      !Array.isArray(cut) ||
+      cut.length !== 4 ||
+      !int(cut[0], 0, rows - 1) ||
+      !int(cut[1], 0, cols - 1) ||
+      !int(cut[2], 0, 9999) ||
+      !int(cut[3], cut[2], 9999) ||
+      cut[0] * cols + cut[1] <= last
+    )
+      return false;
+    last = cut[0] * cols + cut[1];
+  }
+  return true;
+}
+
+export function packFlowGrid(input: FlowGrid) {
+  if (!valid(input)) return;
+  const raw = strToU8(JSON.stringify(input));
+  if (raw.length > maxLength) return;
+  const zipped = deflateSync(raw, { level: 4 });
+  if (zipped.length > 48000) return;
+  return '1.' + raw.length + '.' + btoa(String.fromCharCode(...zipped));
+}
+export function parseFlowGrid(raw: unknown): FlowGrid | undefined {
+  if (typeof raw !== 'string' || raw.length > 65000) return;
+  const m = /^1\.([1-9]\d{1,5})\.([a-zA-Z0-9+/]+=*)$/.exec(raw);
+  if (!m || +m[1] > maxLength) return;
+  try {
+    // An untrusted DOCX cannot choose an unbounded inflate buffer. Leave
+    // one sentinel byte for an understated decoded length.
+    const bytes = Uint8Array.from(atob(m[2]), (ch) => ch.charCodeAt(0));
+    const result = inflateSync(bytes, { out: new Uint8Array(+m[1] + 1) });
+    if (result.length !== +m[1]) return;
+    const text = strFromU8(result);
+    if (!/^\[[0-9a-f",\[\]-]+\]$/.test(text)) return;
+    const grid = JSON.parse(text);
+    if (valid(grid)) return grid;
+  } catch {
+    /* ignore optional layout hints in damaged documents */
+  }
+}
+
+export const flowGridFormat = {
+  default: null,
+  keepOnSplit: false,
+  parseHTML: (el: HTMLElement) => {
+    const value = el.getAttribute(flowGridAttribute);
+    return parseFlowGrid(value) ? value : null;
+  },
+  renderHTML: (attrs: Record<string, unknown>) =>
+    parseFlowGrid(attrs.hwpFlowGrid) ? { [flowGridAttribute]: String(attrs.hwpFlowGrid) } : {},
+};

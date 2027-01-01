@@ -328,10 +328,13 @@ export const HwpSourceAdvanceEditor = Extension.create({
       current.doc.nodesBetween(from, to, (paragraph, position) => {
         // Retire a column's native metrics on content, grid or style edits.
         // Undo restores the proof along with the original editable owner.
-        if (paragraph.attrs.hwpColumnLines) {
+        if (paragraph.attrs.hwpColumnLines || paragraph.attrs.hwpFlowGrid) {
           const before = previous.doc.nodeAt(oldPositions.map(position, -1));
-          if (before?.type === paragraph.type && before.attrs.hwpColumnLines === paragraph.attrs.hwpColumnLines &&
-            !before.eq(paragraph)) change.setNodeAttribute(position, 'hwpColumnLines', null);
+          if (before?.type === paragraph.type && !before.eq(paragraph)) {
+            for (const attr of ['hwpColumnLines', 'hwpFlowGrid'])
+              if (paragraph.attrs[attr] && before.attrs[attr] === paragraph.attrs[attr])
+                change.setNodeAttribute(position, attr, null);
+          }
         }
         if (paragraph.type.name === 'tableRow' && paragraph.attrs.hwpRowReserve?.startsWith('5 ')) {
           const row = previous.doc.nodeAt(oldPositions.map(position, -1));

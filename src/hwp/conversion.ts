@@ -38,6 +38,7 @@ import { fitPageNumberFooter, headerDefinitions, headerPreviewPage, headerLayer,
 import { stageHwpFields } from './export-fields';
 import { importHwpNotes, stageHwpNotes } from './note-stories';
 import { hwpFootnoteLayoutAttribute, hwpFootnoteMarkAttribute, parseHwpFootnoteLayout } from '../hwp-footnote-layout';
+import { readFlowGrids, restoreFlowGrids } from './native-flow-grid';
 import { readColumnLines, restoreColumnLines } from './native-column-lines';
 import { stageHwpColumns } from './export-columns';
 import { stageHwpSections } from './export-sections';
@@ -3391,6 +3392,7 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
     if (hidden.footer) { patch.firstFooter = ''; patch.firstFooterHtml = ''; patch.firstPageNumbers = false; }
     storyChanges.set(key, patch);
   }
+  const flowGrids = !noteStory && !captionDepth ? readFlowGrids(doc) : undefined;
   const columnLines = !noteStory && !captionDepth ? readColumnLines(doc) : undefined;
   const byParagraph = new Map<number, Control[]>();
   for (const c of controls) {
@@ -4353,6 +4355,10 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
             if (sheet && pos && sheet[0] > pos.page)
               controlHtml = controlHtml.replace(/^<table\b/, `<table data-hwp-scan-sheet="${sheet.join(' ')}"`);
           }
+          if (c.ctrlId === 'tbl' && columnCount === 1 && flowGrids && controlHtml.includes('data-hwp-table-continuation=')) {
+            const flow = flowGrids(section,para,c.controlIndex);
+            if (flow) controlHtml=controlHtml.replace(/^<table\b/, '<table data-hwp-flow-grid="'+flow+'"');
+          }
           if (c.ctrlId === 'tbl' && columnCount > 1 && columnLines && !columnBalance && !fullWidth &&
               !controlHtml.startsWith('<table data-table-anchor=')) {
             const ordinal = paragraphControls.filter(item=>item.ctrlId==='tbl').indexOf(c);
@@ -4865,6 +4871,8 @@ export function serializeHwp(Core: typeof HwpDocument, html: string, page: PageS
       const withTableFragment = restoreNativeTableFragment(Core, doc, nativePrint?.authoredTableFragments, nativePrint?.pages);
       if (withTableFragment !== doc) { doc.free(); doc = withTableFragment; }
     }
+    const withFlowGrids = restoreFlowGrids(Core, doc, html, format);
+    if (withFlowGrids !== doc) { doc.free(); doc = withFlowGrids; }
     const withColumnLines = restoreColumnLines(Core,doc,html,nativePrint?.pages,format);
     if (withColumnLines !== doc) { doc.free(); doc = withColumnLines; }
     onProgress?.({ label: `${format.toUpperCase()} 파일을 만드는 중…` });

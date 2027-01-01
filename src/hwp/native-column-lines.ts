@@ -26,13 +26,13 @@ const fields = [
   'flags',
 ];
 const number = (tag: string, field: string) => Number(new RegExp('\\b' + field + '="(-?\\d+)"').exec(tag)?.[1]);
-const bodyLines = /<hp:linesegarray>(?:<hp:lineseg\b[^>]*\/>\s*)+<\/hp:linesegarray>\s*$/;
+export const bodyLines = /<hp:linesegarray>(?:<hp:lineseg\b[^>]*\/>\s*)+<\/hp:linesegarray>\s*$/;
 const tabTag = /<hp:tab\b[^>]*\/>/g;
 const textKey = (value: string) => hwpWrapFingerprint(value.replace(/[\u00a0\u2007]/g, ' '));
 const tableStart = /<hp:tbl\b[^>]*>/;
 const fileName = (section: number) => 'Contents/section' + section + '.xml';
 
-function readParts(doc: HwpDocument, onlySections = false) {
+export function readParts(doc: HwpDocument, onlySections = false) {
   let size = 0;
   return unzipSync(doc.exportHwpx(), {
     filter(file) {
@@ -66,7 +66,7 @@ function paragraphText(inner: string) {
   }
   return text;
 }
-function metrics(inner: string, host = false): ParagraphLines {
+export function metrics(inner: string, host = false): ParagraphLines {
   const stored = bodyLines.exec(inner)?.[0] ?? '';
   const lines = Array.from(
     stored.matchAll(/<hp:lineseg\b[^>]*\/>/g),
@@ -98,7 +98,7 @@ function cellParagraphs(xml: string, visit: (inner: string, index: number) => st
   return process(xml, 0);
 }
 
-function gridInfo(xml: string) {
+export function gridInfo(xml: string) {
   const tag = tableStart.exec(xml)?.[0],
     size = /<hp:sz\b[^>]*>/.exec(xml)?.[0];
   const margin = /<hp:outMargin\b[^>]*>/.exec(xml)?.[0];
@@ -219,7 +219,7 @@ function blocks(html: string, spacing: number) {
   return plan;
 }
 
-function lineArray(lines: NativeLine[], left?: number, removeExtra = false) {
+export function lineArray(lines: NativeLine[], left?: number, removeExtra = false) {
   if (!lines.length) return '';
   const parts = lines.map((item) => {
     const row = item.slice();
@@ -235,7 +235,7 @@ function lineArray(lines: NativeLine[], left?: number, removeExtra = false) {
   return '<hp:linesegarray>' + parts.join('') + '</hp:linesegarray>';
 }
 
-function restoreParagraph(inner: string, entry: ParagraphLines, left?: number, compact = false) {
+export function restoreParagraph(inner: string, entry: ParagraphLines, left?: number, compact = false) {
   const [key, tabs, lines] = entry;
   const text = paragraphText(inner);
   if (textKey(text) !== key || (lines.length && lines.at(-1)![0] > text.length + 7 * tabs.length)) return;
@@ -248,7 +248,7 @@ function restoreParagraph(inner: string, entry: ParagraphLines, left?: number, c
   return xml.replace(bodyLines, '') + lineArray(lines, left, compact);
 }
 
-function attributes(tag: string, properties: Record<string, number | string>) {
+export function attributes(tag: string, properties: Record<string, number | string>) {
   return tag.replace(/(\w+)="[^"]*"/g, (s, k) =>
     Object.hasOwn(properties, k) ? k + '="' + properties[k] + '"' : s,
   );
