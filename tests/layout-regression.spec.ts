@@ -35,13 +35,17 @@ test('viewer row cuts with no stored line hints survive DOCX editing and two sav
     const doc={format:'word-studio',version:1,title:'page cuts',comments:[],updatedAt:new Date().toISOString(),
       page:{size:'A4',orientation:'portrait',margin:20,header:'',footer:'',pageNumbers:false},content:parseDocumentHtml(html)};
     const saved=await exportEditableHwp(doc,'hwpx');
-    return measureDocument(new File([saved.blob],'grid.hwpx'), {formats:[],tolerance:1,maxPages:0,coverage:90});
+    return measureDocument(new File([saved.blob],'grid.hwpx'), {roundTrip:true,formats:['hwpx','hwp'],tolerance:1,maxPages:0,coverage:90});
   });
-  expect(report.records.map((r:any)=>r.stage)).toEqual(['editable','docx-1','docx-2']);
+  expect(report.records.map((r:any)=>r.stage)).toEqual(['editable','docx-1','docx-2',
+    'hwpx-1','hwpx-docx-1','hwpx-2','hwpx-docx-2','hwp-1','hwp-docx-1','hwp-2','hwp-docx-2']);
   for (const row of report.records) {
     expect(row.comparison).toMatchObject({sourcePages:3,pageDelta:0,paragraphs:{matched:112,samePages:112,sameWrap:112},
       tables:{source:1,output:1,sameSplit:1,sourceCells:114,sameSpan:114}});
-    expect(row.comparison.tables.cellEdgeMm.p95).toBeLessThan(.8);
+    expect(row.comparison.tables.cellEdgeMm.p95,row.stage).toBeLessThan(.8);
+    if (row.stage.endsWith('-2')) expect(row.driftFromSaveOne).toMatchObject({
+      pageDelta:0,paragraphs:{matched:112,samePages:112,sameWrap:112},tables:{sameSplit:1,sameSpan:114}
+    });
   }
 });
 

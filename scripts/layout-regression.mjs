@@ -11,20 +11,21 @@ import { regressions } from './layout-comparison.mjs';
 const root=fileURLToPath(new URL('..',import.meta.url));
 const {values:flags,positionals}=parseArgs({allowPositionals:true,options:{
   help:{type:'boolean',short:'h'},out:{type:'string'},formats:{type:'string',default:'hwpx,hwp'},
-  demo:{type:'boolean'},baseline:{type:'string'},strict:{type:'boolean'},anonymous:{type:'boolean'},
+  demo:{type:'boolean'},'round-trip':{type:'boolean'},baseline:{type:'string'},strict:{type:'boolean'},anonymous:{type:'boolean'},
   'max-pages':{type:'string',default:'0'},'tolerance-mm':{type:'string',default:'1'},
   'min-coverage':{type:'string',default:'90'},'timeout-ms':{type:'string',default:'600000'},
 }});
 const help=[
   'npm run audit:layout -- <파일/폴더...> [--out 새결과폴더] [--formats hwpx,hwp]',
   'npm run audit:layout -- --demo [--strict] [--baseline 이전결과/report.json]',
+  '  --round-trip 한글 입력도 첫 DOCX를 두 번 한글로 왕복 (--formats로 선택)',
   '  --max-pages 0 --tolerance-mm 1 --min-coverage 90 --anonymous --timeout-ms 600000',
   'HWP/HWPX 원본 뷰어 ↔ 편집본 및 DOCX 1·2차 저장, DOCX 인쇄 ↔ 한글 왕복을 로컬에서 비교합니다.',
   '오류나 기준 대비 회귀가 있으면 종료 코드 1입니다. --strict는 허용치 초과에도 실패합니다.',
 ].join('\n');
 if(flags.help || (!positionals.length && !flags.demo)){console.log(help);process.exit(flags.help?0:2);}
 const formats=[...new Set(flags.formats.toLowerCase().split(','))];
-const options={formats,tolerance:+flags['tolerance-mm'],maxPages:+flags['max-pages'],coverage:+flags['min-coverage']};
+const options={formats,roundTrip:!!flags['round-trip'],tolerance:+flags['tolerance-mm'],maxPages:+flags['max-pages'],coverage:+flags['min-coverage']};
 const timeout=+flags['timeout-ms'];
 if(!formats.every(x=>x==='hwp'||x==='hwpx') || !Number.isInteger(options.maxPages) || options.maxPages<0 ||
   !Number.isFinite(options.tolerance) || options.tolerance<0 || !(options.coverage>=0 && options.coverage<=100) ||
@@ -64,6 +65,7 @@ const metric=n=>n==null?'—':n.toFixed(2);
 function markdown(){
   const text=[
     '# 로컬 문서 레이아웃 검사','',
+    ...(options.roundTrip ? ['한글 입력은 원본을 처음 저장한 DOCX(docx-1)에서 다시 한글로 내보내는 왕복 2회를 포함합니다. 예를 들어 hwpx-2는 두 번째 HWPX, hwpx-docx-2는 그 파일을 다시 DOCX로 저장한 결과입니다. 각 단계는 처음 입력한 원본과 비교합니다.', ''] : []),
     report.generatedAt+' · '+report.platform+' · Chromium '+report.browser,'',
     '한글 형식의 기준은 내장 HWP 뷰어이고, DOCX의 기준은 Word Studio 인쇄입니다. 외부 Word와 한컴오피스는 측정하지 않았습니다.',
     '동일한 본문 또는 셀 안에서 공백을 제외한 텍스트가 양쪽에 한 번씩 나타나는 문단만 위치와 줄바꿈을 비교했습니다. 반복 문구와 미대응 문단은 일치로 세지 않습니다.',

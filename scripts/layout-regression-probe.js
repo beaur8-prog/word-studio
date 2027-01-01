@@ -234,10 +234,17 @@ export async function measureDocument(file,options) {
       issues:failedChecks(comparison,options),...(first?{driftFromSaveOne:compareLayouts(first,signature)}:{})});
   }
   if(isHancom)record('editable',await studio(initial),undefined,input.warnings);
-  for(const format of isHancom?['docx']:options.formats){
-    let doc=initial, firstNative, firstDocx;
+  // For Hancom input the default path measures consecutive Word saves.
+  // Optional return trips fork from the same first reopened DOCX so one
+  // writer can never benefit from or inherit another writer's corrections.
+  const formats=isHancom ? ['docx', ...(options.roundTrip ? options.formats : [])] : options.formats;
+  let firstWord;
+  for(const format of formats){
+    const wordOnly=format==='docx';
+    let doc=(wordOnly ? initial : firstWord) ?? initial;
+    let firstNative, firstDocx;
     for(let pass=1;pass<=2;pass++){
-      if(!isHancom){
+      if(!wordOnly){
         const exported=await exportEditableHwp(doc,format);
         const reopened=await hancom(new File([exported.blob],'output.'+format),signal);
         record(format+'-'+pass,reopened.signature,await hash(exported.blob),exported.warnings.length+reopened.warnings,firstNative);
@@ -247,8 +254,9 @@ export async function measureDocument(file,options) {
       const blob=await exportDocx(doc);
       const opened=await readLocalDocument(new File([blob],'output.docx'),signal);
       doc=opened.document;
+      if(wordOnly)firstWord??=doc;
       const signature=await studio(doc);
-      record((isHancom?'':format+'-')+'docx-'+pass,signature,await hash(blob),opened.warnings.length,firstDocx);
+      record((wordOnly?'':format+'-')+'docx-'+pass,signature,await hash(blob),opened.warnings.length,firstDocx);
       firstDocx??=signature;
     }
   }
