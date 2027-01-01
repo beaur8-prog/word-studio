@@ -130,9 +130,9 @@ test('keyboard edits, list structure, replace all and history branching survive 
   await edit(page).click(); await page.keyboard.press('ControlOrMeta+a');
   await page.keyboard.press('ControlOrMeta+b');
   await expect(edit(page).locator('strong')).toHaveText('업무 메모');
-  // Allow native selectionchange to reach the editor before the next key.
-  await page.keyboard.press('ArrowRight', { delay: 60 });
-  await page.keyboard.press('Enter', { delay: 60 }); await page.keyboard.press('ControlOrMeta+b');
+  // Do not wait for selectionchange. The next key must use the visible caret.
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Enter'); await page.keyboard.press('ControlOrMeta+b');
   await expect(edit(page).locator('p').first()).toHaveText('업무 메모');
   await page.keyboard.type('- '); await page.keyboard.insertText('첫 번째 항목');
   await page.keyboard.press('Enter'); await page.keyboard.insertText('두 번째 항목');

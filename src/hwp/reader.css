@@ -1,7 +1,7 @@
 .hwp-reader { position: fixed; inset: 0; width: 100vw; height: 100vh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; overflow: hidden; color: var(--chrome-text); background: var(--chrome-canvas); }
 .hwp-reader[open] { display: flex; flex-direction: column; }
 .hwp-reader::backdrop { background: #0008; }
-.hwp-windowbar { display: none; }
+.hwp-windowbar, .hwp-windowbar span, .hwp-compact-note { display: none; }
 /* The modal covers the editor titlebar, including its Windows caption clearance.
    WCO reports the actual height at the current zoom/DPI and collapses in fullscreen. */
 .hwp-reader[data-desktop-platform="win32"] .hwp-windowbar { display: block; flex-shrink: 0; height: env(titlebar-area-height, 40px); background: var(--chrome-title); -webkit-app-region: drag; }
@@ -9,7 +9,7 @@
 .hwp-toolbar > button { flex-shrink: 0; white-space: nowrap; -webkit-app-region: no-drag; }
 .hwp-toolbar > div { flex: 1; min-width: 160px; }
 .hwp-toolbar strong { display: block; max-width: 50vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hwp-toolbar span { display: block; margin-top: 4px; font-size: 11px; color: var(--chrome-secondary); }
+.hwp-toolbar > div span { display: block; margin-top: 4px; font-size: 11px; color: var(--chrome-secondary); }
 .hwp-reader button, .hwp-reader input, .hwp-reader select { padding: 6px 10px; color: var(--chrome-text); background: var(--chrome-field); border: 1px solid var(--chrome-border); border-radius: 5px; font: inherit; }
 .hwp-reader button { cursor: pointer; }
 .hwp-reader button:disabled { opacity: .4; cursor: default; }
@@ -46,3 +46,31 @@
 .hwp-progress-floating .hwp-progress-panel { border: 0; }
 
 .hwp-source-warning { color: var(--chrome-text); border-block: 1px solid var(--chrome-border); background: var(--chrome-field); font-weight: 600; }
+
+/* Short desktop windows must leave room for a readable page, even below
+   the native caption at high display scale. Keep source warnings separate. */
+@media (max-height: 480px), (max-width: 600px) {
+  .hwp-reader:not([data-android]) { overflow-y: auto; }
+  .hwp-toolbar, .hwp-controls { gap: 4px; padding: 4px 6px; }
+  .hwp-reader[data-desktop-platform="win32"] .hwp-windowbar span {
+    display: block; line-height: env(titlebar-area-height, 40px); padding: 0 154px 0 10px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .hwp-reader[data-desktop-platform="win32"] .hwp-toolbar > div, .hwp-toolbar > div span { display: none; }
+  .hwp-toolbar > div { min-width: 0; }
+  .hwp-toolbar button, .hwp-controls :is(input, select, button) { min-height: 28px; padding: 3px 5px; }
+  .hwp-controls label, .hwp-controls form { gap: 3px; }
+  .hwp-controls input[type=number] { width: 54px; }
+  .hwp-controls form { flex: 1 1 150px; max-width: 320px; }
+  .hwp-controls form input { min-width: 0; flex: 1; }
+  .hwp-controls form button { flex: none; }
+  .hwp-reader:not([data-android]) .hwp-notice { padding: 2px 6px; }
+  .hwp-notice span:first-child { display: none; }
+  .hwp-notice .hwp-compact-note { display: inline; }
+  .hwp-reader:not([data-android]) .hwp-viewport { padding-inline: 6px; min-height: 64px; }
+  .hwp-reader:not([data-android]) .hwp-status { min-height: 20px; padding: 2px 6px; }
+  .hwp-reader:not([data-android]) .hwp-progress-panel { padding: 6px; max-height: 40vh; overflow-y: auto; }
+}
+@media (max-width: 560px) {
+  .hwp-toolbar button span { display: none; }
+}

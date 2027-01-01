@@ -85,6 +85,37 @@ async function run() {
     await expect.poll(async()=> (await windows()).find(x=>x.active)?.title).toBe('A');
     assert.equal(app.windows().length,2);
     assert.equal(await app.evaluate(()=>global.saves.length),0);
+    // A native Save As dialog in one window must not consume a direct Save in
+    // another. Hold it open until the other file is actually on disk.
+    await body(w).fill('A simultaneous');
+    await body(b).fill('B during dialog');
+    await app.evaluate(({ dialog }) => {
+      const original = dialog.showSaveDialog;
+      dialog.showSaveDialog = () => new Promise(resolve => {
+        global.cancelPanel = () => {
+          dialog.showSaveDialog = original;
+          delete global.cancelPanel;
+          resolve({ canceled: true });
+        };
+      });
+    });
+    try {
+      await w.keyboard.press('ControlOrMeta+Shift+s');
+      await expect.poll(() => app.evaluate(() => !!global.cancelPanel)).toBe(true);
+      await b.keyboard.press('ControlOrMeta+s');
+      await expect.poll(() => docText('B.docx'), { timeout: 10000 }).toBe('B during dialog');
+      assert.equal(await docText('A.docx'), 'A original');
+    } finally {
+      await app.evaluate(() => global.cancelPanel?.());
+    }
+    await expect(w.locator('.busy-indicator')).toHaveCount(0);
+    await expect.poll(async () => (await windows()).filter(x => x.dirty).length).toBe(1);
+    await body(b).fill('B edited');
+    await Promise.all([w, b].map(view => view.keyboard.press('ControlOrMeta+s')));
+    await expect.poll(() => Promise.all(['A.docx', 'B.docx'].map(docText)), { timeout: 10000 })
+      .toEqual(['A simultaneous', 'B edited']);
+    await expect.poll(async () => (await windows()).filter(x => x.dirty).length).toBe(0);
+    console.log('PASS other-window dialog and simultaneous saves to two independent documents');
     await body(w).fill('A edited');
     fs.writeFileSync(file('A.docx'),read('C.docx'));
     await save(w);

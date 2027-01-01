@@ -32,6 +32,38 @@ test('find owns typing before and after navigating results', async ({ page }) =>
   await expect(find).toHaveCount(0);
 });
 
+for (const width of [1280, 464]) {
+  test(`find reveals the actual words across pages and returns to the visible selection at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: width < 500 ? 239 : 720 });
+    await page.goto('/');
+    const editor = page.locator('.document-stack .tiptap');
+    await editor.fill('대상 첫 쪽');
+    await page.keyboard.press('ControlOrMeta+Enter');
+    await page.keyboard.insertText('두 번째 쪽 '.repeat(5) + '대상');
+    const visible = () => editor.evaluate(el => {
+      const { view, state } = (el as any).editor;
+      const a = view.coordsAtPos(state.selection.from);
+      const b = view.coordsAtPos(state.selection.to, -1);
+      return [a, b].every(c => el.contains(document.elementFromPoint(c.left, (c.top + c.bottom) / 2)));
+    });
+    await page.keyboard.press('ControlOrMeta+f');
+    const find = page.getByRole('textbox', { name: '문서에서 찾기' });
+    await find.fill('대상');
+    await expect(page.locator('.search-result')).toHaveCount(2);
+    await page.locator('.document-workspace').evaluate(el => { el.scrollTop = el.scrollHeight; });
+    for (const [key, index] of [['Enter', 0], ['Enter', 1], ['Shift+Enter', 0]] as const) {
+      await find.press(key);
+      await expect(find).toBeFocused();
+      await expect(page.locator('.search-result').nth(index)).toHaveClass(/selected/);
+      await expect.poll(visible).toBe(true);
+    }
+    await find.press('Escape');
+    await expect(editor).toBeFocused();
+    await expect.poll(visible).toBe(true);
+    expect(await page.evaluate(() => getSelection()?.toString())).toBe('대상');
+  });
+}
+
 test('file and preview protect the document from typing and desktop shortcuts', async ({ page }) => {
   await page.addInitScript(() => {
     (window as any).wordDesktop = {

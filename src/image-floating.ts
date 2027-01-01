@@ -255,8 +255,14 @@ export function floatingCss(value: unknown, width: number) {
         : `${(horizontal.offset || 0) / 9525}px`;
   const paperOverlay = data.layoutInCell === false && data.wrap?.type === 0 && !data.behindDocument && !data.drawingGroup &&
     horizontal.relative === "page" && vertical.relative === "page";
+  // The first paint uses paper coordinates until the editor installs its
+  // paragraph-relative layout decorations. Use both authored axes for a
+  // page-anchored group so its picture doesn't flash at the top of the sheet.
+  const paperGroup = data.drawingGroup?.vertical === 'page' && data.drawingGroup.position !== 'inline' &&
+    horizontal.relative === 'page' && vertical.relative === 'page' && !vertical.align;
+  const top = vertical.relative === 'paragraph' || paperGroup ? (vertical.offset || 0) / 9525 : 0;
   const filter = hwpRasterPictureFilter(data.hwpRasterPictureBrightness ?? 0);
-  return `position:absolute;float:none;left:${left};top:${vertical.relative === "paragraph" ? (vertical.offset || 0) / 9525 : 0}px;margin:0;z-index:${floatingLayer(data)}${paperOverlay ? ";--table-cell-image-max-width:none" : ""}${filter ? `;filter:${filter}` : ""}`;
+  return `position:absolute;float:none;left:${left};top:${top}px;margin:0;z-index:${floatingLayer(data)}${paperOverlay ? ";--table-cell-image-max-width:none" : ""}${filter ? `;filter:${filter}` : ""}`;
 }
 
 export function drawingFloating(drawing: Element) {

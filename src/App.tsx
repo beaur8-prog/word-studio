@@ -1,13 +1,16 @@
 import { version as APP_VERSION } from "../package.json";
 import { documentScale } from './document-scale';
 import { visibleEditorPages } from './editor-visible-pages';
+import { layoutTextBoxes } from './textbox-frame';
 import { layoutFurnitureImages, storyExtraSpace, updateUniformTablePageBody } from './furniture-layout';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Dropdown, MenuItem, ColorTool, QuickTools } from './RibbonMenu';
 import { CommandSearch, type StudioCommand } from './CommandSearch';
 import { useFormatPainter } from './format-painter';
+import { RibbonPager } from './RibbonPager';
 import { alignKeys, editorShortcut, ribbonEdit, ribbonKeys, ribbonTabs, shortcutLabel, useRibbonNavigation } from './ribbon-navigation';
 import { useDocumentZoom } from "./document-zoom-gesture";
+import { revealFindResult } from './selection-navigation';
 import { usePrintPreviewZoom } from "./print-preview-zoom";
 import type { CSSProperties, ReactNode } from "react";
 const escapeHtml = (text: string) => { const el = document.createElement('span'); el.textContent = text; return el.innerHTML; };
@@ -16,7 +19,8 @@ import { generateJSON } from "@tiptap/core";
 import { EditorState } from '@tiptap/pm/state';
 import { DocumentHistory, documentMetadata, changeDocumentMetadata } from './document-history';
 import { createWordApi } from './api';
-import { useDesktopDocument } from './desktop-document';
+import { useDesktopDocument, type PendingSave, type SaveSnapshot } from './desktop-document';
+import { useRecoveryTimer } from './recovery-timer';
 import type { DesktopFile, DesktopRequest } from './desktop';
 import { wordLayoutOptions } from './word-trailing-spaces';
 import {
@@ -101,7 +105,7 @@ import { paintHwpProgress, type HwpOperation, type HwpProgressReporter } from '.
 import type { EditableHwp } from './hwp/conversion';
 import { clipboardHtml, pasteClipboard, tableClipboardText } from './clipboard';
 import { basePageMargins, defaultPage, hasUniformTablePageBody, pageMargins, pageFurniture, printedPageNumber, paperSize, wordContentLanguage } from "./types";
-import { readHistory, readPreviousVersions, saveRecovery, recoveryNotice } from './recovery';
+import { readHistory, readPreviousVersions, saveRecovery, recoveryNotice, documentContents } from './recovery';
 import { createPrintLayout, type PrintLayout } from './print-layout';
 import { suspendEditorReflow, withoutEditorReflow } from './editor-layout-task';
 import type { StudioDocument, PageSettings, Comment } from "./types";
@@ -135,10 +139,38 @@ const blank = (title = "문서1", html = "<p></p>"): StudioDocument => ({
   comments: [],
   updatedAt: new Date().toISOString(),
 });
-// Timestamps change on render; compare only the editable document state.
-function documentContents(doc: StudioDocument) {
-  const { updatedAt, ...contents } = doc;
-  return JSON.stringify(contents);
+function useWindowQuery(query: string) {
+  const [matches, setMatches] = useState(() => matchMedia(query).matches);
+  useEffect(() => {
+    const media = matchMedia(query);
+    const update = () => setMatches(media.matches);
+    media.addEventListener('change', update);
+    update();
+    return () => media.removeEventListener('change', update);
+  }, [query]);
+  return matches;
+}
+
+function EditorDialog({ children, dismiss }: { children: ReactNode; dismiss(): void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = ref.current!;
+    // showModal makes the editor inert, even when it still has a selection
+    // or a scheduled focus request from a previous ribbon command.
+    dialog.showModal();
+    dialog.querySelector<HTMLElement>('input, textarea')?.focus();
+    return () => dialog.close();
+  }, []);
+  return <dialog ref={ref} className="modal-overlay" aria-labelledby="editor-dialog-title"
+    onCancel={event => { event.preventDefault(); dismiss(); }}
+    onMouseDown={event => { if (event.target === event.currentTarget) dismiss(); }}
+    onKeyDown={event => {
+      if (event.key !== 'Tab' || event.nativeEvent.isComposing) return;
+      const controls = event.currentTarget.querySelectorAll<HTMLElement>('button:enabled, input:enabled, textarea:enabled, select:enabled');
+      const first = controls[0], last = controls[controls.length - 1];
+      if (event.shiftKey && event.target === first) { event.preventDefault(); last.focus(); }
+      if (!event.shiftKey && event.target === last) { event.preventDefault(); first.focus(); }
+    }}>{children}</dialog>;
 }
 
 function SaveFailureDialog({ title, onSave, onDiscard, onCancel }: {
@@ -328,9 +360,9 @@ function download(blob: Blob, name: string) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-export type AndroidEditorAPI = { getDocument(): StudioDocument; focus(): void; back(): boolean };
+export type AndroidEditorAPI = { getDocument(): StudioDocument; rename(title: string): void; focus(): void; back(): boolean };
 export type AndroidEditorSession = {
-  shortWindow: boolean; ribbonEnd(tab: string, toggle: ReactNode): ReactNode;
+  shortWindow: boolean;
   initial: StudioDocument; active: boolean; modes: ReactNode | ((locked: boolean) => ReactNode);
   onReady(api: AndroidEditorAPI | null): void; onDocument(doc: StudioDocument, changed: boolean): void;
   onOpen(): void; onViewer(): void; onPrint(pdf?: boolean): void; onSaved(): void; onBusy?(value: boolean): void; onComposing(value: boolean): void;
@@ -351,8 +383,10 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     [revision, setRevision] = useState(0),
     [selectionVersion, setSelectionVersion] = useState(0),
     [theme, setTheme] = useState<"dark" | "light">(() => {
-      const stored = localStorage.getItem("word-studio-theme");
-      if (stored === "light" || stored === "dark") return stored;
+      try {
+        const stored = localStorage.getItem("word-studio-theme");
+        if (stored === "light" || stored === "dark") return stored;
+      } catch { /* The system theme also works without storage access. */ }
       return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
     }),
     [darkPaper, setDarkPaper] = useState(false),
@@ -363,9 +397,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     [paperStories, setPaperStories] = useState<{ index: number; raw: string; settings: PageSettings }[]>([]),
     [currentPage, setCurrentPage] = useState(1),
     [ruler, setRuler] = useState(true),
-    [navigation, setNavigation] = useState(false),
     [navTab, setNavTab] = useState("제목"),
-    [commentsOpen, setCommentsOpen] = useState(false),
     [activeComment, setActiveComment] = useState<string | null>(null),
     [query, setQuery] = useState(""),
     [replace, setReplace] = useState(""),
@@ -378,12 +410,30 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       "new" | "link" | "header" | "comment" | "stats" | "about" | "keys" | null
     >(null),
     [modalValue, setModalValue] = useState(""),
+    [linkError, setLinkError] = useState(false),
     [commentQuote, setCommentQuote] = useState(""),
     [fileMenu, setFileMenu] = useState(false),
     [command, setCommand] = useState(false),
     [busy, setBusy] = useState(false),
     [tableRows, setTableRows] = useState(3),
     [tableCols, setTableCols] = useState(3);
+  const narrow = useWindowQuery('(max-width: 720px)');
+  const short = useWindowQuery('(max-height: 419px)');
+  // In split or highly zoomed windows, keep space for the document. Restore
+  // both panes on widening if the user hasn't switched or closed them.
+  type Pane = 'navigation' | 'comments';
+  const [panes, setPanes] = useState<Pane[]>([]);
+  const visiblePanes = narrow ? panes.slice(-1) : panes;
+  const navigation = visiblePanes.includes('navigation');
+  const commentsOpen = visiblePanes.includes('comments');
+  function togglePane(name: Pane, show: boolean) {
+    setPanes(old => {
+      const others = narrow ? [] : old.filter(pane => pane !== name);
+      return show ? [...others, name] : others;
+    });
+  }
+  const setNavigation = (show: boolean) => togglePane('navigation', show);
+  const setCommentsOpen = (show: boolean) => togglePane('comments', show);
   const updates = useStudioUpdates();
   const showUpdates = useRef(updates.show);
   showUpdates.current = updates.show;
@@ -394,6 +444,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
   const [hwpOriginal, setHwpOriginal] = useState<{ file: File; comparison: string; warnings: string[] } | null>(null);
   const [hwpOperation, setHwpOperation] = useState<HwpOperation>();
   const fileActionPending = useRef(false);
+  const activeSave = useRef<PendingSave | null>(null);
   const [fileOperation, setFileOperation] = useState<import('./desktop').NativeFileOperation | null>(null);
   const nativeFileOperation = useRef<import('./desktop').NativeFileOperation | null>(null);
   const failedFileRequest = useRef(false);
@@ -421,7 +472,37 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     currentRef = useRef<StudioDocument>(initial),
     toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const pendingRecovery = useRef(false), recoveryEpoch = useRef(0);
+  const recoveryTimer = useRecoveryTimer();
   const startupTouched = useRef(false);
+  const scheduleRecovery = () => {
+    pendingRecovery.current = true;
+    setSaved('저장 중…');
+    const epoch = ++recoveryEpoch.current;
+    recoveryTimer.schedule(() => {
+      void saveRecovery(currentRef.current).then(() => {
+        if (epoch === recoveryEpoch.current) {
+          pendingRecovery.current = false;
+          setSaved(session.current ? "기기에 저장됨" : "이 PC에 저장됨");
+        }
+      }).catch(() => {
+        if (epoch === recoveryEpoch.current) setSaved("자동 저장 실패 · 파일로 저장하세요");
+      });
+    });
+  };
+  const renameDocument = (value: string) => {
+    if (currentRef.current.title === value) return;
+    currentRef.current = { ...currentRef.current, title: value, updatedAt: new Date().toISOString() };
+    startupTouched.current = true;
+    scheduleRecovery();
+    setTitle(value);
+  };
+  // The ProseMirror document is immutable. Reuse its JSON for selection-only
+  // updates, and publish a changed body before the next React render.
+  const lastBody = useRef<{ node: EditorState['doc']; json: StudioDocument['content'] } | null>(null);
+  const bodyJSON = (node: EditorState['doc']) => {
+    if (lastBody.current?.node !== node) lastBody.current = { node, json: node.toJSON() };
+    return lastBody.current.json;
+  };
   const commentRange = useRef<{ from: number; to: number } | null>(null);
   const commentPane = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
@@ -443,15 +524,21 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       // Editor initialization can emit an update without changing the blank
       // body. Only a real edit makes the startup document recoverable.
       if (!startupTouched.current && !editor.state.doc.eq(editor.schema.nodeFromJSON(initial.content))) startupTouched.current = true;
-      pendingRecovery.current = true;
+      // A tab can be suspended in this task, before the effect on revision.
+      if (startupTouched.current) scheduleRecovery();
       setRevision((x) => x + 1);
-      setSaved("저장 중…");
     },
     onSelectionUpdate() {
       setSelectionVersion((x) => x + 1);
     },
     onTransaction({ editor }) {
       const metadata = documentMetadata.getState(editor.state);
+      const doc = currentRef.current;
+      const content = bodyJSON(editor.state.doc);
+      const nextPage = metadata?.page ?? doc.page, nextComments = metadata?.comments ?? doc.comments;
+      if (content !== doc.content || nextPage !== doc.page || nextComments !== doc.comments) {
+        currentRef.current = { ...doc, content, page: nextPage, comments: nextComments, updatedAt: new Date().toISOString() };
+      }
       if (metadata) { setPage(metadata.page); setComments(metadata.comments); }
       setSelectionVersion((x) => x + 1);
     },
@@ -489,6 +576,16 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     if (printPreview) previewBar.current?.focus({ preventScroll: true });
     else if (fileMenu) filePanel.current?.focus({ preventScroll: true });
   }, [fileMenu, printPreview]);
+  useLayoutEffect(() => {
+    const bar = previewBar.current;
+    if (!bar || !printPreview) return;
+    const viewport = printPreview.element;
+    const fit = () => viewport.style.setProperty('--preview-controls-height', bar.offsetHeight + 'px');
+    const observer = new ResizeObserver(fit);
+    observer.observe(bar);
+    fit();
+    return () => { observer.disconnect(); viewport.style.removeProperty('--preview-controls-height'); };
+  }, [printPreview]);
   const notify = (message: string) => {
     setToast(message);
     clearTimeout(toastTimer.current);
@@ -499,7 +596,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     format: "word-studio",
     version: 1,
     title,
-    content: editor?.getJSON() ?? initial.content,
+    content: editor ? bodyJSON(editor.state.doc) : initial.content,
     page,
     wordDefaultLanguage,
     wordAutoHyphenation,
@@ -523,6 +620,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     if (!editor || !session.current) return;
     const api: AndroidEditorAPI = {
       getDocument: () => structuredClone(currentRef.current),
+      rename: renameDocument,
       focus: () => { editor.commands.focus(undefined, { scrollIntoView: false }); },
       back: () => {
         const dialog = document.querySelector<HTMLDialogElement>('.android-tablet-editor dialog[open]');
@@ -552,27 +650,14 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     // Opening the app alone must not create recovery entries or evict real work
     // from the recent list. Once touched, even undoing back to blank is saved.
     if (unusedStartupDocument(currentRef.current)) {
+      recoveryTimer.cancel();
       pendingRecovery.current = false;
       setSaved('새 문서');
       return;
     }
     startupTouched.current = true;
-    pendingRecovery.current = true;
-    setSaved('저장 중…');
-    const epoch = ++recoveryEpoch.current;
-    const snapshot = structuredClone(currentRef.current);
-    const id = setTimeout(() => {
-      void saveRecovery(snapshot).then(() => {
-        if (epoch === recoveryEpoch.current) {
-          pendingRecovery.current = false;
-          setSaved(session.current ? "기기에 저장됨" : "이 PC에 저장됨");
-        }
-      }).catch(() => {
-        if (epoch === recoveryEpoch.current) setSaved("자동 저장 실패 · 파일로 저장하세요");
-      });
-    }, 600);
-    return () => clearTimeout(id);
-  }, [editor, documentId, title, page, wordDefaultLanguage, wordAutoHyphenation, wordDoNotExpandShiftReturn, wordWrapTrailSpaces, wordDefaultHangingSpaces, comments, revision]);
+    scheduleRecovery();
+  }, [recoveryTimer, editor, documentId, title, page, wordDefaultLanguage, wordAutoHyphenation, wordDoNotExpandShiftReturn, wordWrapTrailSpaces, wordDefaultHangingSpaces, comments, revision]);
   useEffect(() => {
     const persist = (event: BeforeUnloadEvent) => {
       if (disk.active ? disk.isDirty() || fileActionPending.current : pendingRecovery.current) {
@@ -587,7 +672,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
   useEffect(() => { if (recoveryNotice) notify(recoveryNotice); }, []);
   useEffect(() => {
     document.documentElement.dataset.chrome = theme;
-    localStorage.setItem("word-studio-theme", theme);
+    try { localStorage.setItem("word-studio-theme", theme); } catch { /* Keep the in-memory setting. */ }
     window.wordDesktop?.setTheme(theme);
   }, [theme]);
   useEffect(() => {
@@ -703,6 +788,11 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     }));
     editor.view.dispatch(editor.state.tr.setMeta(documentMetadata, { page: doc.page, comments: doc.comments,
       ...wordLayoutOptions(doc) }).setMeta('addToHistory', false));
+    // A new editor state is visible immediately, even before React renders
+    // the new page settings. Align its text boxes with the first picture paint.
+    // TextBoxLayout remeasures with the final paper, fonts and pagination.
+    layoutTextBoxes(editor.view.dom);
+    recoveryTimer.cancel();
     ++recoveryEpoch.current;
     startupTouched.current = true;
     pendingRecovery.current = true;
@@ -712,7 +802,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     const id = doc.id || crypto.randomUUID();
     // The editor already shows the new document. Keep its save snapshot
     // in sync even if Ctrl+S arrives before the next React render.
-    currentRef.current = { ...doc, id };
+    currentRef.current = { ...doc, id, content: bodyJSON(editor.state.doc) };
     disk.adopt(currentRef.current, unsaved, filename);
     setDocumentId(id);
     setTitle(doc.title);
@@ -769,13 +859,14 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       });
     } catch (error) { notify(fileProblem(error, '문서를 열 수 없습니다. 다시 시도하세요.')); }
   };
-  const readFile = async (file: File, filename = '') => {
-    let success = false;
+  type OpenResult = 'accept' | 'protect' | 'view' | null;
+  const readFile = async (file: File, filename = ''): Promise<OpenResult> => {
+    let outcome: OpenResult = null;
     if (/\.(hwp|hwpx)$/i.test(file.name)) {
       closePreview();
       setFileMenu(false); setModal(null); setCommand(false);
       setHwpFile(file);
-      return true;
+      return 'view';
     }
     setHwpFile(null);
     setBusy(true);
@@ -792,8 +883,9 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
         }
         const imported = disk.active ? { ...result.document, id: crypto.randomUUID() } : result.document;
         const loaded = await loadDoc(imported, result.html, false, filename);
-        success = loaded;
         if (loaded) {
+          outcome = result.protectOriginal ? 'protect' : 'accept';
+          if (filename && result.protectOriginal) notify('일부 원본 정보는 편집할 수 없어 별도 DOCX로 저장합니다.');
           setHwpFile(null);
           setImportNotes(result.warnings.filter(note => /[가-힣]/.test(note) && !/^Unrecognised /.test(note)));
         }
@@ -803,7 +895,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     } finally {
       setBusy(false);
     }
-    return success;
+    return outcome;
   };
   const receiveFile = async (request: DesktopFile) => {
     const { openId, name, data } = request;
@@ -817,9 +909,9 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     if (openId && resolve) {
       // An edit made while a large import was being parsed wins the current window.
       if (!loaded && occupied()) { await resolve(openId, 'forward'); return true; }
-      await resolve(openId, loaded && !/\.hwpx?$/i.test(name) ? 'accept' : 'discard');
+      await resolve(openId, loaded && loaded !== 'view' ? loaded : 'discard');
     }
-    return loaded;
+    return !!loaded;
   };
   const showHwpResult = (file: File, comparison: string, warnings: string[]) => {
     setHwpOriginal({ file, comparison, warnings });
@@ -928,11 +1020,49 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     setFileMenu((open) => !open);
     if (fileMenu) editor?.commands.focus();
   };
-  const save = async (mode: "save" | "saveAs" | "export" = "save"): Promise<boolean> => {
-    const extension = "docx";
-    if (!editor || fileActionPending.current || nativeFileOperation.current) return false;
-    if (mode === 'save' && disk.active && !disk.isDirty() && disk.name.toLowerCase().endsWith('.' + extension)) {
+  type SaveMode = 'save' | 'saveAs' | 'export';
+  const writeDocx = async ({ doc, baseline }: SaveSnapshot, mode: SaveMode) => {
+    const extension = 'docx';
+    const blob = await withoutEditorReflow(() => exportDocx(doc, { interactive: true }));
+    const limit = documentFileLimit(extension);
+    if (blob.size > limit) throw new Error(`${extension.toUpperCase()} 파일이 ${limit / 1024 / 1024} MiB를 넘습니다. 그림을 줄이거나 문서를 나눠 주세요.`);
+    const name = `${doc.title.replace(/[<>:"/\\|?*]/g, "-") || "문서"}.${extension}`;
+    if (window.wordDesktop) {
+      const result = await window.wordDesktop.saveFile({
+        name, extension, mode, data: new Uint8Array(await blob.arrayBuffer()),
+      });
+      if (!result) return false;
+      if (doc.id !== currentRef.current.id) return false;
+      if (mode !== 'export') disk.saved(baseline, typeof result === 'object' ? result.name : name);
+    } else if (session.current) {
+      const { saveAndroidFile } = await import('./android/platform');
+      const result = await saveAndroidFile(new File([blob], name, { type: blob.type }));
+      if (result !== 'completed') { notify(result === 'cancelled' ? '저장을 취소했습니다' : '다운로드를 요청했습니다. 완료 여부를 확인하세요.'); return false; }
+      if (disk.matches(baseline)) session.current.onSaved();
+    } else download(blob, name);
+    return true;
+  };
+  const save = async (mode: SaveMode = 'save'): Promise<boolean> => {
+    if (!editor) return false;
+    // A second Save may arrive while the first DOCX is being serialized or
+    // written. Remember only the last explicitly requested revision. Never
+    // replay a cancelled dialog or capture typing that happened after Save.
+    const active = activeSave.current;
+    if (mode === 'save' && active && active.job.writing.doc.id === currentRef.current.id) {
+      active.job.next = disk.matches(active.job.writing.baseline) ? undefined : disk.snapshot();
+      // The originating Save reports the failure once. Every queued caller,
+      // including Save and Close, must also receive a definitive false.
+      return active.task.catch(() => false);
+    }
+    if (fileActionPending.current || nativeFileOperation.current) return false;
+    if (mode === 'save' && disk.active && !disk.isDirty() && disk.name.toLowerCase().endsWith('.docx')) {
       setFileMenu(false);
+      try {
+        if (!await disk.verifySaved()) return false;
+      } catch (error) {
+        notify(fileProblem(error, '원본 파일을 확인할 수 없습니다. 다른 이름으로 저장해 주세요.'));
+        return false;
+      }
       notify('이미 저장된 문서입니다.');
       return true;
     }
@@ -941,35 +1071,31 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     setBusy(true);
     setFileMenu(false);
     try {
-      const doc = structuredClone(currentRef.current);
-      const snapshot = disk.capture(doc);
-      const blob = await withoutEditorReflow(() => exportDocx(doc, { interactive: true }));
-      const limit = documentFileLimit(extension);
-      if (blob.size > limit) throw new Error(`${extension.toUpperCase()} 파일이 ${limit / 1024 / 1024} MiB를 넘습니다. 그림을 줄이거나 문서를 나눠 주세요.`);
-      const name = `${doc.title.replace(/[<>:"/\\|?*]/g, "-") || "문서"}.${extension}`;
-      if (window.wordDesktop) {
-        const result = await window.wordDesktop.saveFile({
-          name, extension, mode, data: new Uint8Array(await blob.arrayBuffer()),
-        });
-        if (!result) return false;
-        if (mode !== 'export')
-          disk.saved(snapshot, typeof result === 'object' ? result.name : name);
-      } else if (session.current) {
-        const { saveAndroidFile } = await import('./android/platform');
-        const result = await saveAndroidFile(new File([blob], name, { type: blob.type }));
-        if (result !== 'completed') { notify(result === 'cancelled' ? '저장을 취소했습니다' : '다운로드를 요청했습니다. 완료 여부를 확인하세요.'); return false; }
-        session.current.onSaved();
-      } else download(blob, name);
-      if (unusedStartupDocument(doc)) {
+      const job: PendingSave['job'] = { writing: disk.snapshot() };
+      const run = async () => {
+        if (!await writeDocx(job.writing, mode)) return false;
+        while (job.next) {
+          job.writing = job.next;
+          job.next = undefined;
+          if (!await writeDocx(job.writing, 'save')) return false;
+        }
+        return true;
+      };
+      const task = run();
+      if (disk.active && mode !== 'export') activeSave.current = { job, task };
+      if (!await task) return false;
+      if (unusedStartupDocument(job.writing.doc)) {
         startupTouched.current = true;
         setRevision(value => value + 1);
       }
-      notify("DOCX 파일을 저장했습니다");
+      notify(disk.matches(job.writing.baseline) ? 'DOCX 파일을 저장했습니다'
+        : '저장 중 변경된 내용이 남아 있습니다. 다시 저장해 주세요.');
       return true;
     } catch (e) {
       notify('저장 실패: ' + fileProblem(e, '다른 이름으로 저장해 주세요.'));
       return false;
     } finally {
+      activeSave.current = null;
       fileActionPending.current = false;
       session.current?.onBusy?.(false);
       setBusy(false);
@@ -1087,7 +1213,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
   };
   const focusEditor = () => { editor?.commands.focus(undefined, { scrollIntoView: false }); };
   const ribbon = useRibbonNavigation({
-    compact: androidSession?.shortWindow,
+    compact: androidSession?.shortWindow ?? short,
     disabled: !!(modal || command || updates.open || failedTransition || printPreview || previewPreparing ||
       hwpFile || busy || fileOperation || (androidSession && !androidSession.active)),
     mac, file: fileMenu, focusEditor, openSearch: openCommands, openFile: toggleFileMenu,
@@ -1097,6 +1223,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     !!(readOnly || fileMenu || printPreview || previewPreparing || modal || command || hwpFile ||
        updates.open || busy || (androidSession && !androidSession.active)));
   const openLink = () => {
+    setLinkError(false);
     setModalValue(editor?.getAttributes("link").href || "https://");
     setModal("link");
   };
@@ -1178,6 +1305,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     };
     window.addEventListener("keydown", key);
     const off = window.wordDesktop?.onMenu((a) => {
+      if (overlays.current.modal) return;
       if (a === 'updates' || a === 'updates-check') { showUpdates.current(a === 'updates-check'); return; }
       if (document.querySelector('.update-dialog[open]')) return;
       if (document.querySelector('.hwp-reader[open]')) return;
@@ -1232,11 +1360,12 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
     const index = (i + matches.length) % matches.length;
     setFindIndex(index);
     searchInput.current?.focus({ preventScroll: true });
-    editor
-      .chain()
-      .setTextSelection(matches[index])
-      .scrollIntoView()
-      .run();
+    editor.commands.setTextSelection(matches[index]);
+    revealFindResult(editor, workspaceRef.current);
+  };
+  const closeNavigation = () => {
+    setNavigation(false);
+    editor.commands.focus(undefined, { scrollIntoView: navTab !== '제목' && !!matches[findIndex] });
   };
   const replaceMatch = (all = false) => {
     if (!word || !matches.length) return;
@@ -1485,7 +1614,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
               onKeyDown={e => {
                 if (e.key === 'Enter' && !e.nativeEvent.isComposing) focusEditor();
               }}
-              onChange={(e) => setTitle(e.target.value)}
+              onChange={e => renameDocument(e.target.value)}
             />
             <span className={saveError ? 'save-indicator error' : 'save-indicator'}
               title={disk.name ? disk.name + " · " + saveState : saveState} aria-label={saveState}>
@@ -1571,6 +1700,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
           aria-label="리본 메뉴 펼치기" title={mac ? '리본 메뉴 펼치기 (⌘F1)' : '리본 메뉴 펼치기 (Ctrl+F1)'} onClick={ribbon.toggle}>
           <ChevronDown size={16}/>
         </button>}
+        <RibbonPager tabs/>
       </nav>
       {ribbon.visible && (
         <div
@@ -2309,7 +2439,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
               </Group>
             </>
           )}
-          {androidSession ? androidSession.ribbonEnd(tab, ribbonToggle) : ribbonToggle}
+          <RibbonPager key={tab}>{ribbonToggle}</RibbonPager>
         </div>
       )}
       <main className="workspace-shell" inert={fileMenu || !!printPreview}>
@@ -2319,7 +2449,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
               <h3>탐색</h3>
               <IconButton
                 label="탐색 창 닫기"
-                onClick={() => setNavigation(false)}
+                onClick={closeNavigation}
               >
                 <X size={17} />
               </IconButton>
@@ -2369,8 +2499,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                 if (e.key !== 'Escape' || e.nativeEvent.isComposing || e.keyCode === 229) return;
                 e.preventDefault();
                 e.stopPropagation();
-                setNavigation(false);
-                editor.commands.focus(undefined, { scrollIntoView: false });
+                closeNavigation();
               }}>
                 <div className="search-box">
                   <Search size={15} />
@@ -2832,15 +2961,10 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
         </div>
       )}
       {modal && (
-        <div className="modal-overlay" onMouseDown={() => setModal(null)}>
-          <section
-            className={`dialog ${modal === "new" ? "template-dialog" : ""}`}
-            role="dialog"
-            aria-modal="true"
-            onMouseDown={(e) => e.stopPropagation()}
-          >
+        <EditorDialog key={modal} dismiss={() => setModal(null)}>
+          <section className={`dialog ${modal === "new" ? "template-dialog" : ""}`}>
             <div className="dialog-heading">
-              <h2>
+              <h2 id="editor-dialog-title">
                 {
                   {
                     new: "새 문서",
@@ -2919,13 +3043,14 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                 <label className="dialog-field">
                   주소
                   <input
-                    autoFocus
                     aria-label="링크 주소"
                     value={modalValue}
-                    onChange={(e) => setModalValue(e.target.value)}
+                    aria-invalid={linkError}
+                    onChange={(e) => { setLinkError(false); setModalValue(e.target.value); }}
                     placeholder="https://example.com"
                   />
                 </label>
+                {linkError && <p role="alert">http, https, mailto 또는 tel 주소를 입력하세요</p>}
                 <div className="dialog-actions">
                   <button
                     onClick={() => {
@@ -2939,9 +3064,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
                     className="primary"
                     onClick={() => {
                       if (!/^(https?:\/\/|mailto:|tel:)/i.test(modalValue)) {
-                        notify(
-                          "http, https, mailto 또는 tel 주소를 입력하세요",
-                        );
+                        setLinkError(true);
                         return;
                       }
                       if (editor.state.selection.empty)
@@ -3130,7 +3253,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
               </div>
             )}
           </section>
-        </div>
+        </EditorDialog>
       )}
       <UpdateCenter updates={updates} currentVersion={APP_VERSION} />
       {failedTransition && <SaveFailureDialog title={title}

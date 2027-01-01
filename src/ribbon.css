@@ -16,7 +16,6 @@
   --caption-width: 0px;
   --ribbon-pad: 12px;
 }
-.office-shell[data-native-desktop], .office-shell[data-android-desktop] { min-width: 0; }
 .office-shell.desktop-windows { --caption-width: clamp(150px, 100vw - env(titlebar-area-width, 100vw), 220px); }
 :root[data-chrome="light"] .office-shell {
   --ink-icon: #343a42;
@@ -173,10 +172,11 @@
 .tabs .expand-ribbon { padding: 0 5px; }
 .ribbon {
   display: flex; flex: none; position: relative; z-index: 20;
-  height: 97px; padding: 5px 25px 5px var(--ribbon-pad); margin: 0 8px;
+  --rail-width: 25px;
+  height: 97px; padding: 5px 0 5px var(--ribbon-pad); margin: 0 8px;
   background: var(--chrome-ribbon); border: 1px solid var(--ribbon-edge);
   border-radius: 8px; box-shadow: var(--ribbon-shadow);
-  overflow-x: auto; overflow-y: hidden; scrollbar-width: thin;
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
 }
 .read-mode .ribbon[inert] { opacity: .55; }
 .temporary-ribbon {
@@ -188,7 +188,7 @@
   padding: 0 var(--ribbon-pad) 18px; border-right: 1px solid var(--ribbon-edge);
 }
 .ribbon-group:first-child { padding-left: 0; }
-.ribbon-group:last-of-type { border-right: 0; }
+.ribbon-group:has(+ .ribbon-pager) { border-right: 0; }
 .group-content { display: flex; align-items: center; gap: 4px; height: 100%; }
 .group-label {
   position: absolute; bottom: 0; left: 0; right: 0;
@@ -300,10 +300,31 @@
   .style-more .compact-drop > svg:not(.drop-indicator) { display: block; color: var(--ink-blue); }
   .style-gallery .style-more button.compact-drop { flex-direction: column; width: 100%; gap: 6px; }
 }
-.collapse-ribbon {
-  position: absolute; bottom: 2px; right: 3px; height: 20px; padding: 0 3px;
-  display: grid; place-items: center; border-radius: 3px; color: var(--chrome-secondary);
+/* Sticky controls keep the last group reachable with the mouse, touch or Tab. */
+.ribbon-group :is(button, input, select) { scroll-margin-inline-end: var(--rail-width); }
+.ribbon-pager, .tab-pager {
+  position: sticky; right: 0; z-index: 1; display: flex; flex: none;
 }
+.ribbon-pager {
+  flex: 0 0 var(--rail-width); margin-left: auto; flex-direction: column; justify-content: flex-end;
+  background: var(--chrome-ribbon);
+}
+.ribbon-pager button, .tab-pager button {
+  display: grid; place-items: center; flex: 1 1 0; padding: 0; border-radius: 3px; color: var(--chrome-secondary);
+}
+.ribbon-pager button { max-height: 28px; }
+.ribbon-pager button:disabled, .tab-pager button:disabled { opacity: .32; }
+.ribbon-pager button:active:not(:disabled), .tab-pager button:active:not(:disabled) { background: var(--pressed); }
+.tab-pager { background: var(--chrome-title); box-shadow: 10px 0 var(--chrome-title); }
+.tab-pager:not(:empty), .ribbon-pager:has([data-ribbon-page]) { border-left: 1px solid var(--ribbon-edge); }
+.tab-pager button { min-width: 26px; }
+.tabs:has(.tab-pager button) {
+  overflow-x: auto; scrollbar-width: none;
+}
+.tabs:has(.tab-pager button) > button, .tabs:has(.tab-pager button) .mode-dropdown > button {
+  scroll-margin-inline-end: 53px;
+}
+[data-ribbon-tips] .tabs:has(.tab-pager button) [data-keytip]::before { bottom: 0; }
 .dropdown { position: relative; display: inline-block; }
 .dropdown-button {
   display: flex; align-items: center; justify-content: center; gap: 3px;
@@ -362,7 +383,8 @@
   .office-shell { --ribbon-pad: 6px; }
   .topbar { --title-pad: 8px; --search-width: 24vw; }
   .topbar .icon-button { width: 25px; min-width: 25px; }
-  .save-indicator { display: none; }
+  /* Leave the saved, modified or recovery error icon beside the name. */
+  .document-title :is(input, input:focus) { min-width: min(58px, 100% - 20px); }
   .command-trigger kbd { display: none; }
   .command-results { min-width: 290px; }
   .tabs { padding-inline: 6px; }
@@ -375,23 +397,50 @@
   .style-choice > span { font-size: 14px; }
   .style-choice[data-level="1"] > span { font-size: 16px; }
 }
+@media (min-width: 541px) and (max-width: 972px) {
+  .save-indicator > span { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+}
 @media (max-width: 839px) {
   .document-title { max-width: 20vw; flex: 0 1 auto; }
   .tabs { overflow-x: auto; scrollbar-width: none; }
   .ribbon { margin: 0 4px; }
   .command-box { position: static; width: 140px; transform: none; flex: 1 0 90px; margin-left: auto; }
-  .command-dialog { position: absolute; inset: 4px 10px auto; height: 32px; z-index: 2; }
+  .command-dialog { position: absolute; inset: 4px calc(10px + var(--caption-width)) auto 10px; height: 32px; z-index: 2; }
   .command-results { min-width: 0; }
   .styles-group { flex: 1 0 124px; }
-  .collapse-ribbon { position: sticky; right: -22px; margin-left: auto; align-self: flex-end; background: var(--chrome-ribbon); }
   .statusbar > .status-divider, .statusbar > span:not(.status-spacer, .inline-progress, .painter-status) { display: none; }
 }
 @media (max-width: 700px) {
   .tabs > [data-ribbon-tab] { padding-inline: 8px; }
+  .office-shell:not([data-android-desktop]) .app-brand { display: none; }
+  .office-shell:not([data-android-desktop]) .command-box { flex: 0 0 32px; }
+  .office-shell:not([data-android-desktop]) .command-trigger { justify-content: center; padding: 0; }
+  .office-shell:not([data-android-desktop]) .command-trigger span { display: none; }
   .document-title { min-width: 70px; }
-  .document-title input:focus { min-width: 58px; }
   .statusbar { gap: 3px; padding-inline: 5px; overflow-x: auto; scrollbar-width: none; white-space: nowrap; }
   .statusbar input[type="range"] { width: 80px; }
+}
+@media (max-width: 399px) {
+  .office-shell:not([data-android-desktop]) .statusbar { gap: 1px; }
+  .office-shell:not([data-android-desktop]) .statusbar > button { padding-inline: 2px; }
+  .office-shell:not([data-android-desktop]) .statusbar input[type="range"] { flex: 1; min-width: 22px; }
+  .office-shell:not([data-android-desktop]) .status-spacer { flex: none; }
+}
+@media (max-width: 540px) {
+  /* Give the system caption its own row at high zoom. */
+  .office-shell:not([data-android-desktop]) { --title-height: 74px; }
+  .office-shell:not([data-android-desktop]) .topbar {
+    display: grid; grid-template-columns: 1fr 32px 25px; grid-template-rows: 40px 34px;
+    row-gap: 0; padding-inline: 6px;
+  }
+  .office-shell:not([data-android-desktop]) .document-title {
+    grid-column: 1 / -1; grid-row: 1; min-width: 0; max-width: calc(100% - var(--caption-width));
+  }
+  .office-shell:not([data-android-desktop]) .document-title :is(input, input:focus) { min-width: min(58px, 40%); }
+  .office-shell:not([data-android-desktop]) .title-space { display: none; }
+  .office-shell:not([data-android-desktop]) .command-box { width: 32px; }
+  .office-shell:not([data-android-desktop]) .command-dialog { inset: 40px 6px auto; }
+  .office-shell:not([data-android-desktop]) .command-results { max-height: calc(100dvh - 84px); }
 }
 .office-shell[data-android-desktop] {
   --title-height: calc(56px + var(--office-cutout-top, 0px));
@@ -445,7 +494,4 @@
   [data-android-desktop] .button-row .icon-button, [data-android-desktop] .font-row .icon-button {
     width: 31px; min-width: 31px;
   }
-}
-@media (min-width: 700px) and (max-width: 839px) {
-  [data-android-desktop] .collapse-ribbon { position: absolute; right: 3px; }
 }

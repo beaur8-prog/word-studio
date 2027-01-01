@@ -16,6 +16,25 @@ async function canonical(filename) {
   }
 }
 
+// A Save As or print dialog grants permission for the target the user saw.
+// Do not replace a file created, moved or changed during the pending write.
+async function guardDestination(filename) {
+  async function version() {
+    try {
+      const stat = await fs.stat(filename, { bigint: true });
+      return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    }
+  }
+  const expected = await version();
+  return async () => {
+    if (await version() !== expected)
+      throw new Error('저장할 파일이 변경되었습니다. 다른 이름으로 저장해 주세요.');
+  };
+}
+
 async function checkVersion(filename, expected) {
   let actual;
   try {
@@ -53,6 +72,19 @@ function createDocumentWindows() {
     states,
     focus,
     binding: win => bindings.get(win),
+    async verify(win) {
+      // An unchanged editor does not imply the file is still on disk. Never
+      // rewrite an untouched DOCX just to check it, especially a lossy import.
+      const current = bindings.get(win);
+      if (!current) return false;
+      try {
+        await checkVersion(current.filename, current);
+        return bindings.get(win) === current;
+      } catch {
+        if (bindings.get(win) === current) current.protectOriginal = true;
+        return false;
+      }
+    },
     async offer(win, filename, read) {
       const resolved = await canonical(filename);
       const existing = owner(resolved);
@@ -72,13 +104,13 @@ function createDocumentWindows() {
     },
     transfer(win, id, child) { ticketFor(win, id).win = child; },
     payload(win, id) { return ticketFor(win, id).payload; },
-    finish(win, id, accepted) {
+    finish(win, id, action) {
       const ticket = ticketFor(win, id);
       tickets.delete(id);
-      if (!accepted) return;
+      if (action !== 'accept' && action !== 'protect') return;
       const { filename, hash, payload } = ticket;
       const extension = path.extname(filename).slice(1).toLowerCase();
-      bindings.set(win, { filename, extension, hash, size: payload.data.length });
+      bindings.set(win, { filename, extension, hash, size: payload.data.length, protectOriginal: action === 'protect' });
     },
     clear(win) {
       bindings.delete(win);
@@ -93,12 +125,15 @@ function createDocumentWindows() {
       const other = owner(filename);
       if (other && other !== win) throw new Error('다른 창에서 열려 있는 파일입니다. 다른 이름을 선택하세요.');
       const same = previous && key(previous.filename) === key(filename);
+      if (same && previous.protectOriginal)
+        throw new Error('원본을 보존하려면 다른 이름으로 저장해 주세요.');
       if (same && previous.extension !== file.extension) throw new Error('원본과 같은 형식으로 저장하세요.');
-      if (bind && (!directFormats.has(file.extension) || path.extname(filename).slice(1).toLowerCase() !== file.extension))
+      if (!directFormats.has(file.extension) || path.extname(filename).slice(1).toLowerCase() !== file.extension)
         throw new Error('선택한 형식에 맞는 확장자로 저장하세요.');
+      const beforeReplace = same ? () => checkVersion(filename, previous) : await guardDestination(filename);
       const update = bind || same;
       const hash = update && digest(file.data);
-      await atomicWrite(filename, file.data, same ? () => checkVersion(filename, previous) : undefined);
+      await atomicWrite(filename, file.data, beforeReplace);
       if (update && !win.isDestroyed())
         bindings.set(win, { filename, extension: file.extension, hash, size: file.data.length });
       return filename;
@@ -106,4 +141,4 @@ function createDocumentWindows() {
   };
 }
 
-module.exports = { createDocumentWindows };
+module.exports = { createDocumentWindows, guardDestination };

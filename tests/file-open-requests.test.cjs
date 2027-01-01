@@ -21,6 +21,8 @@ async function desktop(t, platform, argv = []) {
   const frame = { url: pathToFileURL(path.resolve(__dirname, '../dist/index.html')).href };
   const contents = Object.assign(new EventEmitter(), { mainFrame: frame, setWindowOpenHandler() {},
     send: (...args) => notices.push(args) });
+  const display = { id: 1, workArea: { x: 0, y: 0, width: 1280, height: 720 } };
+  const screen = Object.assign(new EventEmitter(), { getPrimaryDisplay: () => display, getDisplayMatching: () => display });
   const app = Object.assign(events, {
     isPackaged: true, setName() {}, setPath() {}, setAppUserModelId() {}, getPath: () => profile,
     commandLine: { getSwitchValue: () => '', hasSwitch: () => false, appendSwitch() {} },
@@ -31,10 +33,11 @@ async function desktop(t, platform, argv = []) {
     __dirname: path.dirname(filename), process: { ...process, platform, argv: ['Word Studio', ...argv] },
     Buffer, Uint8Array, URL, setTimeout, clearTimeout,
     require: id => id === 'electron' ? {
-      app, systemPreferences: { setUserDefault() {} },
+      app, screen, systemPreferences: { setUserDefault() {} },
       BrowserWindow: class extends EventEmitter {
         webContents = contents;
-        constructor() { super(); windows++; }
+        constructor({ x, y, width, height }) { super(); windows++; this.bounds = { x, y, width, height }; }
+        getBounds() { return this.bounds; }
         isDestroyed() { return false; } isMinimized() { return false; } isVisible() { return true; }
         show() {} focus() {} setMenuBarVisibility() {} async loadFile() {}
       },

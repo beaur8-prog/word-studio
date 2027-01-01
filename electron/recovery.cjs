@@ -6,6 +6,16 @@ const MAX = require('./document-limits.json').studioDocumentBytes;
 const ID = /^[a-zA-Z0-9_-]{1,128}$/;
 const INLINE_MAX = 64 * 1024 * 1024;
 
+// A truncated generation can still be a readable file. Rotating it over the
+// known-good predecessor would remove the only fallback on the next save.
+function readableGeneration(id, raw) {
+  if (typeof raw !== 'string') return false;
+  try {
+    const doc = JSON.parse(raw);
+    return doc?.format === 'word-studio' && doc.id === id;
+  } catch { return false; }
+}
+
 function createRecoveryStore(directory) {
   let pending = Promise.resolve();
   const snapshotName = (id, name) => typeof name === 'string' && name.startsWith(id + '.') && /^[a-zA-Z0-9_-]+\.[0-9a-f-]{36}\.snapshot$/.test(name);
@@ -46,7 +56,7 @@ function createRecoveryStore(directory) {
       if (!name.endsWith('.json') || !ID.test(name.slice(0, -5))) continue;
       try {
         const record = await readRecord(path.join(directory, name));
-        if (!record || (record.version !== 2 && typeof record.current !== 'string')) continue;
+        if (!record || (record.version !== 2 && typeof record.current !== 'string' && typeof record.previous !== 'string')) continue;
         candidates.push({ id: name.slice(0, -5), record });
         candidates.sort((a, b) => String(b.record.savedAt).localeCompare(String(a.record.savedAt)));
         if (candidates.length > 20) candidates.pop();
@@ -74,10 +84,13 @@ function createRecoveryStore(directory) {
       await fs.mkdir(directory, { recursive: true });
       const filename = path.join(directory, doc.id + '.json');
       let prior;
-      try { prior = await readRecord(filename); } catch {}
+      try { prior = await readRecord(filename); }
+      catch (error) { if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error; }
+      const priorText = prior?.version === 2 ? undefined :
+        [prior?.current, prior?.previous].find(value => readableGeneration(doc.id, value));
       if (prior?.version !== 2 && Buffer.byteLength(serialized) <= INLINE_MAX &&
-          (!prior?.current || typeof prior.current === 'string' && Buffer.byteLength(prior.current) <= INLINE_MAX)) {
-        await atomicRecord(filename, { current: serialized, previous: prior?.current, savedAt: new Date().toISOString() });
+          (!priorText || Buffer.byteLength(priorText) <= INLINE_MAX)) {
+        await atomicRecord(filename, { current: serialized, previous: priorText, savedAt: new Date().toISOString() });
         return true;
       }
       const created = []; let committed = false;
@@ -85,10 +98,14 @@ function createRecoveryStore(directory) {
         let previousFile;
         if (prior?.version === 2) {
           for (const name of [prior.currentFile, prior.previousFile]) {
-            if (await readSnapshot(doc.id, name).then(() => true).catch(() => false)) { previousFile = name; break; }
+            if (!snapshotName(doc.id, name)) continue;
+            const raw = await readSnapshot(doc.id, name).catch(error => {
+              if (error.code !== 'ENOENT') throw error;
+            });
+            if (readableGeneration(doc.id, raw)) { previousFile = name; break; }
           }
-        } else if (typeof prior?.current === 'string' && Buffer.byteLength(prior.current) <= MAX) {
-          previousFile = await writeSnapshot(doc.id, prior.current); created.push(previousFile);
+        } else if (priorText && Buffer.byteLength(priorText) <= MAX) {
+          previousFile = await writeSnapshot(doc.id, priorText); created.push(previousFile);
         }
         const currentFile = await writeSnapshot(doc.id, serialized); created.push(currentFile);
         await atomicRecord(filename, { version: 2, currentFile, previousFile, savedAt: new Date().toISOString() }); committed = true;

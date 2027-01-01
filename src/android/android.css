@@ -14,15 +14,15 @@
 .android-reader-tools { flex: 0 0 auto; display: flex; justify-content: space-around; align-items: stretch; gap: 0; background: var(--chrome-title); border-top: 1px solid var(--chrome-border); padding: 4px max(4px, var(--office-cutout-right, env(safe-area-inset-right, 0px))) calc(4px + var(--office-cutout-bottom, env(safe-area-inset-bottom, 0px))) max(4px, var(--office-cutout-left, env(safe-area-inset-left, 0px))); }
 .android-reader-tools button { flex: 1; min-width: 0; padding: 8px 2px; overflow-wrap: anywhere; }
 .android-status { flex: 0 0 auto; font-size: 12px; padding: 4px 12px; color: var(--chrome-secondary); }
-.android-message { position: fixed; z-index: 500; bottom: calc(76px + var(--office-cutout-bottom, env(safe-area-inset-bottom, 0px))); left: 12px; right: 12px; display: flex; align-items: center; padding: 8px 12px; gap: 8px; border: 1px solid var(--accent); border-radius: 10px; background: var(--chrome-surface); box-shadow: 0 4px 12px #0008; font-size: 14px; }
+.android-message { position: fixed; z-index: 500; bottom: calc(var(--android-bottom, 0px) + 76px + var(--office-cutout-bottom, env(safe-area-inset-bottom, 0px))); left: 12px; right: 12px; display: flex; align-items: center; padding: 8px 12px; gap: 8px; border: 1px solid var(--accent); border-radius: 10px; background: var(--chrome-surface); box-shadow: 0 4px 12px #0008; font-size: 14px; }
 .android-message span { flex: 1; overflow-wrap: anywhere; }
-.android-operation { position: fixed; z-index: 600; inset: auto 12px 20%; padding: 18px; border: 1px solid var(--chrome-border); border-radius: 12px; background: var(--chrome-surface); display: grid; gap: 12px; }
+.android-operation { position: fixed; z-index: 600; inset: auto 12px calc(var(--android-bottom, 0px) + var(--android-height, 100dvh) * .12); max-height: calc(var(--android-height, 100dvh) * .8); overflow: auto; padding: 18px; border: 1px solid var(--chrome-border); border-radius: 12px; background: var(--chrome-surface); display: grid; gap: 12px; }
 .android-operation progress { width: 100%; }
 .android-paper-viewport { flex: 1; min-height: 0; overflow: auto; padding: 12px; overscroll-behavior: contain; overflow-anchor: none; scrollbar-gutter: stable; touch-action: pan-x pan-y pinch-zoom; }
 .android-paper-layer { position: relative; margin: 0 auto; max-width: none; }
 .android-paper-slot { position: absolute; left: 50%; transform: translateX(-50%); }
 .android-paper-slot > .print-page { margin: 0; transform-origin: top left; user-select: text; }
-.android-sheet { position: fixed; inset: auto 0 0; margin: 0; width: 100%; max-width: 100%; max-height: min(85dvh, calc(var(--android-height, 100dvh) - 16px)); padding: 0 0 var(--office-cutout-bottom, env(safe-area-inset-bottom, 0px)); overflow: auto; color: var(--chrome-text); background: var(--chrome-surface); border: 1px solid var(--chrome-border); border-radius: 16px 16px 0 0; font-size: 16px; }
+.android-sheet { position: fixed; inset: auto 0 var(--android-bottom, 0px); scroll-padding-block: 68px 8px; margin: 0; width: 100%; max-width: 100%; max-height: min(85dvh, calc(var(--android-height, 100dvh) - 16px)); padding: 0 0 var(--office-cutout-bottom, env(safe-area-inset-bottom, 0px)); overflow: auto; color: var(--chrome-text); background: var(--chrome-surface); border: 1px solid var(--chrome-border); border-radius: 16px 16px 0 0; font-size: 16px; }
 .android-sheet::backdrop { background: #0008; }
 .android-sheet > header { position: sticky; top: 0; display: flex; align-items: center; gap: 12px; padding: 8px 16px; background: var(--chrome-surface); border-bottom: 1px solid var(--chrome-border); z-index: 1; }
 .android-sheet h2 { font-size: 18px; flex: 1; margin: 0; }
@@ -44,7 +44,7 @@
 .hwp-reader[data-android="true"] .hwp-progress-panel { overflow-y: auto; max-height: 45%; padding: 12px; }
 .hwp-reader[data-android="true"] .android-hwp-message { font-size: 14px; padding: 8px 12px; margin: 0; }
 @media (min-width: 840px) {
-  .android-sheet { inset: 12px 12px 12px auto; width: 380px; max-height: calc(var(--android-height, 100dvh) - 24px); border-radius: 12px; }
+  .android-sheet { inset: calc(12px + var(--android-top, 0px)) 12px calc(12px + var(--android-bottom, 0px)) auto; width: 380px; max-height: calc(var(--android-height, 100dvh) - 24px); border-radius: 12px; }
   .android-reader-tools { justify-content: center; }
   .android-reader-tools button { max-width: 180px; }
 }
@@ -128,7 +128,14 @@
 .android-editor-pane .android-editor-stage > .document-stack { background: transparent; }
 .android-editor-zoom { flex: 0 0 auto; display: flex; justify-content: flex-end; align-items: center; gap: 4px; padding-inline: 8px; background: var(--chrome-surface); border-top: 1px solid var(--chrome-border); }
 .android-editor-zoom > span { margin-right: auto; font-size: 12px; }
-.android-shell { position: relative; }
+.android-shell { position: relative; top: var(--android-top, 0px); }
+.android-shell .modal-overlay { top: var(--android-top, 0px); bottom: auto; height: var(--android-height, 100dvh); }
+.android-shell[data-short] .modal-overlay .dialog { padding: 12px; }
+.android-shell[data-short] .modal-overlay textarea { height: 76px; }
+.android-tablet-editor .command-results {
+  max-height: min(480px, calc(var(--android-height, 100dvh) - 62px - var(--office-cutout-top, 0px)));
+}
+.android-tablet-editor .toast { bottom: calc(var(--android-bottom, 0px) + 45px); }
 .android-tablet-editor { flex: 1; min-height: 0; min-width: 0; overflow: auto; }
 .android-tablet-editor[data-active="false"] { position: absolute; inset: 0; visibility: hidden; pointer-events: none; z-index: -1; }
 .android-shell[data-tablet-editor="true"] > .android-topbar,
@@ -141,8 +148,11 @@
 
 @media (max-height: 479px) { .android-shell[data-mode="edit"] > .android-reader-tools { display: none; } }
 
-.android-shell[data-mode="edit"] > .android-message { bottom: calc(160px + var(--office-cutout-bottom, env(safe-area-inset-bottom, 0px))); max-height: 25vh; overflow: auto; }
-@media (max-height: 479px) { .android-shell[data-mode="edit"] > .android-message { bottom: 56px; } }
+.android-shell[data-mode="edit"] > .android-message {
+  bottom: calc(var(--android-bottom, 0px) + 160px + var(--office-cutout-bottom, env(safe-area-inset-bottom, 0px)));
+  max-height: calc(var(--android-height, 100dvh) * .25); overflow: auto;
+}
+.android-shell[data-mode="edit"][data-short] > .android-message { bottom: calc(var(--android-bottom, 0px) + 56px); }
 
 .android-tablet-editor .tabs, .android-tablet-editor .ribbon { overflow-x: auto; }
 @media (max-width: 839px) {
@@ -163,17 +173,8 @@
 .android-tablet-editor .ribbon-group :is(button, input, select) {
   scroll-margin-inline-end: var(--rail-width);
 }
-.android-ribbon-pager {
-  position: sticky; right: 0; z-index: 1; flex: 0 0 var(--rail-width); margin-left: auto;
-  display: flex; flex-direction: column; justify-content: flex-end;
-  background: var(--chrome-ribbon); border-left: 1px solid var(--ribbon-edge);
-}
-.android-tablet-editor .android-ribbon-pager button {
-  position: static; align-self: stretch; flex: 1 1 0; max-height: 42px;
-  margin: 0; padding: 0; display: grid; place-items: center; color: var(--ink-blue);
-}
-.android-ribbon-pager button:disabled { opacity: .32; }
-.android-ribbon-pager button:active:not(:disabled) { background: var(--pressed); }
+.android-tablet-editor .ribbon-pager { border-left: 1px solid var(--ribbon-edge); }
+.android-tablet-editor .ribbon-pager button { max-height: 42px; color: var(--ink-blue); }
 .android-tablet-editor .styles-group { min-width: 41px; }
 .android-tablet-editor .tabs { scrollbar-width: thin; }
 .android-tablet-editor .tabs .expand-ribbon {

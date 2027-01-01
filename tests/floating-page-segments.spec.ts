@@ -116,7 +116,9 @@ for (const lead of [8, 20]) for (const forcedBreak of [true, false]) for (const 
       let end = 0; root.editor.state.doc.descendants((node: any, pos: number) => { if (node.isTextblock && node.textContent.startsWith('BEFORE ')) end = pos + 1 + node.content.size; });
       root.editor.commands.setTextSelection(end); root.editor.commands.focus();
     });
-    await page.keyboard.type(' EDITED'); await expect(editor(page)).toContainText(' EDITED');
+    // Assert a single undoable insertion. Separate keystrokes can span the
+    // history timeout while Chromium repaginates the floating drawings.
+    await page.keyboard.insertText(' EDITED'); await expect(editor(page)).toContainText(' EDITED');
     await page.keyboard.press('ControlOrMeta+z'); await expect.poll(() => editor(page).evaluate((root: any) => root.editor.getJSON())).toEqual(original);
     await page.keyboard.press('ControlOrMeta+Shift+z'); await expect(editor(page)).toContainText(' EDITED');
     await page.keyboard.press('ControlOrMeta+z'); await expect.poll(() => editor(page).evaluate((root: any) => root.editor.getJSON())).toEqual(original);

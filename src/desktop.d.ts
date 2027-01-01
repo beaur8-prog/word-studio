@@ -34,8 +34,9 @@ declare global {
       listWindows?(): Promise<EditorWindow[]>;
       focusWindow?(id: number): Promise<boolean>;
       openEditor?(seed: { serialized: string; recent: boolean; dirty: boolean }): Promise<void>;
-      resolveOpen?(id: string, action: 'forward' | 'accept' | 'discard'): Promise<void>;
+      resolveOpen?(id: string, action: 'forward' | 'accept' | 'protect' | 'discard'): Promise<void>;
       onSaveAndClose?(callback: () => void): () => void;
+      verifyDocument?(): Promise<boolean>;
       saveFile(payload: {
         mode?: 'save' | 'saveAs' | 'export';
         name: string;

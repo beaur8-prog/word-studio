@@ -26,6 +26,33 @@ test('native recovery serializes writes, preserves previous version and rejects 
   await fs.rmdir(directory);
 });
 
+for (const manifest of [false, true]) {
+  test(`saving after a corrupt ${manifest ? 'snapshot' : 'inline record'} retains the last readable copy`, async t => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'word-studio-recovery-corruption-'));
+    t.after(async () => {
+      for (const name of await fs.readdir(dir)) await fs.unlink(path.join(dir, name));
+      await fs.rmdir(dir);
+    });
+    const previous = JSON.stringify({ id: 'sample', format: 'word-studio', title: 'survived' });
+    const current = '{"id":"sample",';
+    const file = path.join(dir, 'sample.json');
+    if (manifest) {
+      const currentFile = 'sample.00000000-0000-4000-8000-000000000000.snapshot';
+      const previousFile = 'sample.00000000-0000-4000-8000-000000000001.snapshot';
+      await fs.writeFile(path.join(dir, currentFile), current);
+      await fs.writeFile(path.join(dir, previousFile), previous);
+      await fs.writeFile(file, JSON.stringify({ version: 2, currentFile, previousFile }));
+    } else await fs.writeFile(file, JSON.stringify({ current, previous }));
+    const store = createRecoveryStore(dir);
+    assert.equal((await store.list())[0].previous, previous);
+    const next = JSON.stringify({ id: 'sample', format: 'word-studio', title: 'more edits' });
+    await store.save(next);
+    const [record] = await store.list();
+    assert.equal(record.current, next);
+    assert.equal(record.previous, previous);
+  });
+}
+
 test('expanded picture documents above 40 MiB retain current and previous native recovery data', async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'word-studio-large-recovery-'));
   const store = createRecoveryStore(directory);

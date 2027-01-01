@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import fs from 'node:fs/promises';
-import { Document, Paragraph, Packer } from 'docx';
+import JSZip from 'jszip';
+import { Document, Header, Footer, Paragraph, Packer } from 'docx';
 
 type RequestedFile = { openId?: string; name: string; data: number[] };
 const textFile = (name: string, text: string): RequestedFile => ({ name, data: [...Buffer.from(text)] });
@@ -66,6 +67,34 @@ test('startup DOCX is opened after recovery initialization even when its notific
   await expect(page.locator('.toast')).toHaveCount(0);
   await page.getByRole('button', { name: '파일', exact: true }).click();
   await expect(notes).toHaveCount(0);
+});
+
+for (const [id, xml] of [
+  ['revision', '<w:del w:id="1" w:author="QA"><w:r><w:delText>이전 기록</w:delText></w:r></w:del>'],
+  ['insertion', '<w:ins w:id="2" w:author="QA"><w:r><w:t>추가 기록</w:t></w:r></w:ins>'],
+  ['math', '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r></m:oMath>'],
+  ['header', '<w:del w:id="3" w:author="QA"><w:r><w:delText>머리글 변경</w:delText></w:r></w:del>'],
+  ['footer', '<w:sdt><w:sdtContent><w:r><w:t>바닥글 양식</w:t></w:r></w:sdtContent></w:sdt>'],
+  ['footnotes', '<w:ins w:id="4" w:author="QA"><w:r><w:t>각주 기록</w:t></w:r></w:ins>'],
+  ['embedding', ''],
+  ['ordinary', ''],
+]) test(`DOCX open ticket selects the correct source protection for ${id}`, async ({ page }) => {
+  const original = await Packer.toBuffer(new Document({ sections: [{
+    headers: { default: new Header({ children: [new Paragraph('머리글')] }) },
+    footers: { default: new Footer({ children: [new Paragraph('바닥글')] }) },
+    children: [new Paragraph('본문')],
+  }] }));
+  const zip = await JSZip.loadAsync(original);
+  const part = id === 'header' ? 'word/header1.xml' : id === 'footer' ? 'word/footer1.xml' :
+    id === 'footnotes' ? 'word/footnotes.xml' : 'word/document.xml';
+  const text = await zip.file(part)!.async('string');
+  expect(text).toContain('</w:p>');
+  zip.file(part, text.replace('</w:p>', xml + '</w:p>'));
+  if (id === 'embedding') zip.file('word/embeddings/oleObject1.bin', 'embedded');
+  await desktop(page, [{ openId: id, name: id + '.docx', data: [...await zip.generateAsync({ type: 'nodebuffer' })] }]);
+  await expect(editor(page)).toContainText('본문');
+  await expect.poll(() => page.evaluate(() => (window as any).osFiles.resolutions))
+    .toEqual([id + (id === 'ordinary' ? '/accept' : '/protect')]);
 });
 
 test('several OS requests open in order and each previous document is preserved in recovery', async ({ page }) => {

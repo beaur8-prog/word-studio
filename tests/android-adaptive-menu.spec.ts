@@ -86,6 +86,129 @@ test('short tablet windows make room for editing and allow temporary or pinned P
   await expect(editor).toContainText('KEEP');
 });
 
+test('tablet rename survives further typing and determines the actual DOCX file name', async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as any).wordAndroid = { saveFile: async (file: File) => {
+      (window as any).savedName = file.name;
+      return 'completed';
+    } };
+  });
+  const editor = await blank(page, true);
+  const menu = page.getByRole('button', { name: '문서 메뉴', exact: true });
+  await menu.tap();
+  const title = page.locator('.android-sheet input[aria-label="문서 제목"]');
+  await title.fill('보고서 최종');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.office-shell input[aria-label="문서 제목"]')).toHaveValue('보고서 최종');
+  await editor.fill('수정 후에도 제목 유지');
+  await page.keyboard.press('Control+s');
+  await expect.poll(() => page.evaluate(() => (window as any).savedName)).toBe('보고서 최종.docx');
+  await menu.tap();
+  await expect(title).toHaveValue('보고서 최종');
+});
+
+test('tablet table picker stays tappable over a save notice and after a resize', async ({ page }) => {
+  await page.addInitScript(() => { (window as any).wordAndroid = { saveFile: async () => 'completed' }; });
+  const editor = await blank(page, true);
+  await page.setViewportSize({ width: 480, height: 330 });
+  await page.keyboard.press('Control+s');
+  await expect(page.locator('.toast')).toBeVisible();
+  await page.locator('[data-ribbon-tab="삽입"]').tap();
+  await page.getByRole('button', { name: '표', exact: true }).tap();
+  const menu = page.locator('.popover');
+  await expect(menu).toBeVisible();
+  await expect(page.locator('.toast')).toBeVisible();
+  expect(await menu.evaluate(el => {
+    const b = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2));
+  })).toBe(true);
+  await page.setViewportSize({ width: 320, height: 265 });
+  await menu.getByRole('button', { name: '6행 8열 표' }).tap();
+  await expect(editor.locator('table tr')).toHaveCount(6);
+  await expect(editor.locator('table tr').last().locator('td')).toHaveCount(8);
+  await expect(editor).toContainText('KEEP');
+});
+
+for (const tablet of [true, false]) {
+  test(`${tablet ? 'tablet' : 'phone'} only leaves after an acknowledged save, keeping edits on cancellation`, async ({ page }) => {
+    await page.addInitScript(() => {
+      let n = 0;
+      (window as any).wordAndroid = { saveFile: async () => {
+        (window as any).attempts = ++n;
+        return n === 1 ? 'cancelled' : 'completed';
+      } };
+    });
+    const editor = await blank(page, tablet);
+    await page.getByRole('button', { name: '문서 메뉴', exact: true }).tap();
+    await page.locator('.android-sheet').getByText('새 문서', { exact: true }).tap();
+    const save = page.getByRole('button', { name: 'Word 문서 사본 저장', exact: true });
+    await save.tap();
+    await expect.poll(() => page.evaluate(() => (window as any).attempts)).toBe(1);
+    await expect(save).toBeEnabled();
+    await expect(editor).toContainText('KEEP');
+    await save.tap();
+    await expect.poll(() => page.evaluate(() => (window as any).attempts)).toBe(2);
+    await expect(page.locator('.android-sheet')).toHaveCount(0);
+    await expect(editor).toBeVisible();
+    await expect(editor).toHaveText('');
+  });
+}
+
+async function keyboardWindow(page: Page, height: number) {
+  await page.evaluate(height => {
+    const viewport = window.visualViewport!;
+    Object.defineProperty(viewport, 'height', { configurable: true, value: height });
+    viewport.dispatchEvent(new Event('resize'));
+  }, height);
+}
+
+async function aboveKeyboard(page: Page, selector: string) {
+  const target = page.locator(selector);
+  await expect(target).toBeVisible();
+  await expect.poll(() => target.evaluate(el => {
+    const r = el.getBoundingClientRect();
+    const viewport = window.visualViewport!;
+    return r.y >= viewport.offsetTop && r.bottom <= viewport.offsetTop + viewport.height &&
+      el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+  })).toBe(true);
+}
+
+for (const tablet of [true, false]) {
+  test(`${tablet ? 'tablet' : 'phone'} title field stays above the keyboard while the layout viewport is unchanged`, async ({ page }) => {
+    const editor = await blank(page, tablet);
+    await page.getByRole('button', { name: '문서 메뉴', exact: true }).tap();
+    const field = '.android-sheet input[aria-label="문서 제목"]';
+    await page.locator(field).tap();
+    await keyboardWindow(page, 295);
+    await aboveKeyboard(page, field);
+    await page.locator(field).fill('화면에 보이는 제목');
+    await page.keyboard.press('Escape');
+    await keyboardWindow(page, 900);
+    await expect(editor).toContainText('KEEP');
+  });
+}
+
+test('tablet command results, table choices and comment actions all fit above the keyboard', async ({ page }) => {
+  const editor = await blank(page, true);
+  await keyboardWindow(page, 285);
+  await expect(page.locator('.ribbon')).toHaveCount(0);
+  await page.locator('[data-ribbon-tab="삽입"]').tap();
+  await page.getByRole('button', { name: '표', exact: true }).tap();
+  await aboveKeyboard(page, '.popover');
+  await page.keyboard.press('Escape');
+  await page.getByLabel('명령 검색 열기').tap();
+  await aboveKeyboard(page, '.command-results');
+  await page.keyboard.press('Escape');
+  await keyboardWindow(page, 900);
+  await page.locator('[data-ribbon-tab="삽입"]').tap();
+  await page.getByRole('button', { name: '새 메모', exact: true }).tap();
+  await keyboardWindow(page, 295);
+  await aboveKeyboard(page, '.dialog textarea');
+  await aboveKeyboard(page, '.dialog-actions button.primary');
+  await page.keyboard.press('Escape');
+  await expect(editor).toContainText('KEEP');
+});
+
 test('phone adapts to the visible keyboard area and restores the portrait choice', async ({ page }) => {
   const editor = await blank(page, false);
   const panel = page.locator('.android-ribbon-content');

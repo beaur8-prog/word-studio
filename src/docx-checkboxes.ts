@@ -1,4 +1,3 @@
-import type JSZip from 'jszip';
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const X = 'http://schemas.microsoft.com/office/word/2010/wordml';
 const child = (root: Element | undefined, name: string) => root && [...root.children].find(n => n.namespaceURI === W && n.localName === name);
@@ -66,10 +65,7 @@ export function restoreDocxCheckboxInputs(root: DocumentFragment) {
     input.replaceWith(document.createTextNode(input.checked ? '☒' : '☐'));
 }
 
-export async function countDocxCheckboxes(zip: JSZip, body: Document) {
-  const docs = [body];
-  const parts = Object.keys(zip.files).filter(p => /^word\/(?:header\d+|footer\d+|footnotes|endnotes|comments)\.xml$/.test(p));
-  docs.push(...await Promise.all(parts.map(async p => new DOMParser().parseFromString(await zip.file(p)!.async('string'), 'application/xml'))));
-  return docs.reduce((sum, doc) => sum + doc.getElementsByTagNameNS(X, 'checkbox').length +
-    ([...doc.getElementsByTagNameNS(W, 'instrText')].map(n => n.textContent || '').join(' ').match(/\bFORMCHECKBOX\b/g) || []).length, 0);
+export function countDocxCheckboxes(doc: Document) {
+  return doc.getElementsByTagNameNS(X, 'checkbox').length +
+    ([...doc.getElementsByTagNameNS(W, 'instrText')].map(n => n.textContent || '').join(' ').match(/\bFORMCHECKBOX\b/g) || []).length;
 }

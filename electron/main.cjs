@@ -1,10 +1,11 @@
 'use strict';
 
-const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, session, shell, Notification, systemPreferences } = require('electron');
+const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, screen, session, shell, Notification, systemPreferences } = require('electron');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { fileURLToPath } = require('node:url');
+const { editorBounds, fitEditor } = require('./window-bounds.cjs');
 const { createRecoveryStore } = require('./recovery.cjs');
 const { createFileDialogDirectory } = require('./file-dialog-directory.cjs');
 const { createNativeFileDialogs } = require('./native-file-dialogs.cjs');
@@ -31,7 +32,8 @@ const CHROME_THEMES = {
 // IPC, keyboard shortcuts and printing always belong to their originating window.
 let mainWindow = null;
 const editors = new Map();
-const documents = require('./document-windows.cjs').createDocumentWindows();
+const { createDocumentWindows, guardDestination } = require('./document-windows.cjs');
+const documents = createDocumentWindows();
 const pendingCopies = new Map();
 const fileOpenRequests = new FileOpenRequests();
 let desktopReady = false;
@@ -101,7 +103,7 @@ function decodeFilePayload(payload) {
 
 async function withNativeDialog(event, task) {
   const window = requireTrustedSender(event);
-  if (nativeOperationPending) throw new Error('Finish the current file or print dialog first.');
+  if (nativeOperationPending) throw new Error('다른 창의 파일 선택이나 인쇄를 마친 뒤 다시 시도하세요.');
   nativeOperationPending = true;
   try { return await task(window); }
   finally { nativeOperationPending = false; notifyFileOpenRequests(); }
@@ -121,9 +123,9 @@ function showEditorForFileOpen() {
 }
 
 async function atomicWrite(filename, buffer, beforeReplace) {
-  const temporary = path.join(path.dirname(filename), `.${path.basename(filename)}.${randomUUID()}.tmp`);
+  const temporary = path.join(path.dirname(filename), `.word-studio-${randomUUID()}.tmp`);
   try {
-    await fs.writeFile(temporary, buffer, { flag: 'wx', mode: 0o600 });
+    await fs.writeFile(temporary, buffer, { flag: 'wx', mode: 0o600, flush: true });
     await beforeReplace?.();
     await fs.rename(temporary, filename);
   } finally { await fs.rm(temporary, { force: true }).catch(() => {}); }
@@ -292,7 +294,7 @@ function installIPC() {
   ipcMain.handle('word-studio:resolve-open', (event, id, action) => {
     const win = requireTrustedSender(event);
     if (action === 'forward') return createWindow({ ...documents.payload(win, id), child: true }, win);
-    documents.finish(win, id, action === 'accept');
+    documents.finish(win, id, action);
   });
   ipcMain.handle('word-studio:open-hwp-copy', (event, payload) => {
     requireTrustedSender(event);
@@ -356,28 +358,37 @@ function installIPC() {
     } catch { /* Invalid frames cannot change window chrome. */ }
   });
 
-  ipcMain.handle('word-studio:save-file', (event, payload) => withNativeDialog(event, async window => {
+  ipcMain.handle('word-studio:verify-document', event => documents.verify(requireTrustedSender(event)));
+
+  ipcMain.handle('word-studio:save-file', (event, payload) => {
+    const window = requireTrustedSender(event);
     const file = decodeFilePayload(payload);
-    const direct = payload.mode === 'save' && documents.binding(window)?.extension === file.extension;
-    let selectedPath;
-    if (!direct) {
+    const binding = documents.binding(window);
+    const write = async selectedPath => {
+      const bind = payload.mode === 'save' || payload.mode === 'saveAs';
+      const filename = await documents.write(window, file, selectedPath, bind, atomicWrite);
+      await fileDirectory.rememberFile(filename);
+      return bind ? { name: path.basename(filename) } : true;
+    };
+    // Preload serializes each window's file operations. An in-place save
+    // already has an exclusive document owner and needs no native panel.
+    if (payload.mode === 'save' && binding?.extension === file.extension && !binding.protectOriginal)
+      return write();
+    return withNativeDialog(event, async () => {
       const directory = await fileDirectory.current();
+      const name = binding?.protectOriginal ? path.parse(file.name).name + ' - 편집본.docx' : file.name;
       const result = await fileDialogs.save(window, {
-        title: `${FORMAT_NAMES[file.extension]} 저장`,
-        defaultPath: directory ? path.join(directory, file.name) : file.name,
+        title: binding?.protectOriginal ? '원본 보존 · 편집본 저장' : `${FORMAT_NAMES[file.extension]} 저장`,
+        defaultPath: directory ? path.join(directory, name) : name,
         filters: [{ name: FORMAT_NAMES[file.extension], extensions: [file.extension] }],
         properties: ['createDirectory', 'showOverwriteConfirmation'],
       });
       if (result.canceled || !result.filePath) return false;
-      selectedPath = result.filePath;
-      if (path.extname(selectedPath).toLowerCase() !== '.docx')
+      if (path.extname(result.filePath).toLowerCase() !== '.docx')
         throw new Error('Word 문서 확장자(.docx)로 저장하세요.');
-    }
-    const bind = payload.mode === 'save' || payload.mode === 'saveAs';
-    const filename = await documents.write(window, file, selectedPath, bind, atomicWrite);
-    await fileDirectory.rememberFile(filename);
-    return bind ? { name: path.basename(filename) } : true;
-  }));
+      return write(result.filePath);
+    });
+  });
 
   ipcMain.handle('word-studio:open-file', event => withNativeDialog(event, async window => {
     const result = await fileDialogs.open(window, {
@@ -407,11 +418,16 @@ function installIPC() {
       properties: ['createDirectory', 'showOverwriteConfirmation'],
     });
     if (result.canceled || !result.filePath) return false;
+    // Save-panel filters are hints. Never replace a source document with PDF
+    // bytes, even if the native dialog returns the source path verbatim.
+    if (path.extname(result.filePath).toLowerCase() !== '.pdf')
+      throw new Error('PDF 확장자(.pdf)로 저장하세요.');
+    const beforeReplace = await guardDestination(result.filePath);
     const data = await withWhitePrintBackground(window, async () => {
       await preparePrint(window.webContents);
       return window.webContents.printToPDF(options);
     });
-    await atomicWrite(result.filePath, data);
+    await atomicWrite(result.filePath, data, beforeReplace);
     await fileDirectory.rememberFile(result.filePath);
     return true;
   }));
@@ -456,8 +472,10 @@ function hardenSession() {
 }
 
 async function createWindow(file, sender) {
+  const source = sender || mainWindow;
+  const display = source && !source.isDestroyed() ? screen.getDisplayMatching(source.getBounds()) : screen.getPrimaryDisplay();
   const win = new BrowserWindow({
-    width: 1540, height: 1000, minWidth: 1080, minHeight: 720, title: PRODUCT_NAME,
+    ...editorBounds(display.workArea), title: PRODUCT_NAME,
     icon: path.join(__dirname, process.platform === 'linux' ? 'WordStudio.png' : 'WordStudio.ico'),
     backgroundColor: CHROME_THEMES[chromeTheme].color, show: false,
     autoHideMenuBar: process.platform === 'win32',
@@ -468,6 +486,16 @@ async function createWindow(file, sender) {
       navigateOnDragDrop: false, webviewTag: false, spellcheck: true,
     },
   });
+  // Wait for a completed move. Do not snap the window back during dragging.
+  let displayId = display.id;
+  win.on('moved', () => {
+    const next = screen.getDisplayMatching(win.getBounds());
+    if (displayId === next.id) return;
+    displayId = next.id;
+    fitEditor(win, screen);
+  });
+  win.on('restore', () => fitEditor(win, screen));
+  win.on('unmaximize', () => fitEditor(win, screen));
   if (sender) documents.transfer(sender, file.openId, win);
   editors.set(win.webContents, win);
   const contents = win.webContents;
@@ -568,6 +596,11 @@ else {
     app.setAboutPanelOptions({ applicationName: PRODUCT_NAME, applicationVersion: app.getVersion(),
       copyright: 'An independent document editor. Not affiliated with Microsoft.' });
     hardenSession(); installIPC(); installMenu();
+    const fitWindows = () => { for (const win of editors.values()) fitEditor(win, screen); };
+    screen.on('display-removed', fitWindows);
+    screen.on('display-metrics-changed', (_event, _display, metrics) => {
+      if (metrics.some(metric => ['bounds', 'workArea', 'scaleFactor', 'rotation'].includes(metric))) fitWindows();
+    });
     desktopReady = true;
     await createWindow();
     await updates.start();

@@ -1,6 +1,51 @@
 import {test,expect} from '@playwright/test';
 import {GROUP_PNG} from './helpers/grouped-drawing';
 
+test('typing immediately after collapsing Select All does not replace the previous document', async ({ page }) => {
+  await page.goto('/');
+  const editor = page.getByRole('textbox', { name: '문서 편집 영역', exact: true });
+  await editor.fill('남겨야 하는 제목');
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.press('ControlOrMeta+b');
+  // Chrome defers selectionchange. Reproduce a native arrow collapse and
+  // the next key in the same task without assuming a frame or a key delay.
+  const afterCollapse = await editor.evaluate(el => {
+    const ed = (el as any).editor;
+    const text = el.querySelector('strong')!.firstChild!;
+    const before = ed.state.selection.toJSON().type;
+    document.getSelection()!.collapse(text, text.textContent!.length);
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+    return { before, paragraphs: el.querySelectorAll('p').length };
+  });
+  expect(afterCollapse).toEqual({ before: 'all', paragraphs: 2 });
+  await page.keyboard.press('ControlOrMeta+b');
+  await page.keyboard.type('- ');
+  await page.keyboard.insertText('새 목록 항목');
+  await expect(editor.locator('strong')).toHaveText('남겨야 하는 제목');
+  await expect(editor.locator('li')).toHaveText('새 목록 항목');
+
+  // Conversely, an intact Select All must still allow intentional replacement.
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.type('A');
+  await expect(editor).toHaveText('A');
+});
+
+test('a printable key after a collapsed range sees the native caret before selectionchange', async ({ page }) => {
+  await page.goto('/');
+  const editor = page.getByRole('textbox', { name: '문서 편집 영역', exact: true });
+  await editor.fill('본문 보존');
+  await page.keyboard.press('ControlOrMeta+a');
+  const result = await editor.evaluate(el => {
+    const text = el.querySelector('p')!.firstChild!;
+    const ed = (el as any).editor;
+    document.getSelection()!.collapse(text, 0);
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', code: 'KeyX', keyCode: 88, bubbles: true }));
+    ed.commands.insertContent('X');
+    return el.textContent;
+  });
+  expect(result).toBe('X본문 보존');
+});
+
 for(const kind of ['table','floating']as const)for(const direction of ['Right','Left']as const)test(`find then Arrow${direction} collapses an LTR ${kind} text selection before typing`,async({page})=>{
  await page.goto('/');const target=kind==='table'?'가나다 selected cell text':'Selected words across several wrapped lines for a real text caret';
  const doc=await page.evaluate(async({kind,target,png})=>{

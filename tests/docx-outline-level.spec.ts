@@ -107,7 +107,7 @@ test('typing, undo and real Word exports retain outline metadata and the ordinar
     await expect(editor.locator('p').first()).toHaveText('ZERO EDIT');
   }
   await editor.locator('p').first().click();
-  await page.getByRole('button', { name: '가나다Aa 제목 2', exact: true }).click();
+  await page.locator('.style-gallery').getByRole('button', { name: '제목 2', exact: true }).click();
   await expect(editor.locator('h2')).toHaveText('ZERO EDIT');
   await expect(editor.locator('h2')).not.toHaveAttribute('data-word-outline-level', '0');
   await page.keyboard.press('ControlOrMeta+z');

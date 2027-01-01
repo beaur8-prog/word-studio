@@ -48,6 +48,50 @@ test('legacy current-document storage is migrated without opening it automatical
   await expect(editor(page)).toHaveText('KEEP PREVIOUS WORK');
 });
 
+test('a damaged browser record cannot hide other documents or replace the last valid generation', async ({ page }) => {
+  await page.goto('/');
+  await expect(editor(page)).toBeVisible();
+  await page.evaluate(async doc => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const req = indexedDB.open('word-studio-recovery');
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('documents', 'readwrite');
+      const store = tx.objectStore('documents');
+      store.put(null, 'empty');
+      store.put({ current: '{', previous: JSON.stringify(doc), savedAt: doc.updatedAt }, doc.id!);
+      store.put({ current: JSON.stringify({ ...doc, id: 'other', title: '다른 문서' }) }, 'other');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  }, prior);
+  await page.reload();
+  await expect(editor(page)).toHaveText('');
+  await page.getByRole('button', { name: '파일', exact: true }).click();
+  await expect(page.locator('.recent-document')).toHaveCount(2);
+  await page.locator('.recent-document').filter({ hasText: '이전 작업' }).click();
+  await expect(editor(page)).toHaveText('KEEP PREVIOUS WORK');
+  await editor(page).fill('새로운 편집');
+  await expect(page.getByText('이 PC에 저장됨', { exact: true })).toBeVisible();
+  const versions = await page.evaluate(() => new Promise<string[]>((resolve, reject) => {
+    const req = indexedDB.open('word-studio-recovery');
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const read = req.result.transaction('documents').objectStore('documents').get('previous-work');
+      read.onsuccess = () => {
+        resolve([read.result.current, read.result.previous]);
+        req.result.close();
+      };
+      read.onerror = () => reject(read.error);
+    };
+  }));
+  expect(versions[0]).toContain('새로운 편집');
+  expect(versions[1]).toContain('KEEP PREVIOUS WORK');
+});
+
 test('native recovery falls back to the previous valid version without replacing the blank startup', async ({ page }) => {
   await page.addInitScript(doc => {
     (window as any).wordDesktop = { platform: 'test', setTheme() {}, onMenu: () => () => {},

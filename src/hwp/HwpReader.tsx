@@ -24,11 +24,17 @@ export function HwpReader({ file, onClose, onOpen, onEdit, android = false, onIm
   const [index, setIndex] = useState(0), [zoom, setZoom] = useState(85);
   const manualZoom = (value: number) => { setFitWidth(false); setZoom(value); };
   const [presentation, setPresentation] = useState(false), [fullscreenNotice, setFullscreenNotice] = useState('');
-  const [fitWidth, setFitWidth] = useState(android);
+  const [fitWidth, setFitWidth] = useState(true);
   useEffect(() => {
-    if (!android || !info || !fitWidth || presentation) return;
+    if (!info || !fitWidth || presentation) return;
     const viewport = dialog.current?.querySelector<HTMLElement>('.hwp-viewport'); if (!viewport) return;
-    const fit = () => setZoom(Math.max(10, Math.min(200, Math.floor((viewport.clientWidth - 24) / Math.max(...info.pages.map(page => page.width)) * 100))));
+    const widest = Math.max(...info.pages.map(page => page.width));
+    const fit = () => {
+      const style = getComputedStyle(viewport);
+      const width = viewport.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      // Keep the desktop reading size when it fits. An explicit zoom takes precedence on resize.
+      if (width > 0) setZoom(Math.max(10, Math.min(android ? 200 : 85, Math.floor(width / widest * 100))));
+    };
     const observer = new ResizeObserver(fit); observer.observe(viewport); fit();
     return () => observer.disconnect();
   }, [android, info, fitWidth, presentation]);
@@ -179,7 +185,7 @@ export function HwpReader({ file, onClose, onOpen, onEdit, android = false, onIm
         else setStatus('HWP는 읽기 전용입니다. 원본 파일은 변경되지 않습니다.');
       }
     }}>
-    <div className="hwp-windowbar" aria-hidden="true" />
+    <div className="hwp-windowbar" aria-hidden="true"><span>{file.name} · 원본 보기</span></div>
     {android ? !presentation && <HwpReaderTools file={file} info={info} index={index} zoom={zoom} disabled={converting || exporting} conversionBlocked={!!info?.conversionBlock}
       query={query} searching={searching} searchInput={searchInput} searchControl={androidSearch} onQuery={setQuery} onFind={() => void findNext()} onPage={goToPage}
       onZoom={manualZoom} onFit={() => setFitWidth(true)} onClose={onClose} onOpen={onOpen} onCopy={() => void copyText()} onPrint={() => void print(false)} onEdit={() => void prepareEditing()} onPresent={() => {
@@ -187,9 +193,10 @@ export function HwpReader({ file, onClose, onOpen, onEdit, android = false, onIm
         setPresentation(true);
       }} /> : <>
     <header className="hwp-toolbar"><div><strong>{file.name}</strong><span>HWP/HWPX 원본 보기 · Word Studio</span></div>
-      <button onClick={() => void prepareEditing()} disabled={!info || !!info.conversionBlock || converting || exporting}>Word 화면에서 편집</button>
-      <button onClick={onOpen} disabled={exporting}>다른 파일 열기</button>
-      <button onClick={copyText} disabled={!info || exporting || converting}>텍스트 복사</button>
+      <button onClick={() => void prepareEditing()} disabled={!info || !!info.conversionBlock || converting || exporting}
+        aria-label="Word 화면에서 편집" title="Word 화면에서 편집"><span>Word 화면에서 </span>편집</button>
+      <button onClick={onOpen} disabled={exporting} aria-label="다른 파일 열기" title="다른 파일 열기"><span>다른 파일 </span>열기</button>
+      <button onClick={copyText} disabled={!info || exporting || converting} aria-label="텍스트 복사" title="텍스트 복사"><span>텍스트 </span>복사</button>
       <button onClick={() => print(true)} disabled={!info || loading || exporting || converting}>PDF 저장</button>
       <button onClick={() => print(false)} disabled={!info || loading || exporting || converting}>인쇄</button>
       <button onClick={onClose} disabled={exporting} aria-label="HWP 읽기 닫기">닫기</button>
@@ -207,7 +214,8 @@ export function HwpReader({ file, onClose, onOpen, onEdit, android = false, onIm
       <form onSubmit={event => { event.preventDefault(); void findNext(); }}><input ref={searchInput} aria-label="HWP 문서에서 찾기" value={query} onChange={event => setQuery(event.target.value)} placeholder="문서에서 찾기" />
         <button disabled={!info || exporting || searching || !query.trim()}>다음 찾기</button></form>
     </div>
-    <p className="hwp-notice">현재는 원본 보기입니다. ‘Word 화면에서 편집’을 누르면 본문·표·그림을 기존 편집 화면으로 가져옵니다. 설치 글꼴과 지원 범위에 따라 원본 뷰어와 배치가 다를 수 있습니다.
+    <p className="hwp-notice"><span>현재는 원본 보기입니다. ‘Word 화면에서 편집’을 누르면 본문·표·그림을 기존 편집 화면으로 가져옵니다. 설치 글꼴과 지원 범위에 따라 원본 뷰어와 배치가 다를 수 있습니다.</span>
+      <span className="hwp-compact-note">원본 보기 · 편집 시 배치가 달라질 수 있습니다.</span>
       {info?.warnings ? ` 원본 구조 주의 항목 ${info.warnings}개.` : ''}</p>
     </>}
     {info?.conversionBlock && <p className="hwp-notice hwp-source-warning" role="alert">{info.conversionBlock}</p>}

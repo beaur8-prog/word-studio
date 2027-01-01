@@ -21,9 +21,17 @@ export function Dropdown({ label, icon, children, wide = false, compact, columns
     const menu = panel.current, button = trigger.current;
     if (!menu || !button) return;
     const box = button.getBoundingClientRect();
+    const viewport = window.visualViewport;
+    const bottom = (viewport ? Math.min(innerHeight, viewport.offsetTop + viewport.height) : innerHeight) - 8;
+    const bar = button.closest('.ribbon');
+    // A short window or software keyboard can leave only the menu caption
+    // below the trigger. Let the choices cover the ribbon, keeping tabs free.
+    const preferred = box.bottom + 5;
+    const top = bar ? Math.max(bar.getBoundingClientRect().top,
+      Math.min(preferred, bottom - Math.min(144, menu.scrollHeight + 2))) : preferred;
+    menu.style.maxHeight = Math.max(0, bottom - top) + 'px';
     menu.style.left = Math.max(8, Math.min(box.left, innerWidth - menu.offsetWidth - 8)) + 'px';
-    menu.style.top = box.bottom + 5 + 'px';
-    menu.style.maxHeight = Math.max(0, innerHeight - box.bottom - 13) + 'px';
+    menu.style.top = top + 'px';
   };
   // The quick toolbar can grow while its menu is still open.
   useLayoutEffect(() => { if (open) position(); });
@@ -44,12 +52,16 @@ export function Dropdown({ label, icon, children, wide = false, compact, columns
     if (entry.current) choices().at(entry.current === 'first' ? 0 : -1)?.focus();
     entry.current = null;
     window.addEventListener('resize', position);
+    window.visualViewport?.addEventListener('resize', position);
+    window.visualViewport?.addEventListener('scroll', position);
     document.addEventListener('scroll', position, true);
     document.addEventListener('keydown', dismiss, true);
     document.addEventListener('pointerdown', close);
     document.addEventListener('focusin', close);
     return () => {
       window.removeEventListener('resize', position);
+      window.visualViewport?.removeEventListener('resize', position);
+      window.visualViewport?.removeEventListener('scroll', position);
       document.removeEventListener('scroll', position, true);
       document.removeEventListener('keydown', dismiss, true);
       document.removeEventListener('pointerdown', close);

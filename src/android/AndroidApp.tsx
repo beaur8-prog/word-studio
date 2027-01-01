@@ -14,13 +14,13 @@ import { importFile, exportDocx, validateDocument, sanitizeImportedHtml, documen
 import { defaultPage, type StudioDocument } from '../types';
 import { createPrintLayout, type PrintLayoutProgress } from '../print-layout';
 import { withoutEditorReflow } from '../editor-layout-task';
-import { readHistory, saveRecovery } from '../recovery';
+import { readHistory, saveRecovery, documentContents } from '../recovery';
+import { useRecoveryTimer } from '../recovery-timer';
 import { importEditableHwp } from '../hwp/editing';
 import { HwpReader } from '../hwp/HwpReader';
 import type { EditableHwp } from '../hwp/conversion';
 import { Sheet } from './Sheet';
 import { TableTools } from './TableTools';
-import { RibbonPager } from './RibbonPager';
 import { EditorRibbon } from './EditorRibbon';
 import { ModeSwitch } from './ModeSwitch';
 import { ArrowLeft, MoreHorizontal } from 'lucide-react';
@@ -75,10 +75,19 @@ export default function AndroidApp() {
   const touchedCell = useRef<HTMLElement | null>(null);
   const continuation = useRef<(() => void) | null>(null);
   const installed = useRef(false), recoveryEpoch = useRef(0);
+  const recoveryTimer = useRecoveryTimer();
+  const scheduleRecovery = () => {
+    const epoch = ++recoveryEpoch.current;
+    recoveryTimer.schedule(() => {
+      void Promise.resolve().then(() => saveRecovery(snapshot())).then(() => {
+        if (epoch === recoveryEpoch.current) setStatus('기기에 복구본 보관됨 · 원본 파일은 변경되지 않았습니다');
+      }).catch(() => { if (epoch === recoveryEpoch.current) setStatus('복구 저장 실패 · 사본을 저장하세요'); });
+    });
+  };
   const editor = useEditor({ extensions: [...androidEditorExtensions, DocumentHistory], content: documentState.content, editable: false,
     editorProps: { attributes: { 'aria-label': 'Android 문서 편집 영역', spellcheck: 'false' },
       transformPastedHTML: html => sanitizeImportedHtml(html).html },
-    onUpdate({ transaction }) { if (installed.current && state.current.editing && transaction.docChanged) { setDirty(true); setContentRevision(value => value + 1); setRevision(value => value + 1); } },
+    onUpdate({ transaction }) { if (installed.current && state.current.editing && transaction.docChanged) { state.current.dirty = true; setDirty(true); scheduleRecovery(); setContentRevision(value => value + 1); setRevision(value => value + 1); } },
     onSelectionUpdate() { setRevision(value => value + 1); },
   });
   const snapshot = () => validateDocument(tabletAPI.current?.getDocument() ?? { ...state.current.documentState, content: editor?.getJSON() ?? state.current.documentState.content, updatedAt: new Date().toISOString() });
@@ -92,15 +101,39 @@ export default function AndroidApp() {
   useEffect(() => {
     document.documentElement.dataset.android = 'true';
     const viewport = window.visualViewport;
+    const style = document.documentElement.style;
+    let frame = 0;
     const resize = () => {
-      const height = viewport && viewport.scale === 1 ? viewport.height : window.innerHeight;
-      document.documentElement.style.setProperty('--android-height', `${height}px`);
+      const visible = viewport?.scale === 1 ? viewport : null;
+      const height = visible?.height ?? window.innerHeight;
+      const top = visible?.offsetTop ?? 0;
+      style.setProperty('--android-height', `${height}px`);
+      style.setProperty('--android-top', `${top}px`);
+      style.setProperty('--android-bottom', `${Math.max(0, innerHeight - height - top)}px`);
       setShortWindow(height < 480);
+      // The keyboard can resize only the visual viewport. The browser may
+      // have scrolled the input before its dialog was moved above the keys.
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const active = document.activeElement;
+        if (active?.matches('dialog[open] :is(input,textarea)'))
+          active.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      });
     };
-    resize(); window.addEventListener('resize', resize); viewport?.addEventListener('resize', resize);
+    resize(); window.addEventListener('resize', resize);
+    viewport?.addEventListener('resize', resize);
+    viewport?.addEventListener('scroll', resize);
     void immersive.enter(true);
 
-    return () => { delete document.documentElement.dataset.android; document.documentElement.style.removeProperty('--android-height'); window.removeEventListener('resize', resize); viewport?.removeEventListener('resize', resize); layout.current?.layout.dispose(); running.current?.abort(); void immersive.exit(); };
+    return () => {
+      cancelAnimationFrame(frame);
+      delete document.documentElement.dataset.android;
+      for (const name of ['--android-height', '--android-top', '--android-bottom']) style.removeProperty(name);
+      window.removeEventListener('resize', resize);
+      viewport?.removeEventListener('resize', resize);
+      viewport?.removeEventListener('scroll', resize);
+      layout.current?.layout.dispose(); running.current?.abort(); void immersive.exit();
+    };
   }, []);
   useEffect(() => {
     const picker = input.current;
@@ -110,14 +143,12 @@ export default function AndroidApp() {
   }, [editor]);
   useEffect(() => { document.title = `${opened ? documentState.title : 'Word Studio'} — ${editing ? '편집' : '읽기'}`; }, [opened, documentState.title, editing]);
   useEffect(() => {
-    if (!editor || !dirty || !opened) return;
-    const epoch = ++recoveryEpoch.current;
-    const timer = setTimeout(() => {
-      void saveRecovery(snapshot()).then(() => { if (epoch === recoveryEpoch.current) setStatus('기기에 복구본 보관됨 · 원본 파일은 변경되지 않았습니다'); })
-        .catch(() => { if (epoch === recoveryEpoch.current) setStatus('복구 저장 실패 · 사본을 저장하세요'); });
-    }, 600);
-    return () => clearTimeout(timer);
-  }, [revision, dirty, opened, documentState, editor]);
+    if (!editor || !opened || !dirty || tabletSource) {
+      recoveryTimer.cancel();
+      return;
+    }
+    scheduleRecovery();
+  }, [contentRevision, dirty, opened, documentState, editor, tabletSource, recoveryTimer]);
   useEffect(() => {
     const before = (event: BeforeUnloadEvent) => { if (state.current.dirty) { event.preventDefault(); event.returnValue = ''; void saveRecovery(snapshot()).catch(() => {}); } };
     window.addEventListener('beforeunload', before);
@@ -155,7 +186,7 @@ export default function AndroidApp() {
     editor.view.updateState(EditorState.create({ schema: editor.schema, doc: node, plugins: editor.state.plugins }));
     editor.view.dispatch(editor.state.tr
       .setMeta(documentMetadata, { page: next.page, comments: next.comments, ...wordLayoutOptions(next) }).setMeta('addToHistory', false));
-    installed.current = true; ++recoveryEpoch.current;
+    installed.current = true; ++recoveryEpoch.current; recoveryTimer.cancel();
     layout.current?.layout.dispose(); layout.current = prepared ? paperDocument(prepared) : null;
     setPapers(layout.current); setPresentation(false); setDocumentState(next); setOriginal(file); setHwp(null); setOpened(true); setEditing(edit); setDirty(false);
     setPage(0); setNavigation(value => ({ page: 0, id: value.id + 1 })); setFit(true); setPanel(null); setQuery(''); setStatus(file ? '原本'.replace('原本', '原본 파일을 읽고 있습니다') : '새 문서');
@@ -231,13 +262,24 @@ export default function AndroidApp() {
     await install(validateDocument(importEditableHwp(source, file.name)), file, ownSignal, true);
     setMessage('Word 편집본입니다. 사본으로 저장하며 한글 원본은 유지됩니다.');
   };
-  const outputFile = async () => {
-    const blob = await exportDocx(snapshot());
+  const outputFile = async (doc = snapshot()) => {
+    const blob = await exportDocx(doc);
     if (blob.size > documentFileLimit('docx')) throw new Error('저장할 DOCX가 지원하는 크기를 넘습니다.');
-    return new File([blob], `${state.current.documentState.title.replace(/[<>:"/\\|?*]/g, '-') || '문서'}.docx`, { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+    return new File([blob], `${doc.title.replace(/[<>:"/\\|?*]/g, '-') || '문서'}.docx`, { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+  };
+  const continueAfterSave = () => {
+    state.current.dirty = false;
+    setDirty(false);
+    if (state.current.panel !== 'leave') return;
+    const next = continuation.current;
+    continuation.current = null;
+    setPanel(null);
+    // Finish the guarded operation before starting the next one.
+    setTimeout(() => next?.(), 0);
   };
   const save = () => run('Word 문서 사본을 준비하는 중…', async signal => {
-    const file = await outputFile(); signal.throwIfAborted();
+    const doc = snapshot();
+    const file = await outputFile(doc); signal.throwIfAborted();
     // Native writes cannot be cancelled by merely abandoning their promise.
     // Keep the guard until the OS host acknowledges completion/cancellation.
     if (androidServices()?.saveFile) setOperation(current => current ? { ...current, cancellable: false, label: '시스템의 사본 저장 작업을 기다리는 중…' } : current);
@@ -245,8 +287,14 @@ export default function AndroidApp() {
     if (result !== 'cancelled') {
       try { await saveRecovery(snapshot()); } catch { setMessage('파일 작업 후 복구본을 보관하지 못했습니다. 저장된 사본을 확인하세요.'); }
     }
-    if (result === 'completed') { setDirty(false); setStatus('Word 문서 사본 저장 완료'); }
-    else if (result === 'download-requested') setMessage('DOCX 다운로드를 요청했습니다. 다운로드 완료 여부를 확인하세요.');
+    if (result === 'completed') {
+      if (documentContents(doc) !== documentContents(snapshot())) {
+        setMessage('저장 중 변경된 내용이 남아 있습니다. 다시 저장해 주세요.');
+        return;
+      }
+      continueAfterSave();
+      setStatus('Word 문서 사본 저장 완료');
+    } else if (result === 'download-requested') setMessage('DOCX 다운로드를 요청했습니다. 다운로드 완료 여부를 확인하세요.');
     else setMessage('저장을 취소했습니다');
   });
   const print = (pdf = false) => {
@@ -391,7 +439,7 @@ export default function AndroidApp() {
     </>}
     {tabletSource && <div className="android-tablet-editor" data-active={editing && !presentation && !hwp} inert={!editing || presentation || !!hwp}>
       <Suspense fallback={<div role="status">PC 편집 화면을 준비하는 중…</div>}><TabletEditor key={tabletSource.id} androidSession={{
-        shortWindow, ribbonEnd: (tab, toggle) => <RibbonPager key={tab}>{toggle}</RibbonPager>,
+        shortWindow,
         initial: tabletSource, active: editing && !presentation && !hwp && !operation && !panel,
         modes: locked => <><button aria-label="문서 메뉴" disabled={locked} onClick={() => setPanel('menu')}><MoreHorizontal size={20} /></button><ModeSwitch editing disabled={locked || !!operation || composing || sharing} onEdit={enterEditing} onView={startPresentation} /></>,
         onReady: api => { if (tabletSessionId.current === tabletSource.id) tabletAPI.current = api; }, onDocument: (doc, changed) => {
@@ -417,7 +465,18 @@ export default function AndroidApp() {
       {panel === 'menu' && <><button onClick={openFile}>다른 파일 열기</button><button onClick={newDocument}>새 문서</button>
         <button onClick={() => setPanel('recent')}>최근 문서·복구본</button>
         {original && /\.(hwp|hwpx)$/i.test(original.name) && <button onClick={() => { setPanel(null); setHwp(original); }}>한글 원본 보기</button>}{opened && <><button onClick={startPresentation}>전체 화면 뷰어</button><button onClick={() => setPanel('share')}>공유·사본 저장</button><button onClick={() => print()}>인쇄·PDF 저장</button></>}
-        {opened && <label>문서 제목<input aria-label="문서 제목" value={documentState.title} onChange={event => { setDocumentState(doc => ({ ...doc, title: event.target.value })); setDirty(true); }} /></label>}
+        {opened && <label>문서 제목<input aria-label="문서 제목" value={documentState.title} onChange={event => {
+          const title = event.target.value;
+          if (tabletAPI.current) tabletAPI.current.rename(title);
+          else {
+            const next = { ...state.current.documentState, title };
+            state.current.documentState = next;
+            setDocumentState(next);
+            scheduleRecovery();
+          }
+          state.current.dirty = true;
+          setDirty(true);
+        }} /></label>}
         <p>Word Studio {version} · Android</p><p>이 버전은 문서를 기기에서 처리합니다. 공유는 직접 선택한 파일만 전달합니다.</p></>}
       {panel === 'view' && <><button onClick={() => { setFit(true); setZoom(Math.max(10, Math.min(200, Math.floor((width - 24) / widest * 100)))); }}>폭에 맞추기</button>
         <label>문서 확대 <input aria-label="문서 확대" type="range" min="10" max="400" step="1" value={zoom} onChange={event => { setFit(false); setZoom(Number(event.target.value)); }} /><output>{Math.round(zoom)}%</output></label>
@@ -435,10 +494,13 @@ export default function AndroidApp() {
       {panel === 'recent' && <>{readHistory().length ? readHistory().map(doc => <button key={doc.id} onClick={() => protect(() => void run('복구본을 읽는 중…', signal => install(doc, null, signal)))}>{doc.title} · {new Date(doc.updatedAt).toLocaleString()}</button>) : <p>보관된 복구본이 없습니다.</p>}</>}
       {panel === 'leave' && <><p>변경한 내용을 파일 사본이나 기기의 복구본에 보관한 뒤 이동할 수 있습니다.</p><button onClick={() => { continuation.current = null; setPanel(null); }}>계속 편집</button>
         <button onClick={() => void save()}>Word 문서 사본 저장</button><button onClick={() => void run('복구본을 보관하는 중…', async signal => {
-          await saveRecovery(snapshot()); signal.throwIfAborted(); setDirty(false); setPanel(null);
-          const next = continuation.current; continuation.current = null;
-          // The current guarded operation must finish before the next starts.
-          setTimeout(() => next?.(), 0);
+          const doc = snapshot();
+          await saveRecovery(doc); signal.throwIfAborted();
+          if (documentContents(doc) !== documentContents(snapshot())) {
+            setMessage('보관 중 변경된 내용이 있습니다. 다시 보관해 주세요.');
+            return;
+          }
+          continueAfterSave();
         })}>복구본 보관 후 계속</button></>}
       {panel === 'table' && <><TableTools editor={editor} disabled={!!operation || composing} onChange={() => setRevision(value => value + 1)} /><button onClick={() => setPanel(null)}>편집으로 돌아가기</button></>}
     </Sheet>}

@@ -165,7 +165,17 @@ export const TextBoxLayout = Extension.create({ name:'textBoxLayout', addProseMi
     keydown(view){syncPaintedSelection(view);return false;},
   }},
   view(view) {
-  let frame=0;const update=()=>{cancelAnimationFrame(frame);frame=requestAnimationFrame(()=>{if(!view.composing)layoutTextBoxes(view.dom);});};
+  // Keep the first animation slot. Floating pictures and the pagination
+  // plugins can dispatch again on every frame while a document is opening.
+  // Cancelling the slot each time leaves text boxes at their body anchors.
+  let frame = 0;
+  const update = () => {
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      if (!view.composing && view.dom.isConnected) layoutTextBoxes(view.dom);
+    });
+  };
   const observer=new ResizeObserver(update);observer.observe(view.dom);document.fonts.addEventListener('loadingdone',update);update();
   return { update,destroy(){cancelAnimationFrame(frame);observer.disconnect();document.fonts.removeEventListener('loadingdone',update);} };
 } })] });

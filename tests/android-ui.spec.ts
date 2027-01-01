@@ -28,7 +28,11 @@ test('Android startup is empty; desktop, iPad and Electron never opt in because 
     const context = await browser.newContext({ userAgent, hasTouch: true, viewport: { width: 360, height: 740 } });
     const desktop = await context.newPage(); await desktop.goto(page.url());
     await expect(desktop.locator('.office-shell')).toBeVisible(); await expect(desktop.locator('.android-shell')).toHaveCount(0);
-    expect(await desktop.locator('.office-shell').evaluate(el => getComputedStyle(el).minWidth)).toBe('840px');
+    // The desktop editor stays mounted on touch devices, including when the
+    // viewport is narrower than a full ribbon. No off-screen fixed shell.
+    await expect(desktop.locator('.office-shell [data-ribbon-tab="홈"]')).toBeVisible();
+    await expect(desktop.getByRole('button', { name: '다음 도구 그룹' })).toBeEnabled();
+    expect(await desktop.locator('.office-shell').evaluate(el => [el.clientWidth, el.scrollWidth])).toEqual([360, 360]);
     await context.close();
   }
   const context = await browser.newContext({ userAgent: 'Android 14' });

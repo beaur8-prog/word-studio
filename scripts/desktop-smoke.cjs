@@ -93,7 +93,14 @@ async function run() {
     assert.equal(docxOptions.title, 'Word 문서 (.docx) 저장');
     assert.equal(path.dirname(docxOptions.defaultPath), await app.evaluate(({ app }) => app.getPath('documents')));
     assert.deepEqual(docxOptions.filters, [{ name: 'Word 문서 (.docx)', extensions: ['docx'] }]);
-    assert.equal((await fs.readFile(docxCopy)).subarray(0, 2).toString(), 'PK');
+    const original = await fs.readFile(docxCopy);
+    assert.equal(original.subarray(0, 2).toString(), 'PK');
+    // The mocked save panel still returns the DOCX path. The main process
+    // must reject it even if the operating system does not enforce its filter.
+    await assert.rejects(window.evaluate(() => window.wordDesktop.exportPdf({
+      name: 'wrong-extension.pdf', paginated: true,
+    })), /PDF 확장자/);
+    assert.deepEqual(await fs.readFile(docxCopy), original);
     await app.evaluate(({ dialog }, filename) => { dialog.showOpenDialog = async (_window, options) => {
       globalThis.fileOpenOptions = options;
       return { canceled: false, filePaths: [filename] };
@@ -103,13 +110,62 @@ async function run() {
     await expect(window.getByRole('textbox', { name: '문서 제목' })).toHaveValue('reopened');
     assert.equal(await app.evaluate(() => globalThis.fileOpenOptions.defaultPath), directory);
     await expect(window.locator('.tiptap[role="textbox"]')).toHaveText('FORMAT SAVE ROUNDTRIP 형식 저장 확인');
+    // Simulate a second writer changing even a same-sized file. Saving must
+    // leave those bytes and the editor's pending changes intact for Save As.
+    const reopened = path.join(directory, 'reopened.docx');
+    const external = Buffer.from(original);
+    external[10] ^= 1;
+    await fs.writeFile(reopened, external);
+    const local = 'FORMAT SAVE ROUNDTRIP 형식 저장 확인 · 저장 충돌 후 사본';
+    await window.locator('.tiptap[role="textbox"]').fill(local);
+    await window.keyboard.press('ControlOrMeta+s');
+    await expect(window.locator('.toast')).toContainText(/저장 실패.*다른 이름/);
+    await expect(window.locator('.save-indicator')).toContainText('수정됨');
+    await expect(window.locator('.tiptap[role="textbox"]')).toHaveText(local);
+    assert.deepEqual(await fs.readFile(reopened), external);
     await app.evaluate(() => { globalThis.saveAsCopy = true; });
     await window.keyboard.press('ControlOrMeta+Shift+s');
     await expect.poll(() => fsSync.existsSync(editingCopy)).toBe(true);
     const editingOptions = await app.evaluate(() => globalThis.formatSaveOptions);
     assert.equal(editingOptions.defaultPath, path.join(directory, 'reopened.docx'));
     assert.deepEqual(editingOptions.filters, docxOptions.filters);
-    assert.match((await require('mammoth').extractRawText({ path: editingCopy })).value, /FORMAT SAVE ROUNDTRIP/);
+    assert.equal((await require('mammoth').extractRawText({ path: editingCopy })).value.trim(), local);
+    assert.deepEqual(await fs.readFile(reopened), external);
+    // A DOCX may display just the final text. Ctrl+S must not erase a
+    // reviewer's history from that source, including in a forwarded window.
+    const tracked = path.join(directory, '검토 원본.docx'), reviewed = path.join(directory, '편집본.docx');
+    const zip = await require('jszip').loadAsync(original);
+    const body = await zip.file('word/document.xml').async('string');
+    zip.file('word/document.xml', body.replace('</w:p>',
+      '<w:del w:id="4" w:author="QA"><w:r><w:delText>이전 검토 기록</w:delText></w:r></w:del></w:p>'));
+    const trackedBytes = await zip.generateAsync({ type: 'nodebuffer' });
+    await fs.writeFile(tracked, trackedBytes);
+    await app.evaluate(({ dialog }, paths) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [paths.tracked] });
+      globalThis.reviewSaves = [];
+      dialog.showSaveDialog = async (_win, options) => {
+        globalThis.reviewSaves.push(options.defaultPath);
+        return { canceled: false, filePath: globalThis.reviewSaves.length === 1 ? paths.tracked : paths.reviewed };
+      };
+    }, { tracked, reviewed });
+    await openNext();
+    await expect(window.getByRole('textbox', { name: '문서 제목' })).toHaveValue('검토 원본');
+    const reviewBody = window.locator('.document-stack .tiptap');
+    await reviewBody.fill('새로운 편집');
+    await window.keyboard.press('ControlOrMeta+s');
+    await expect(window.locator('.toast')).toContainText(/저장 실패.*원본/);
+    await expect(window.locator('.save-indicator')).toContainText('수정됨');
+    assert.deepEqual(await fs.readFile(tracked), trackedBytes);
+    assert.equal(path.basename(await app.evaluate(() => globalThis.reviewSaves[0])), '검토 원본 - 편집본.docx');
+    await window.keyboard.press('ControlOrMeta+s');
+    await expect(window.locator('.save-indicator')).toContainText('저장됨');
+    await reviewBody.fill('편집본에서 재저장');
+    await window.keyboard.press('ControlOrMeta+s');
+    await expect(window.locator('.save-indicator')).toContainText('저장됨');
+    assert.equal((await require('mammoth').extractRawText({ path: reviewed })).value.trim(), '편집본에서 재저장');
+    assert.equal(await app.evaluate(() => globalThis.reviewSaves.length), 2);
+    assert.deepEqual(await fs.readFile(tracked), trackedBytes);
+
     const fixture = path.join(directory, 'long-document.html');
     const pdf = path.join(directory, 'preview.pdf');
     const paragraph = '한글 PDF 페이지 배치 검증과 혼합 English 문장입니다. '.repeat(180);
@@ -218,7 +274,7 @@ async function run() {
     assert.deepEqual(errors, []);
     const report = { passed: true, packaged: Boolean(packaged), platform: process.platform, tableContextMenu: true, tableRowResize: true,
       layoutFlow, userWorkflows, previewPages, pdfPages, pdfBytes: data.length, recoveryRecords: recovery.length,
-      failedRecoveryProtected: true, savedCopyVerified: true, formatPicker: true, docxRoundtrip: true, distinctEditingCopy: true,
+      failedRecoveryProtected: true, savedCopyVerified: true, trackedSourceProtected: true, formatPicker: true, docxRoundtrip: true, distinctEditingCopy: true,
       rendererSandboxed, rendererErrors: errors, directory };
     await fs.writeFile(path.join(directory, 'result.json'), JSON.stringify(report, null, 2));
     console.log(JSON.stringify(report, null, 2));

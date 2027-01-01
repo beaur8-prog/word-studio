@@ -47,6 +47,7 @@ contextBridge.exposeInMainWorld('wordDesktop', Object.freeze({
   outlineFonts: () => ipcRenderer.invoke('word-studio:outline-fonts'),
   readRecovery: () => ipcRenderer.invoke('word-studio:read-recovery'),
   saveRecovery: serialized => ipcRenderer.invoke('word-studio:save-recovery', serialized),
+  verifyDocument: () => ipcRenderer.invoke('word-studio:verify-document'),
   saveFile: payload => runFileOperation('save', 'word-studio:save-file', payload),
   openFile: () => runFileOperation('open', 'word-studio:open-file'),
   onFileOperation: callback => {

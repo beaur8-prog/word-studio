@@ -137,6 +137,8 @@ export interface ImportResult {
   document: StudioDocument;
   html?: string;
   warnings: string[];
+  /** Editing is possible, but re-export cannot reproduce all source data. */
+  protectOriginal?: boolean;
 }
 const MAX_FILE_BYTES = documentLimits.documentFileBytes;
 const MAX_INFLATED_BYTES = documentLimits.documentInflatedBytes;
@@ -765,6 +767,27 @@ async function readDocxPage(
   return page;
 }
 
+// Revisions, embedded objects and form controls may live outside the main
+// story. Inspect the same parts as checkbox detection, before import flattens
+// the markup. A plain header or page number still permits a direct save.
+async function inspectDocxStories(zip: JSZip, body: Document) {
+  let revisions = false, controls = false, checkboxCount = 0;
+  let objects = Object.values(zip.files).some(entry => !entry.dir &&
+    /^word\/(?:embeddings\/|charts\/|diagrams\/|activeX\/|vbaProject\.bin$)/i.test(entry.name));
+  function inspect(doc: Document) {
+    const has = (...names: string[]) => names.some(name => doc.getElementsByTagNameNS('*', name).length > 0);
+    revisions ||= has('ins', 'del', 'moveFrom', 'moveTo', 'pPrChange', 'rPrChange', 'tblPrChange',
+      'trPrChange', 'tcPrChange', 'sectPrChange', 'cellIns', 'cellDel', 'cellMerge');
+    objects ||= has('oMath', 'object', 'pict', 'altChunk', 'control');
+    controls ||= has('sdt', 'ffData');
+    checkboxCount += countDocxCheckboxes(doc);
+  }
+  inspect(body);
+  for (const part of zip.file(/^word\/(?:header\d*|footer\d*|footnotes|endnotes|comments)\.xml$/i))
+    inspect(xml(await part.async('string')));
+  return { revisions, objects, controls, checkboxCount };
+}
+
 export async function importFile(file: File): Promise<ImportResult> {
   if (!file.size) fail("비어 있는 파일입니다.");
   const extension = file.name.split(".").pop()?.toLowerCase();
@@ -833,18 +856,8 @@ export async function importFile(file: File): Promise<ImportResult> {
   ];
   if (elements(body, "drawing").some((n) => elements(n, "anchor").length))
     warnings.push("떠 있는 그림의 위치·양쪽 텍스트 흐름·원본 다각형 윤곽을 가져옵니다.");
-  if (elements(body, "ins").length || elements(body, "del").length)
-    warnings.push(
-      "변경 내용 추적은 최종 본문으로 가져옵니다. 검토 이력은 보존하지 않습니다.",
-    );
-  if (
-    elements(body, "oMath").length ||
-    elements(body, "object").length ||
-    elements(body, "pict").length
-  )
-    warnings.push(
-      "수식, OLE 개체 또는 도형은 완전히 변환되지 않을 수 있습니다.",
-    );
+  const { revisions, objects, controls, checkboxCount } = await inspectDocxStories(zip, body);
+  if (objects) warnings.push('수식, 첨부 개체 또는 도형은 완전히 변환되지 않을 수 있습니다.');
   const doc = makeDocument(file.name);
   const repairedTables = normalizeDocxTables(body);
   if (repairedTables) warnings.push(`생략된 표 격자 또는 가로 병합 ${repairedTables}개를 편집 가능한 셀로 보완했습니다.`);
@@ -890,6 +903,7 @@ export async function importFile(file: File): Promise<ImportResult> {
   const settingsPart = zip.file('word/settings.xml');
   const settings = settingsPart ? xml(await settingsPart.async('string')) : undefined;
   const settingsRoot = settings?.documentElement;
+  let trackingEnabled = false;
   if (settingsRoot?.namespaceURI === W && settingsRoot.localName === 'settings') {
     const wordChild = (parent: Element | undefined, name: string) => parent && Array.from(parent.children)
       .find(el => el.namespaceURI === W && el.localName === name);
@@ -899,6 +913,7 @@ export async function importFile(file: File): Promise<ImportResult> {
       if (value === null || value === 'true' || value === '1' || value === 'on') return true;
       if (value === 'false' || value === '0' || value === 'off') return false;
     };
+    trackingEnabled = !!readOption(wordChild(settingsRoot, 'trackRevisions'));
     const autoHyphenation = readOption(wordChild(settingsRoot, 'autoHyphenation'));
     if (autoHyphenation !== undefined) doc.wordAutoHyphenation = autoHyphenation;
     const compat = wordChild(settingsRoot, 'compat');
@@ -919,9 +934,10 @@ export async function importFile(file: File): Promise<ImportResult> {
       core.getElementsByTagNameNS(dc, 'description')[0]?.textContent === wordStudioDescription;
     if (defaultHangingSpaces || !legacyStudio) doc.wordDefaultHangingSpaces = true;
   }
+  if (revisions || trackingEnabled)
+    warnings.push('변경 내용 추적은 최종 본문으로 가져옵니다. 검토 이력은 보존하지 않습니다.');
   const background = readWordBackground(body, settings, warnings);
   if (background) for (const page of new Set([doc.page, ...pages])) page.wordBackground = background;
-  const checkboxCount = await countDocxCheckboxes(zip, body);
   if (checkboxCount) warnings.push(`체크 상자 ${checkboxCount}개를 선택 상태가 유지되는 기호로 가져왔습니다. Word 양식 컨트롤은 기호로 변환됩니다.`);
   const textboxes = await prepareTextBoxes(zip, body, pages);
   if (textboxes.count) warnings.push(`텍스트상자 ${textboxes.count}개의 내용을 배경·크기와 함께 편집 가능한 별도 영역으로 가져왔습니다.`);
@@ -950,9 +966,12 @@ export async function importFile(file: File): Promise<ImportResult> {
   );
   const notes = await documentNotes(zip, doc.page);
   const sanitized = sanitizeImportedHtml(structureDocxSections(attachDocumentNotes(textboxes.decorate(metadata.decorate(result.value)), notes), pages));
+  const protectOriginal = revisions || trackingEnabled || objects || controls || checkboxCount > 0 || sanitized.warnings.length > 0;
+  if (controls && !checkboxCount) warnings.push('원본의 양식 컨트롤은 편집 가능한 내용으로만 가져옵니다.');
   return {
     document: doc,
     html: sanitized.html,
+    protectOriginal,
     warnings: [
       ...new Set([
         ...warnings,

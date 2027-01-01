@@ -255,6 +255,44 @@ test('Windows HWP toolbar stays below native caption controls at normal and narr
   await expect(page.locator('.tiptap')).toHaveText('KEEP AFTER CAPTION CONTROLS');
 });
 
+test('a short Windows HWP reader keeps a usable page, search and close at high DPI', async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as any).wordDesktop = { platform: 'win32', readRecovery: async () => [], saveRecovery: async () => true,
+      setTheme: () => {}, onMenu: () => () => {} };
+  });
+  await page.setViewportSize({ width: 480, height: 320 });
+  await page.goto('/');
+  await page.locator('.tiptap').fill('KEEP AFTER READING');
+  await page.locator('input[type=file]').first().setInputFiles(path.resolve('tests/fixtures/hwp/landscape-pagination.hwp'));
+  const reader = page.getByRole('dialog', { name: 'HWP 읽기' });
+  const viewport = reader.getByLabel('HWP 문서 스크롤');
+  await expect(reader.getByTestId('hwp-page')).toHaveAttribute('aria-label', '1쪽');
+  for (const [width, height] of [[480, 320], [320, 320], [462, 228]]) {
+    await page.setViewportSize({ width, height });
+    await expect.poll(() => viewport.evaluate(el =>
+      el.clientHeight >= 64 && el.scrollWidth <= el.clientWidth + 1 &&
+      el.contains(document.elementFromPoint(el.clientWidth / 2, el.getBoundingClientRect().top + el.clientHeight / 2))
+    )).toBe(true);
+    expect(await reader.locator('button, input, select').evaluateAll(controls => controls.filter(control => {
+      const rect = control.getBoundingClientRect();
+      return rect.top < 40 || rect.right > innerWidth || rect.bottom > innerHeight ||
+        !control.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+    }).map(el => el.getAttribute('aria-label') || el.textContent))).toEqual([]);
+  }
+  await page.keyboard.press('Control+f');
+  const search = reader.getByLabel('HWP 문서에서 찾기');
+  await expect(search).toBeFocused();
+  await search.fill('ROW-24-COLUMN-2');
+  await reader.getByRole('button', { name: '다음 찾기' }).click();
+  await expect(reader.getByTestId('hwp-page')).toHaveAttribute('aria-label', '4쪽');
+  await reader.getByLabel('HWP 확대').selectOption('125');
+  await page.setViewportSize({ width: 800, height: 480 });
+  await expect.poll(() => viewport.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
+  await expect(reader.getByLabel('HWP 확대')).toHaveValue('125');
+  await reader.getByRole('button', { name: 'HWP 읽기 닫기' }).click();
+  await expect(page.locator('.tiptap')).toHaveText('KEEP AFTER READING');
+});
+
 for (const platform of ['browser', 'darwin', 'linux']) {
   test(`${platform} HWP toolbar does not reserve a Windows titlebar`, async ({ page }) => {
     if (platform !== 'browser') await page.addInitScript(platform => {

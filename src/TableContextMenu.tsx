@@ -87,9 +87,12 @@ export function TableContextMenu({ editor, readOnly, notify }: { editor: Editor;
 
   useLayoutEffect(() => {
     if (!point || !root.current) return;
-    const el = root.current, rect = el.getBoundingClientRect();
+    const el = root.current;
+    const top = window.wordDesktop?.platform === 'win32' ? 48 : 8;
+    el.style.maxHeight = Math.max(0, window.innerHeight - top - 8) + 'px';
+    const rect = el.getBoundingClientRect();
     el.style.left = `${Math.max(8, Math.min(point.x, window.innerWidth - rect.width - 8))}px`;
-    el.style.top = `${Math.max(8, Math.min(point.y, window.innerHeight - rect.height - 8))}px`;
+    el.style.top = `${Math.max(top, Math.min(point.y, window.innerHeight - rect.height - 8))}px`;
   }, [point, tab]);
   useEffect(() => {
     if (!point) return;
