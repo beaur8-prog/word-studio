@@ -697,18 +697,48 @@ function hasJustifiedManualBreak(node: StudioDocument['content']): boolean {
   return node.content?.some(hasJustifiedManualBreak) ?? false;
 }
 
-export function importEditableHwp(source: EditableHwp, name: string): StudioDocument {
-  checkHwpHtmlSize(hwpHtmlBytes(source.html));
-  const clean = sanitizeImportedHtml(source.html);
-  const root = document.createElement('div'); root.innerHTML = clean.html;
+function removeEngineIndentation(root: Node) {
   // Engine HTML is pretty-printed. Its indentation/newlines between P/SPAN
   // tags are markup, not HWP text. Preserve actual run whitespace inside SPAN.
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), remove: Text[] = [];
   while (walker.nextNode()) {
     const text = walker.currentNode as Text;
-    if (/^[\t\r\n ]*[\r\n][\t\r\n ]*$/.test(text.data) && /^(P|TD|TH|TR|TABLE|TBODY|DIV)$/.test(text.parentElement?.tagName ?? '')) remove.push(text);
+    if (/[\r\n]/.test(text.data) && !/[^\t\r\n ]/.test(text.data) && /^(P|TD|TH|TR|TABLE|TBODY|DIV)$/.test(text.parentElement?.tagName ?? '')) remove.push(text);
   }
   remove.forEach(text => text.remove());
+  return remove.length;
+}
+
+// Word's rich-story parser preserves hard breaks. If a formatted header
+// brings the native clipboard's line feed before its first span, that feed
+// otherwise becomes an extra Word line on every save and moves the body.
+function cleanStoryIndentation(page: PageSettings) {
+  let result = page;
+  for (const key of ['headerHtml', 'footerHtml', 'firstHeaderHtml', 'firstFooterHtml', 'evenHeaderHtml', 'evenFooterHtml'] as const) {
+    const html = page[key];
+    if (typeof html !== 'string' || !/[\r\n]/.test(html)) continue;
+    const template = document.createElement('template');
+    template.innerHTML = html;
+    if (!removeEngineIndentation(template.content)) continue;
+    if (result === page) result = { ...page };
+    result[key] = template.innerHTML;
+  }
+  return result;
+}
+
+export function importEditableHwp(source: EditableHwp, name: string): StudioDocument {
+  checkHwpHtmlSize(hwpHtmlBytes(source.html));
+  const clean = sanitizeImportedHtml(source.html);
+  const root = document.createElement('div'); root.innerHTML = clean.html;
+  removeEngineIndentation(root);
+  const page = cleanStoryIndentation(source.page);
+  for (const marker of root.querySelectorAll<HTMLElement>('div[data-section-page]')) {
+    const value = marker.dataset.sectionPage;
+    if (!value || !/\\[rn]/.test(value)) continue;
+    const settings = JSON.parse(value) as PageSettings;
+    const cleanPage = cleanStoryIndentation(settings);
+    if (cleanPage !== settings) marker.dataset.sectionPage = JSON.stringify(cleanPage);
+  }
   const textNodes: Text[] = [], tabs = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   while (tabs.nextNode()) if (tabs.currentNode.textContent?.includes('\t') && tabs.currentNode.parentElement?.closest('[data-tab-stops]')) textNodes.push(tabs.currentNode as Text);
   for (const node of textNodes) {
@@ -803,7 +833,7 @@ export function importEditableHwp(source: EditableHwp, name: string): StudioDocu
   if (!root.querySelector(':scope > [data-section-content]')) {
     const markers = [...root.querySelectorAll<HTMLElement>(':scope > [data-section-page]')];
     if (markers.length) {
-      const pages = [source.page, ...markers.map(marker => JSON.parse(marker.dataset.sectionPage!) as PageSettings)];
+      const pages = [page, ...markers.map(marker => JSON.parse(marker.dataset.sectionPage!) as PageSettings)];
       placeSectionFrames(root, root, pages, 'hwp');
     }
   }
@@ -811,7 +841,7 @@ export function importEditableHwp(source: EditableHwp, name: string): StudioDocu
   const content = parseDocumentHtml(root.innerHTML);
   return { format: 'word-studio', version: 1, id: crypto.randomUUID(), title: name.replace(/\.(hwp|hwpx)$/i, ''),
     ...(hasJustifiedManualBreak(content) ? { wordDoNotExpandShiftReturn: true } : {}),
-    content, page: source.page, comments: [], updatedAt: new Date().toISOString() };
+    content, page, comments: [], updatedAt: new Date().toISOString() };
 }
 
 export async function previewEditableHwp(source: EditableHwp, name: string, onProgress?: HwpProgressReporter, signal?: AbortSignal): Promise<EditableHwp> {

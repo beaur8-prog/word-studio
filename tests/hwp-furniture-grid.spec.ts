@@ -18,6 +18,7 @@ for (const format of ['hwpx', 'hwp'] as const) {
         root.innerHTML = value;
         const table = root.querySelector('table')!;
         return {
+          breaks: [...table.querySelectorAll('td')].map((td) => td.querySelectorAll('br').length),
           widths: Array.from(table.querySelectorAll('td'), (cell) => cell.getAttribute('colwidth')),
           heights: Array.from(table.rows, (tr) => parseFloat(tr.style.height)),
           insets: [table.dataset.hwpInlineTableTop, table.dataset.hwpInlineTableBottom],
@@ -68,6 +69,7 @@ for (const format of ['hwpx', 'hwp'] as const) {
       return result;
     }, format);
     const grid = {
+      breaks: [0, 0, 0, 0, 0],
       widths: ['246', '71', '103', '246,71', '103'],
       heights: [35, 30],
       insets: ['35', '62'],
@@ -81,3 +83,27 @@ for (const format of ['hwpx', 'hwp'] as const) {
       });
   });
 }
+
+test('native clipboard indentation stays outside runs and intentional breaks on both sides of a section', async ({
+  page,
+}) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { importEditableHwp } = await import('/src/hwp/editing.ts');
+    const page = { size: 'A4', orientation: 'portrait', margin: 25, header: '', footer: '', pageNumbers: false };
+    const story = '<p>\r\n <span>A </span>\n<span> B<br> C</span>\n</p>';
+    const marker = document.createElement('div');
+    marker.dataset.sectionPage = JSON.stringify({ ...page, breakType: 'nextPage', footerHtml: story });
+    const doc = importEditableHwp(
+      {
+        page: { ...page, firstHeaderHtml: story, differentFirstPage: true },
+        html: '<p>One</p>' + marker.outerHTML + '<p>Two</p>',
+        warnings: [],
+      },
+      'stories.hwpx',
+    );
+    const second = doc.content.content!.find((node) => node.type === 'sectionBreak')!;
+    return [doc.page.firstHeaderHtml, JSON.parse(second.attrs!.page).footerHtml];
+  });
+  expect(result).toEqual(Array(2).fill('<p><span>A </span><span> B<br> C</span></p>'));
+});
