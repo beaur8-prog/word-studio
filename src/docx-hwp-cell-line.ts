@@ -12,7 +12,8 @@ export class HwpCellParagraph extends Paragraph {
   constructor(options: IParagraphOptions & { wordBreak?: unknown }, private readonly policy?: string, private readonly bodyPolicy?: string,
     private readonly autoSpacing?: { de?: unknown; dn?: unknown }, private readonly textAlignment?: unknown,
     private readonly paragraphReflection?: unknown, private readonly sourceSpaces = false, private readonly sourceWrap?: unknown,
-    private readonly inlineTableSpaces = false) {
+    private readonly inlineTableSpaces = false,
+    private readonly revisionBreak?: {serial:number;author:string;date:string;deleted:boolean}) {
     // docx 9.x emits w:wordWrap=0 for its true option and omits false.
     // Word uses 0 for Korean character breaks, 1 for word boundaries.
     const { wordBreak, ...rest } = options;
@@ -50,7 +51,7 @@ export class HwpCellParagraph extends Paragraph {
       properties.splice(at < 0 ? properties.length : at, 0, { 'w:textAlignment': [{ _attr: { 'w:val': vertical } }] });
     }
     const reflection = wordReflectionXmlAttributes(this.paragraphReflection);
-    if (reflection && Array.isArray(children)) {
+    if ((reflection || this.revisionBreak) && Array.isArray(children)) {
       if (!Array.isArray(properties)) { properties = []; children.splice(children[0]?._attr ? 1 : 0, 0, { 'w:pPr': properties }); }
       let run = properties.find((entry: any) => Array.isArray(entry?.['w:rPr']))?.['w:rPr'];
       if (!run) {
@@ -58,7 +59,11 @@ export class HwpCellParagraph extends Paragraph {
         const next = properties.findIndex((entry: any) => entry && ('w:sectPr' in entry || 'w:pPrChange' in entry));
         properties.splice(next < 0 ? properties.length : next, 0, { 'w:rPr': run });
       }
-      run.push(new ImportedXmlComponent('w14:reflection', reflection).prepForXml(context));
+      if (this.revisionBreak) {
+        const { serial, author, date, deleted } = this.revisionBreak;
+        run.unshift({[deleted?'w:del':'w:ins']:[{_attr:{'w:id':serial,'w:author':author,...(date?{'w:date':date}:{})}}]});
+      }
+      if (reflection)run.push(new ImportedXmlComponent('w14:reflection', reflection).prepForXml(context));
     }
     const sourceWrap = parseHwpSourceWrap(this.sourceWrap);
     const wrap = sourceWrap && (this.sourceSpaces || sourceWrap.nestedMeasure || sourceWrap.fixedCell || sourceWrap.ends.length === 1 || sourceWrap.nestedHanging || sourceWrap.scaledCellLine ||

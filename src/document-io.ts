@@ -1,5 +1,6 @@
 import { parseReference, parseTocInstruction, tocInfo } from './reference-data';
-import { readRevision, type RevisionInfo } from './revision-data';
+import { wordRevisionBlocks, readParagraphSnapshot } from './revision-paragraphs';
+import { controlText, readRevision, type RevisionInfo } from './revision-data';
 import { appendStoryRule } from './docx-story-rule';
 import { parseStoryRule, storyRuleAttribute } from './word-story-rule';
 import { activeHwpWordSpace, hwpWordSpaceNamespace } from './hwp-word-space';
@@ -470,6 +471,17 @@ export function validateDocument(input: unknown): StudioDocument {
         )
           fail("표 셀 크기가 올바르지 않습니다.");
     }
+    if (attrs?.wordDeletedBreak!=null || attrs?.wordInsertedBreak!=null &&
+        (!['paragraph','heading'].includes(type) || !readRevision(attrs.wordInsertedBreak)))
+      fail('문단 기호의 변경 이력이 올바르지 않습니다.');
+    if (type==='deletedText' && attrs?.boundary!=null) {
+      const following=readParagraphSnapshot(attrs.boundary);
+      if(!following || attrs.value!=='\n')fail('문단 나눔 변경 이력이 올바르지 않습니다.');
+      walk(following,'doc',depth+1,framePage);
+    }
+    if (type==='deletedText' && attrs?.control!=null &&
+        (attrs.boundary!=null || !controlText(attrs.control) || attrs.value!==controlText(attrs.control)))
+      fail('삭제한 줄바꿈이나 탭이 올바르지 않습니다.');
     if (type === 'deletedText' && (!readRevision(attrs?.info) || !boundedString(attrs?.value,8000) || !attrs?.value))
       fail('삭제 변경 이력이 올바르지 않습니다.');
     if (type === "text") {
@@ -502,9 +514,9 @@ export function validateDocument(input: unknown): StudioDocument {
             ))
         )
           fail("텍스트 서식 속성이 올바르지 않습니다.");
-        if (mark.type === 'insertion' && (type !== 'text' || !object(mark.attrs) || !readRevision(mark.attrs.info)))
+        if (mark.type === 'insertion' && (type !== 'text' && !controlText(type) || !object(mark.attrs) || !readRevision(mark.attrs.info)))
           fail('삽입 변경 이력이 올바르지 않습니다.');
-        if (mark.type === 'wordReflection' && (type !== 'text' || !object(mark.attrs) || !parseWordReflection(mark.attrs.effect)))
+        if (mark.type === 'wordReflection' && (type !== 'text' && type !== 'deletedText' || !object(mark.attrs) || !parseWordReflection(mark.attrs.effect)))
           fail('글자 반사 효과 정보가 올바르지 않습니다.');
         if (
           mark.type === "link" &&
@@ -968,7 +980,7 @@ export async function importFile(file: File): Promise<ImportResult> {
   }
   if (trackingEnabled) doc.wordTrackRevisions = true;
   if (revisions || trackingEnabled)
-    warnings.push('변경 내용 추적은 본문과 셀의 텍스트 삽입·삭제를 지원합니다. 이동·서식·구조 변경과 다른 영역의 이력은 일부 제외될 수 있어 사본으로 저장합니다.');
+    warnings.push('변경 내용 추적은 본문과 셀의 글자, 탭, 줄바꿈, 문단 나눔을 지원합니다. 이동·서식·구조 변경과 다른 영역의 이력은 일부 제외될 수 있어 사본으로 저장합니다.');
   const background = readWordBackground(body, settings, warnings);
   if (background) for (const page of new Set([doc.page, ...pages])) page.wordBackground = background;
   if (checkboxCount) warnings.push(`체크 상자 ${checkboxCount}개를 선택 상태가 유지되는 기호로 가져왔습니다. Word 양식 컨트롤은 기호로 변환됩니다.`);
@@ -1536,7 +1548,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
         // Paragraph rPr formats the paragraph mark in OOXML, not every text
         // run. Materialize inherited CSS font/size/color on otherwise plain
         // text, while retaining each run's explicit overrides.
-        const reflection = node.type === 'text' ? node.marks?.find(mark => mark.type === 'wordReflection')?.attrs?.effect : undefined;
+        const reflection = node.type === 'text' || node.type === 'deletedText' ? node.marks?.find(mark => mark.type === 'wordReflection')?.attrs?.effect : undefined;
         const textStyle = node.marks?.find(mark => mark.type === 'textStyle')?.attrs;
         const latinFont = activeHwpLatinFont(textStyle?.hwpLatinFont, textStyle?.fontFamily) ? textStyle?.hwpLatinFont : undefined;
         const options = { ...defaults, ...runOptions(node), ...(runTracking.has(node) ? { characterSpacing: runTracking.get(node) } : {}),
@@ -1545,7 +1557,9 @@ export async function exportDocx(document: StudioDocument, { interactive = false
           textStyle.letterSpacing, false, options.scale);
         // A new letter at the edge of a measured ordinary space keeps the
         // base tracking. Project the extra advance only onto literal U+0020.
-        const ordinaryRuns = space && !latinFont && options.characterSpacing === space.base && options.text?.includes(' ')
+        const ordinaryRuns = node.type==='deletedText' && node.attrs?.control==='hardBreak'
+          ? [new TextRun({...options,text:undefined, break:1})]
+          : space && !latinFont && options.characterSpacing === space.base && options.text?.includes(' ')
           ? options.text.split(/( +)/).filter(Boolean).map(text => text[0] === ' '
             ? new DocumentTextRun({ ...options, text, characterSpacing: space.expanded }, reflection, undefined, space.value)
             : documentTextRun({ ...options, text }, reflection))
@@ -1568,8 +1582,11 @@ export async function exportDocx(document: StudioDocument, { interactive = false
           remaining.set(id, remaining.get(id)! - 1);
           if (!remaining.get(id)) runs.push(new CommentRangeEnd(commentIds.get(id)!), new TextRun({ children: [new CommentReference(commentIds.get(id)!)] }));
         }
-      } else if (node.type === "hardBreak")
-        runs.push(new TextRun({ ...defaults, break: 1 }));
+      } else if (node.type === "hardBreak") {
+        const info=readRevision(node.marks?.find(m=>m.type==='insertion')?.attrs?.info);
+        const line=new TextRun({ ...defaults, break: 1 });
+        runs.push(info ? new ReviewedText([line],info,++changeSerial,false) : line);
+      }
       // The actual picture run below becomes the one standard inline group.
       else if(node.type==='documentDrawingAnchor')continue;
       else if (node.type === 'documentBookmark') runs.push(new Bookmark({ id: bookmarkName(String(node.attrs?.name || '')), children: [] }));
@@ -1634,6 +1651,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
     context: Context = {},
   ): Promise<(Paragraph | Table)[]> => {
     const width = context.width ?? contentWidth;
+    nodes = wordRevisionBlocks(nodes);
     const output: (Paragraph | Table)[] = [];
     for (const [nodeIndex, node] of nodes.entries()) {
       if (node.type === 'documentTextBox') {
@@ -1740,6 +1758,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
         if(toc)runs.unshift(new TocControl('begin'),new TocControl('instruction',toc),new TocControl('separate'));
         if(endsOfContents.has(node))runs.push(new TocControl('end'));
         if (context.cellRaster?.anchor === node) runs.unshift(context.cellRaster.run);
+        const breakInfo=readRevision(node.attrs?.wordDeletedBreak ?? node.attrs?.wordInsertedBreak);
         output.push(
           new HwpCellParagraph({
             ...paragraph,
@@ -1774,7 +1793,8 @@ export async function exportDocx(document: StudioDocument, { interactive = false
             line: paragraph.spacing?.line, rule: paragraph.spacing?.lineRule,
             ...(projectedColumnEnd ? { columnRunEnd: true } : {}) }) : undefined,
             { de: node.attrs?.wordAutoSpaceDE, dn: node.attrs?.wordAutoSpaceDN }, node.attrs?.wordTextAlignment, node.attrs?.wordParagraphReflection,
-            node.attrs?.hwpSourceSpaces === true, node.attrs?.hwpSourceWrap, inlineTableSpaces),
+            node.attrs?.hwpSourceSpaces === true, node.attrs?.hwpSourceWrap, inlineTableSpaces,
+            breakInfo ? { ...breakInfo, serial:++changeSerial, deleted:!!node.attrs?.wordDeletedBreak } : undefined),
         );
       } else if (node.type === "image")
         output.push(

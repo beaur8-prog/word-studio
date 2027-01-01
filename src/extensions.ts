@@ -31,6 +31,7 @@ import { HwpSourceAdvanceEditor } from './hwp-text-advance-editor';
 import { HwpCellLineMetrics } from './hwp-cell-line-metrics';
 import { HwpBodyLineMetrics } from './hwp-body-line-metrics';
 import { WordOverlap } from './word-overlap';
+import { joinReviewedParagraphs } from './revision-paragraphs';
 import { Insertion, DeletedText } from './revisions';
 import { DocumentBookmark } from './document-anchors';
 import { ReferenceField } from './reference-fields';
@@ -211,5 +212,6 @@ export const editorExtensions = [
 
 export function parseDocumentHtml(html: string) {
   const root = document.createElement('div'); root.innerHTML = html;
-  return ProseMirrorDOMParser.fromSchema(getSchema(editorExtensions)).parse(root, { preserveWhitespace: true }).toJSON();
+  const parsed = ProseMirrorDOMParser.fromSchema(getSchema(editorExtensions)).parse(root, { preserveWhitespace: true }).toJSON();
+  return html.includes('data-word-deleted-break') ? joinReviewedParagraphs(parsed) : parsed;
 }

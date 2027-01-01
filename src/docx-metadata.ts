@@ -1,5 +1,5 @@
 import { extractWordContents, parseReference, referenceAttribute, tocAttribute } from './reference-data';
-import { inlineWordRevisions, deletedTextAttribute, deletionAttribute, insertionAttribute, deletionPieces } from './revision-data';
+import { controlText, deletedControlAttribute, inlineWordRevisions, deletedTextAttribute, deletionAttribute, insertionAttribute, deletionPieces } from './revision-data';
 import { activeHwpWordSpace, hwpWordSpace, hwpWordSpaceAttribute, hwpWordSpaceNamespace, quarterEmSpaceFace } from './hwp-word-space';
 import { columnEndRuns } from './hwp-column-runs';
 import { parseHwpSplitRowMinimum } from './hwp-split-row-minimum';
@@ -250,6 +250,11 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
       Array.from(run.children).every(element => element.namespaceURI === W && ['rPr', 't', 'tab'].includes(element.localName));
     const reflection = literal ? readWordReflection(wordChild(run, 'rPr')) : undefined;
     const revision=revisions.changes.get(run);
+    if (revision) for (const br of Array.from(run.children).filter(n=>n.localName==='br'||n.localName==='cr')) {
+      const name = 'ws_marker_'+sequence;
+      markers.set(name,{kind:'reviewedBreak'});
+      br.replaceWith(bookmark(name));
+    }
     if (!style && !reflection && !revision) continue;
     const latinFont = run.namespaceURI === W ? run.getAttributeNS(hwpLatinFontNamespace, 'face') : null;
     const space = run.namespaceURI === W ? hwpWordSpace(run.getAttributeNS(hwpWordSpaceNamespace, 'advance')) : undefined;
@@ -509,6 +514,9 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
           }
         }
         p.style.cssText = format.paragraph(marker.paragraph);
+        const revisionBreak = revisions.breaks.get(marker.paragraph);
+        if (revisionBreak)
+          p.dataset[revisionBreak.deleted?'wordDeletedBreak':'wordInsertedBreak']=revisionBreak.encoded;
         if (preserveReflection && marker.paragraph.namespaceURI === W) {
           const reflection = readWordReflection(wordChild(wordChild(marker.paragraph, 'pPr'), 'rPr'));
           if (reflection) p.setAttribute(wordParagraphReflectionAttribute, reflection);
@@ -860,6 +868,27 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
             const span = document.createElement('span'); span.dataset.pageNumber = marker.id; span.textContent = '1'; item.replaceWith(span); continue;
           }
           if (marker.kind === 'symbol') { item.replaceWith(symbolElement(marker.id!, Number(marker.parts![0]))); continue; }
+          if ((marker.kind==='tab' || marker.kind==='reviewedBreak') && activeRevision) {
+            const control=marker.kind==='tab'?'documentTab':'hardBreak', value=controlText(control);
+            const span=document.createElement('span');
+            if(activeStyle)span.style.cssText=activeStyle;
+            if(active.size)span.setAttribute('data-comment-ids',[...active].join(' '));
+            if(activeRevision.deleted) {
+              const hidden=document.createElement('span');
+              hidden.setAttribute(deletionAttribute,activeRevision.encoded);
+              hidden.setAttribute(deletedControlAttribute,control);
+              hidden.setAttribute(deletedTextAttribute,JSON.stringify(value));
+              span.append(hidden);
+            } else {
+              span.setAttribute(insertionAttribute,activeRevision.encoded);
+              if(marker.kind==='tab') {
+                const tab=document.createElement('span');
+                tab.setAttribute('data-docx-tab','true'); tab.textContent=value; span.append(tab);
+              }else span.append(document.createElement('br'));
+              for(const id of active) {const comment=comments.find(c=>c.id===id);if(comment)comment.quote+=value;}
+            }
+            item.replaceWith(span);continue;
+          }
           if (marker.kind === 'tab') {
             const tab = document.createElement('span'); tab.setAttribute('data-docx-tab', 'true'); tab.textContent = '\t';
             if (activeStyle) tab.style.cssText = activeStyle;

@@ -881,7 +881,7 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
   checkHwpHtmlSize(hwpHtmlBytes(source));
   root.innerHTML = sanitizeImportedHtml(source).html;
   const warnings: string[] = [];
-  if (doc.wordTrackRevisions || root.querySelector('[data-word-insertion],[data-word-deletion]')) {
+  if (doc.wordTrackRevisions || root.querySelector('[data-word-insertion],[data-word-deletion],[data-word-inserted-break]')) {
     warnings.push('한글 파일에는 추적 이력을 제외한 최종 본문을 저장합니다. 검토가 필요하면 DOCX 사본을 보관하세요.');
     root.querySelectorAll('[data-word-deletion]').forEach(el=>el.remove());
     root.querySelectorAll('[data-word-insertion]').forEach(el=>el.replaceWith(...el.childNodes));
