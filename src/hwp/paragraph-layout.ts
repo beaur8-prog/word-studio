@@ -258,6 +258,32 @@ function sourceInlineTable(doc: HwpDocument, section: number, paragraph: number,
     outerTop: Number(table.outerTop) / 75, outerBottom: Number(table.outerBottom) / 75 };
 }
 
+/** A floating picture may move the visible line above its stored baseline.
+ * An inline table after that line can still start at its original ordinate.
+ * Keep this as editable after-spacing, only with independent painted proof. */
+export function sourcePictureTableGap(doc: HwpDocument, section: number, paragraph: number,
+  control: number, page: number, y: number) {
+  try {
+    const metrics = JSON.parse(doc.getParagraphLineMetrics(section, paragraph, '[]'));
+    if (!metrics?.stored || metrics.controlCount || metrics.lines?.length !== 1) return;
+    const [line] = metrics.lines;
+    const pitch = line.height + line.spacing;
+    if (!(line.height > 0 && line.spacing >= 0)) return;
+    const table = sourceInlineTable(doc, section, paragraph + 1, control, 2, 'Para');
+    if (!table || table.page !== page || !(table.outerTop >= 0 && table.outerTop < pitch)) return;
+    const advance = table.line.verticalPosition - line.verticalPosition;
+    const gap = table.start - y - pitch;
+    const displacement = table.top + line.verticalPosition - y;
+    if (!(Math.abs(advance - pitch) < .15 && Math.abs(gap - table.outerTop - displacement) < .2 &&
+        Math.min(Math.abs(displacement - pitch), Math.abs(displacement - line.height)) < .15)) return;
+    const picture = JSON.parse(doc.getPageControlLayout(page)).controls.find((c: any) => c.type === 'image' &&
+      !c.headerFooter && !c.cellPath?.length && c.secIdx === section && c.paraIdx < paragraph &&
+      c.y < y && c.y + c.h <= y + .2);
+    if (picture && JSON.parse(doc.getPictureProperties(section, picture.paraIdx, picture.controlIdx)).textWrap === 'Square')
+      return Math.round(gap * 15) / 15;
+  } catch { /* Missing native geometry leaves paragraph spacing intact. */ }
+}
+
 /** The stored inline line reserves the logical cell and outside spacing.
  * Both neighboring blank lines attest to that advance independently. */
 export function sourceInlineStrokeHeight(doc: HwpDocument, section: number, paragraph: number, control: number) {

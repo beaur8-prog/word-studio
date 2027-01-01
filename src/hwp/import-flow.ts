@@ -423,6 +423,35 @@ function measureOverhangingBody(p: HTMLElement, box: HwpFlowBox, next: HwpFlowBo
 // An inline table replaces its host paragraph. CSS collapses adjacent
 // margins, but HWP may add the object's leading to paragraph spacing.
 // Only restore a sum proved by the following line's stored position.
+// A run of real empty paragraphs can belong at the top of the next
+// sheet. If the prior page wraps a little shorter, losing only the first
+// spacer also moves the following grid. Require consecutive measured
+// advances all the way to the next text or inline table. The page guide
+// remains optional if normal pagination has already reached that sheet.
+function measuredTopSpacers(blocks: HTMLElement[], boxes: (HwpFlowBox | undefined)[], start: number) {
+  const first = boxes[start], prior = boxes[start - 1];
+  if (!first || !prior || prior.page + 1 !== first.page || Math.abs(first.y - first.top) > .15 ||
+      Math.abs(prior.body - first.body) > .2 || !(prior.height > 0)) return false;
+  let y = first.top;
+  for (let i = start; i < blocks.length; ++i) {
+    const p = blocks[i], box = boxes[i];
+    if (!box && i > start && p.dataset.sectionPage && continuousSection(p.dataset.sectionPage)) continue;
+    if (!box || box.page !== first.page || Math.abs(box.body - first.body) > .2) return false;
+    const gap = box.y - y;
+    if (i > start && p.tagName === 'TABLE' && !p.dataset.tableAnchor && !p.querySelector('table') &&
+        box.height > 0 && box.y + box.height <= box.bottom + .2)
+      return gap >= -.2 && gap <= box.height && gap <= first.height;
+    if (Math.abs(gap) > .2 || !(box.height > 0)) return false;
+    if (i > start && box.lines > 0 && box.width > 0)
+      return p.matches('p') && !!p.textContent?.trim() && !p.querySelector('br,svg,img,table');
+    const pitch = parseFloat(p.style.lineHeight);
+    if (!p.matches('p:empty') || box.width || box.lines || !p.style.lineHeight.endsWith('px') ||
+        !(pitch >= box.height - .15) || parseFloat(p.style.marginTop) || parseFloat(p.style.marginBottom)) return false;
+    y = box.y + pitch;
+  }
+  return false;
+}
+
 function inlineTableSpacing(blocks: HTMLElement[], boxes: (HwpFlowBox | undefined)[], i: number, first: boolean) {
   const table = blocks[i], box = boxes[i], next = boxes[i + 1];
   if (!box || !table.dataset.hwpInlineTableTop || table.dataset.hwpCenteredBorders || table.dataset.tableAnchor ||
@@ -866,6 +895,7 @@ export function applyHwpFlow(root: DocumentFragment, windowsMetrics = useWindows
     if (!boundary && (box.page === last + 1 || (box.page > last + 1 && el.tagName === 'TABLE' &&
         box.height > box.body && el.querySelector('table'))) && head &&
         (el.textContent?.trim() || el.matches('table') || el.querySelector('img') || startsWithSpacer || blankSheet ||
+          el.matches('p:empty') && measuredTopSpacers(blocks, boxes, i) ||
           next?.page === box.page && next.y < box.top + 13 && blocks[i + 1].textContent?.trim())) {
       // Do not let the wrapping area of a page-relative picture leak back onto
       // the preceding paper. A title can also fit there without its table.

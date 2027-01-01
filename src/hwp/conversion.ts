@@ -66,7 +66,7 @@ import { sourceFootnoteTerminal } from './source-footnote-terminal';
 import { sourceIntactCellInkHeight, sourceCellTerminal, sourceTableTerminalBoxes } from './source-cell-terminal';
 import { nestedTableGeometry } from './nested-tables';
 import { hwpCellBorders, hwpCompoundBorderAttributes, hwpExplicitWhiteFill, opaqueWhiteCellFills } from './cell-borders';
-import { physicalLineHeight, paragraphCss, sourceLinePitches, sourcePreciseColumnPitch, sourceSplitBodyWidth, cellParagraphCss, paragraphAutoSpace, hwpBodyTextAtLineTop, sourceStoredMixedLine, sourceMixedBodyLinePair, sourceUniformMixedLinePair, sourceTerminalTextAtLineTop, sourceTextAfterInlineTableFits, sourceCenteredTerminalLine, sourceInitialTableLead, sourceHostBeforeFloatingTable, sourceHostOnPriorPage, sourceTerminalEmptyLine, sourceTerminalEmptyLineAfterTable, sourceInlineStrokeHeight, sourceKeptInlineTable, sourceKeptInlineTableAfterBody, sourceMixedCellLeading, sourceBlankAutoCellFits, sourceCompactLabelGaps, sourceIntactCellBefore, sourceSplitCellBefore, sourcePaintedCellBefore, sourceReducedContinuationGap, sourceWholeParagraphPeerRow, sourceInlinePeerInMiddleFragment, sourceColumnCellWrap, sourceBeforeNestedCellTail, sourceCellBoundsTolerance, sourceScaledCellRun, sourceBodyPictureFlow, sourceInlineGroupReserve, sourcePaperHeadingLine, sourceTightInlinePicture, sourceInlineColumnTableIndent, type HwpPaintedLine, connectedHwpBorderGroup } from './paragraph-layout';
+import { physicalLineHeight, paragraphCss, sourceLinePitches, sourcePreciseColumnPitch, sourceSplitBodyWidth, cellParagraphCss, paragraphAutoSpace, hwpBodyTextAtLineTop, sourceStoredMixedLine, sourceMixedBodyLinePair, sourceUniformMixedLinePair, sourceTerminalTextAtLineTop, sourceTextAfterInlineTableFits, sourceCenteredTerminalLine, sourcePictureTableGap, sourceInitialTableLead, sourceHostBeforeFloatingTable, sourceHostOnPriorPage, sourceTerminalEmptyLine, sourceTerminalEmptyLineAfterTable, sourceInlineStrokeHeight, sourceKeptInlineTable, sourceKeptInlineTableAfterBody, sourceMixedCellLeading, sourceBlankAutoCellFits, sourceCompactLabelGaps, sourceIntactCellBefore, sourceSplitCellBefore, sourcePaintedCellBefore, sourceReducedContinuationGap, sourceWholeParagraphPeerRow, sourceInlinePeerInMiddleFragment, sourceColumnCellWrap, sourceBeforeNestedCellTail, sourceCellBoundsTolerance, sourceScaledCellRun, sourceBodyPictureFlow, sourceInlineGroupReserve, sourcePaperHeadingLine, sourceTightInlinePicture, sourceInlineColumnTableIndent, type HwpPaintedLine, connectedHwpBorderGroup } from './paragraph-layout';
 import { hwpRunText, nativeLineTypography, preserveHwpBodyLineEnds, preserveHwpColumnLineEnds, preserveHwpSourceSpaces, restoreUniformLatinMetrics, restoreScriptFonts, sourceFontRuns, type HwpScriptTypography } from './script-fonts';
 import { restoreHwpFixedSpaces } from './fixed-spaces';
 import { metafilePreview, renderMetafile } from './metafile-preview';
@@ -4448,6 +4448,12 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
                 Math.abs(metrics.lines[0].height + metrics.lines[0].spacing - base) < .15)
               open = cssStyle(open, `line-height:${font}px;`);
           }
+        }
+        if (!noteStory && !paragraphControls.length && !startsNewFlow && recordBodyWidth && textLength &&
+            !properties.spacingBefore && !properties.spacingAfter && !properties.indent && next?.ctrlId === 'tbl' &&
+            wrapPage !== undefined && wrapY !== undefined && pitches.get('lines:' + wrapKey) === 1) {
+          const lead = sourcePictureTableGap(doc, section, para, next.controlIndex, wrapPage, wrapY);
+          if (lead) open = cssStyle(open, 'margin-bottom:' + lead + 'px;');
         }
         const clearance = clearanceAfterPicture.get(wrapKey);
         const paperGap = paperHeadingGaps.get(wrapKey);
