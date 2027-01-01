@@ -8,8 +8,10 @@ import {
   type FlowCell,
   type FlowGrid,
   type FlowTable,
+  type FlowInline,
 } from '../hwp-flow-grid';
 import { attributes, bodyLines, lineArray, metrics, readParts, restoreParagraph } from './native-column-lines';
+import { hwpWrapFingerprint } from '../hwp-text-advances';
 import { elementRanges } from './markup-ranges';
 
 const file = (section: number) => 'Contents/section' + section + '.xml';
@@ -108,17 +110,84 @@ function suffix(body: string) {
   if (at < 0) throw Error('표 안의 문단을 확인할 수 없습니다.');
   return at + '</hp:subList>'.length;
 }
+const splitModes = ['NONE', 'TABLE', 'CELL'];
+const lateral = ['intent', 'left', 'right'];
+function inlineInfo(
+  doc: HwpDocument,
+  section: number,
+  paragraph: number,
+  control: number,
+  owner: { open: string; inner: string },
+  grids: ReturnType<typeof elementRanges>,
+  ordinal: number,
+  definitions: Map<number, string>,
+  bodyHeight: number,
+): FlowInline | undefined {
+  const t = grids[ordinal];
+  if (
+    !t ||
+    grids.length > 2 ||
+    /<hp:(?:header|footer|footNote|endNote|pic|container|equation|ole|rect)\b/.test(owner.inner)
+  )
+    return;
+  const carrier = metrics(owner.inner, true)[2];
+  if (carrier.length !== 1 || carrier[0][2] < bodyHeight * 0.55) return;
+  const whitespace = (s: string) => s.replace(/<hp:t\s*\/>/g, '').replace(/<\/?hp:(?:t|run)\b[^>]*>/g, '');
+  const prefix = owner.inner
+    .slice(0, grids[0].start)
+    .replace(/<hp:secPr\b[^>]*>[\s\S]*?<\/hp:secPr>/g, '')
+    .replace(/<hp:ctrl><hp:colPr\b[^>]*(?:\/>|>[\s\S]*?<\/hp:colPr>)<\/hp:ctrl>/g, '');
+  const suffix = owner.inner.slice(grids.at(-1)!.end).replace(bodyLines, '');
+  if (whitespace(prefix) || whitespace(suffix)) return;
+  const between = grids.length === 2 ? whitespace(owner.inner.slice(grids[0].end, grids[1].start)) : '';
+  if (!/^ {0,256}$/.test(between)) return;
+  const modes: number[] = [];
+  for (const [part] of owner.inner.slice(t.start, t.end).matchAll(framePattern)) {
+    const pos = head(part, 'pos');
+    const mode = splitModes.indexOf(/\bpageBreak="([A-Z]+)"/.exec(part)?.[1] ?? '');
+    if (
+      !/treatAsChar="1"/.test(pos) ||
+      !part.includes('textWrap="TOP_AND_BOTTOM"') ||
+      !part.includes('cellSpacing="0"') ||
+      mode < 0
+    )
+      return;
+    modes.push(mode * 2 + integer(part, 'repeatHeader'));
+  }
+  const shape = definitions.get(integer(owner.open, 'paraPrIDRef')) ?? '';
+  const [indent, left, right] = lateral.map((name) =>
+    integer(new RegExp('<hc:' + name + '\\b[^>]*>').exec(shape)?.[0] ?? '', 'value'),
+  );
+  const { columnCount, spacing } = JSON.parse(doc.getColumnDef(section));
+  const [box] = JSON.parse(doc.getTableCellBboxes(section, paragraph, control));
+  if (!box) return;
+  return [
+    ordinal,
+    grids.length === 2 ? between.length : -1,
+    columnCount,
+    spacing,
+    indent,
+    left,
+    right,
+    ...gaps(shape),
+    modes,
+    hwpWrapFingerprint(owner.inner),
+    Math.round(box.x * 75),
+    Math.round(box.y * 75),
+  ];
+}
 function read(
   owner: string,
   grid: string,
   definitions: Map<number, string>,
   size: [number, number],
   cuts: FlowGrid[6],
+  inline?: FlowInline,
 ) {
   if (
     !bodyLines.test(owner) ||
     !cuts.length ||
-    cuts.every((v) => !v[3]) ||
+    (!inline && cuts.every((v) => !v[3])) ||
     /<hp:(?:pic|container|footNote|endNote|equation|ole|rect|shapeComment)\b/.test(grid)
   )
     return;
@@ -134,22 +203,25 @@ function read(
     paragraphs[i] = [metrics(body), ...gaps(definitions.get(integer(open, 'paraPrIDRef')) ?? '')];
     return [open, body];
   });
-  return packFlowGrid([...size, metrics(owner, true), tables, cells, paragraphs, cuts]);
+  const info: FlowGrid = [...size, metrics(owner, true), tables, cells, paragraphs, cuts];
+  if (inline) info[7] = inline;
+  return packFlowGrid(info);
 }
 
-/** Only retain line records of a genuine, standalone table spanning
- * multiple pages. No per-page copies of titles or hidden cell payloads. */
+/** Read a whole table spanning pages or a full-height inline line.
+ * No per-page copies of titles or hidden cell payloads. */
 export function readFlowGrids(doc: HwpDocument) {
   let files: ReturnType<typeof readParts> | undefined;
   let owners: ReturnType<typeof elementRanges> = [],
     previous = -1,
     total = 0;
   let definitions: ReturnType<typeof shapes> | undefined;
-  return (s: number, p: number, c: number) => {
+  return (s: number, p: number, c: number, ordinal?: number) => {
     if (total > 2 * 1024 * 1024) return;
     try {
       const cuts = pageCuts(doc, s, p, c);
-      if (!cuts.some((v) => v[3] > 0)) return;
+      const multiple = cuts.some((v) => v[3] > 0);
+      if (!cuts.length || (!multiple && ordinal === undefined)) return;
       files ??= readParts(doc);
       definitions ??= shapes(strFromU8(files['Contents/header.xml']));
       if (previous !== s) {
@@ -160,11 +232,18 @@ export function readFlowGrids(doc: HwpDocument) {
       const inner = owners[p]?.inner;
       if (!inner) return;
       const grids = elementRanges(inner, 'hp:tbl');
-      if (grids.length !== 1 || /<hp:(?:secPr|header|footer|pic|footNote|endNote)\b/.test(inner)) return;
-      const grid = grids[0];
+      const size = paper(doc, s);
+      const inline =
+        !multiple && ordinal !== undefined
+          ? inlineInfo(doc, s, p, c, owners[p], grids, ordinal, definitions, size[1])
+          : undefined;
+      if (!inline && (grids.length !== 1 || /<hp:(?:secPr|header|footer|pic|footNote|endNote)\b/.test(inner)))
+        return;
+      const grid = grids[inline?.[0] ?? 0];
+      if (!grid) return;
       const outside = inner.slice(0, grid.start) + inner.slice(grid.end);
-      if (/<hp:t\b[^>]*>[^<\s]/.test(outside)) return;
-      const data = read(outside, grid.open + grid.inner + '</hp:tbl>', definitions, paper(doc, s), cuts);
+      if (!inline && /<hp:t\b[^>]*>\s*[^<\s]/.test(outside)) return;
+      const data = read(outside, grid.open + grid.inner + '</hp:tbl>', definitions, size, cuts, inline);
       if (data) total += data.length;
       return data;
     } catch {
@@ -181,14 +260,14 @@ function editSpacings(header: string) {
     if (!Number.isSafeInteger(id) || id < 0 || id >= definitions.size || !shape)
       throw Error('문단 서식 번호를 확인할 수 없습니다.');
   return {
-    apply(open: string, before: number, after: number) {
+    apply(open: string, before: number, after: number, sides?: number[]) {
       const id = integer(open, 'paraPrIDRef');
       const original = definitions.get(id);
       if (!original) throw Error('문단 서식이 없습니다.');
       const [prev, next] = gaps(original);
-      if (prev === before && next === after) return open;
+      if (prev === before && next === after && !sides) return open;
       if (!Number.isFinite(prev + next)) throw Error('문단 간격을 확인할 수 없습니다.');
-      const key = [id, before, after].join(':');
+      const key = [id, before, after, ...(sides ?? [])].join(':');
       let output = known.get(key);
       if (output === undefined) {
         output = definitions.size + add.length;
@@ -201,6 +280,9 @@ function editSpacings(header: string) {
             // and twice those units for the old parser.
             const factor = margin++ > 0 && original.includes('<hp:default>') ? 2 : 1;
             return tag
+              .replace(/<hc:(intent|left|right)\b[^>]*>/g, (s, k) =>
+                sides ? attributes(s, { value: sides[lateral.indexOf(k)] * factor }) : s,
+              )
               .replace(/<hc:prev\b[^>]*>/, (s) => attributes(s, { value: before * factor }))
               .replace(/<hc:next\b[^>]*>/, (s) => attributes(s, { value: after * factor }));
           });
@@ -228,7 +310,9 @@ function restoreFrames(source: string, grid: FlowGrid) {
       !stored ||
       stored[0] !== current[0] ||
       stored[1] !== current[1] ||
-      Math.abs(stored[2] - current[2]) > 75 * Math.max(1, current[1])
+      (grid[7]
+        ? stored[2] > grid[0] + 750 || stored[2] < current[2] * 0.4 || stored[2] > current[2] * 2
+        : Math.abs(stored[2] - current[2]) > 75 * Math.max(1, current[1]))
     )
       throw Error('표의 크기가 바뀌었습니다.');
     let result = part
@@ -236,7 +320,35 @@ function restoreFrames(source: string, grid: FlowGrid) {
       .replace(head(part, 'outMargin'), assign(head(part, 'outMargin'), insets, stored, 4))
       .replace(head(part, 'inMargin'), assign(head(part, 'inMargin'), insets, stored, 8));
     const pos = head(part, 'pos');
-    if (index === 1)
+    if (grid[7]) {
+      const mode = grid[7][9][index - 1];
+      result = result
+        .replace(/<hp:tbl\b[^>]*>/, (tag) =>
+          attributes(tag, {
+            textWrap: 'TOP_AND_BOTTOM',
+            textFlow: 'BOTH_SIDES',
+            pageBreak: splitModes[mode >> 1],
+            repeatHeader: mode % 2,
+            cellSpacing: 0,
+          }),
+        )
+        .replace(
+          pos,
+          attributes(pos, {
+            treatAsChar: 1,
+            affectLSpacing: 0,
+            flowWithText: 1,
+            allowOverlap: 0,
+            holdAnchorAndSO: 0,
+            vertRelTo: 'PARA',
+            horzRelTo: 'PARA',
+            vertAlign: 'TOP',
+            horzAlign: 'LEFT',
+            horzOffset: stored[12] >>> 0,
+            vertOffset: stored[13] >>> 0,
+          }),
+        );
+    } else if (index === 1)
       result = result.replace(pos, attributes(pos, { horzOffset: stored[12] >>> 0, vertOffset: stored[13] >>> 0 }));
     return result;
   });
@@ -251,7 +363,11 @@ function editGrid(inner: string, grid: FlowGrid, styles: ReturnType<typeof editS
     const offset = suffix(body),
       tail = body.slice(offset),
       now = cellShape(tag, tail);
-    if (!record || now.slice(0, 4).some((n, k) => n !== record[k]) || Math.abs(now[4] - record[4]) > 75 * record[3])
+    if (
+      !record ||
+      now.slice(0, 4).some((n, k) => n !== record[k]) ||
+      (grid[7] ? record[4] > grid[0] + 750 : Math.abs(now[4] - record[4]) > 75 * record[3])
+    )
       throw Error('셀의 병합이나 너비가 바뀌었습니다.');
     const updated = tail
       .replace(head(tail, 'cellSz'), assign(head(tail, 'cellSz'), frameSize, record, 4))
@@ -279,30 +395,142 @@ function editGrid(inner: string, grid: FlowGrid, styles: ReturnType<typeof editS
   if (paragraphs.count === grid[5].length) return paragraphs.xml;
 }
 
-type Plan = { grid: FlowGrid; section: number; paragraph: number; prior: number };
-function cutDistance(doc: HwpDocument, s: number, p: number, grid: FlowGrid) {
-  const cells = pageCuts(doc, s, p, 0);
+type Plan = { grid: FlowGrid; section: number; paragraph: number; prior: number; joined?: number };
+function cutDistance(doc: HwpDocument, s: number, p: number, grid: FlowGrid, c = 0) {
+  const cells = pageCuts(doc, s, p, c);
   const source = grid[6];
   if (cells.length !== source.length) return Infinity;
   let count = 0;
-  for (const [i, [r, c, first, last]] of cells.entries()) {
-    const [row, col, a, b] = source[i];
-    if (r !== row || c !== col || first < 0 || last < first) return Infinity;
+  for (const [i, [r, col, first, last]] of cells.entries()) {
+    const [row, column, a, b] = source[i];
+    if (r !== row || col !== column || first < 0 || last < first) return Infinity;
     count += Math.abs(first - a) + Math.abs(last - b);
   }
   return count;
 }
 
+function tableControls(doc: HwpDocument) {
+  const starts: number[] = [];
+  let offset = 0;
+  for (let s = 0; s < doc.getSectionCount(); s++) {
+    starts.push(offset);
+    offset += doc.getParagraphCount(s);
+  }
+  const indices = new Map<number, number[]>();
+  for (const ctrl of JSON.parse(doc.getControls())) {
+    if (ctrl.ctrlId !== 'tbl' || ctrl.list !== 0) continue;
+    if (!indices.has(ctrl.para)) indices.set(ctrl.para, []);
+    indices.get(ctrl.para)!.push(ctrl.controlIndex);
+  }
+  return (s: number, p: number) => indices.get(starts[s] + p);
+}
 function evaluateGridLayout(check: HwpDocument, doc: HwpDocument, touched: Plan[]) {
   if (check.getSectionCount() !== doc.getSectionCount()) return Infinity;
+  const removed = new Map<number, number>();
+  for (const { section, joined } of touched) if (joined) removed.set(section, (removed.get(section) ?? 0) + joined);
+  const controls = tableControls(check);
   let total = 0;
   for (const { grid, section: s, paragraph: p, prior } of touched) {
-    if (check.getParagraphCount(s) !== doc.getParagraphCount(s)) return Infinity;
-    const error = cutDistance(check, s, p, grid);
+    if (check.getParagraphCount(s) !== doc.getParagraphCount(s) - (removed.get(s) ?? 0)) return Infinity;
+    const frame = grid[7];
+    const owned = controls(s, p);
+    const c = owned?.[frame?.[0] ?? 0];
+    if (c === undefined || !owned || owned.length !== (frame && frame[1] >= 0 ? 2 : 1)) return Infinity;
+    const error = cutDistance(check, s, p, grid, c);
     if (error > prior) return Infinity;
+    if (frame) {
+      const [box] = JSON.parse(check.getTableCellBboxes(s, p, c));
+      const paper = JSON.parse(check.getPageDef(s));
+      const bottom = Math.max(frame[12] + grid[3][0][3], paper.marginTop + paper.marginHeader + grid[1]);
+      if (!box || Math.abs(box.x * 75 - frame[11]) > 375 || box.y * 75 + grid[3][0][3] > bottom + 375)
+        return Infinity;
+      if (frame[1] >= 0 && !frame[0]) {
+        const [right] = JSON.parse(check.getTableCellBboxes(s, p, owned[1]));
+        if (!right || right.pageIndex !== box.pageIndex || Math.abs(box.y - right.y) > 4) return Infinity;
+      }
+    }
     total += error;
   }
   return total;
+}
+
+type Owner = ReturnType<typeof elementRanges>[number];
+type Candidate = { last: number; open: string; body: string; plans: Plan[]; used: FlowGrid[] };
+function restoreLine(
+  doc: HwpDocument,
+  section: number,
+  owners: Owner[],
+  paragraph: number,
+  removed: number,
+  grid: FlowGrid,
+  sibling: FlowGrid | undefined,
+  styles: ReturnType<typeof editSpacings>,
+  controls: ReturnType<typeof tableControls>,
+): Candidate | undefined {
+  const inline = grid[7];
+  const first = owners[paragraph];
+  let last = paragraph;
+  const plans: Plan[] = [];
+  const used = [grid];
+  const owner = paragraph - removed;
+  if (inline) {
+    if (inline[0] !== 0) return;
+    const { columnCount, spacing } = JSON.parse(doc.getColumnDef(section));
+    if (columnCount !== inline[2] || Math.abs(spacing - inline[3]) > 12) return;
+    if (inline[1] >= 0) {
+      const other = sibling?.[7];
+      if (
+        !sibling ||
+        !other ||
+        !other[0] ||
+        other[10] !== inline[10] ||
+        other[1] !== inline[1] ||
+        sibling[0] !== grid[0] ||
+        sibling[1] !== grid[1] ||
+        grid[3][0][2] + sibling[3][0][2] > grid[0] + 75
+      )
+        return;
+      used.push(sibling);
+      last += inline[1] ? 2 : 1;
+      if (!owners[last]) return;
+      if (inline[1]) {
+        const middle = owners[paragraph + 1];
+        if (
+          /(?:page|column)Break="1"/.test(middle.open) ||
+          middle.inner.replace(bodyLines, '').replace(/<\/?hp:(?:run|t)\b[^>]*>/g, '') !== ' '.repeat(inline[1])
+        )
+          return;
+      }
+    }
+  }
+  let body = '';
+  for (const [ordinal, source] of used.entries()) {
+    const index = ordinal ? last : paragraph;
+    const p = owners[index];
+    const indices = controls(section, index);
+    if (!indices || indices.length !== 1 || !p.inner.includes('<hp:tbl ')) return;
+    const [t, ...others] = elementRanges(p.inner, 'hp:tbl');
+    if (!t || others.length) return;
+    const before = p.inner.slice(0, t.start);
+    const after = p.inner.slice(t.end);
+    if (!inline && /<hp:(?:ctrl|secPr)\b/.test(before)) return;
+    if (/<hp:t\b[^>]*>\s*[^<\s]/.test(before + after)) return;
+    if (
+      ordinal &&
+      (/(?:page|column)Break="1"/.test(p.open) ||
+        (before + after).replace(bodyLines, '').replace(/<\/?hp:(?:run|t)\b[^>]*>/g, '') !== '')
+    )
+      return;
+    const prior = inline ? 0 : cutDistance(doc, section, index, source, indices[0]);
+    if (!Number.isFinite(prior)) return;
+    const edited = editGrid(p.inner.slice(t.start, t.end), source, styles);
+    if (!edited) return;
+    plans.push({ grid: source, section, paragraph: owner, prior, joined: ordinal ? last - paragraph : 0 });
+    if (ordinal && last - paragraph === 2) body += owners[paragraph + 1].inner.replace(bodyLines, '');
+    body += before + edited + after.replace(bodyLines, '');
+  }
+  const open = inline ? styles.apply(first.open, inline[7], inline[8], inline.slice(4, 7) as number[]) : first.open;
+  return { last, open, body: body + lineArray(grid[2][2]), plans, used };
 }
 
 function contentStreams(bytes: Uint8Array) {
@@ -363,7 +591,13 @@ function binaryProfile(
 /** Restore untouched whole grids after all other package rewrites. Always
  * verify the saved format, since the binary writer can paginate differently.
  * Edits and unsupported control arrangements use the live, editable grid. */
-export function restoreFlowGrids(Core: typeof HwpDocument, doc: HwpDocument, html: string, format: 'hwp' | 'hwpx') {
+export function restoreFlowGrids(
+  Core: typeof HwpDocument,
+  doc: HwpDocument,
+  html: string,
+  format: 'hwp' | 'hwpx',
+  continuedOnly = false,
+): HwpDocument {
   if (!html.includes(flowGridAttribute + '=')) return doc;
   let candidate: HwpDocument | undefined;
   try {
@@ -371,15 +605,16 @@ export function restoreFlowGrids(Core: typeof HwpDocument, doc: HwpDocument, htm
     let total = 0;
     for (const [tag] of html.matchAll(/<table\b[^>]*\bdata-hwp-flow-grid="[^"]+"[^>]*>/g)) {
       const raw = /\bdata-hwp-flow-grid="([^"]+)"/.exec(tag)?.[1];
-      if (!raw || !tag.includes('data-export-flow-grid=') || (total += raw.length) > 2300000) continue;
+      if (!raw || (total += raw.length) > 2300000) continue;
       const grid = parseFlowGrid(raw);
-      if (grid) grids.push(grid);
+      if (grid && (grid[7] ? !continuedOnly : tag.includes('data-export-flow-grid='))) grids.push(grid);
     }
     if (!grids.length) return doc;
     const files = readParts(doc),
       header = 'Contents/header.xml';
     const styles = editSpacings(strFromU8(files[header]));
     const touched: Plan[] = [];
+    const controls = tableControls(doc);
     let attempts = 0;
     for (let section = 0; section < doc.getSectionCount() && grids.length; section++) {
       const sectionKey = file(section);
@@ -389,18 +624,15 @@ export function restoreFlowGrids(Core: typeof HwpDocument, doc: HwpDocument, htm
       const owners = elementRanges(source, 'hp:p');
       if (owners.length !== doc.getParagraphCount(section)) continue;
       let result = '',
-        at = 0;
-      for (const [paragraph, p] of owners.entries()) {
-        if (!grids.length) break;
-        if (!p.inner.includes('<hp:tbl ') || /<hp:(?:ctrl|secPr)\b/.test(p.inner.split('<hp:tbl ', 1)[0])) continue;
-        const tables = elementRanges(p.inner, 'hp:tbl');
-        if (tables.length !== 1) continue;
-        const t = tables[0];
-        const rest = p.inner.slice(0, t.start) + p.inner.slice(t.end);
-        if (/<hp:t\b[^>]*>[^<\s]/.test(rest)) continue;
-        const [rows, cols] = values(t.open, tableSize);
+        at = 0,
+        removed = 0;
+      for (let paragraph = 0; paragraph < owners.length && grids.length; paragraph++) {
+        const p = owners[paragraph];
+        if (!p.inner.includes('<hp:tbl ')) continue;
+        const [rows, cols] = values(head(p.inner, 'tbl'), tableSize);
         for (const [index, grid] of grids.entries()) {
           if (
+            grid[7]?.[0] ||
             grid[3][0][0] !== rows ||
             grid[3][0][1] !== cols ||
             Math.abs(grid[0] - width) > 12 ||
@@ -408,21 +640,19 @@ export function restoreFlowGrids(Core: typeof HwpDocument, doc: HwpDocument, htm
           )
             continue;
           if (++attempts > 512) return doc;
-          const prior = cutDistance(doc, section, paragraph, grid);
-          if (!Number.isFinite(prior)) continue;
-          let edited: string | undefined;
+          let edit: Candidate | undefined;
           try {
-            edited = editGrid(p.inner.slice(t.start, t.end), grid, styles);
+            edit = restoreLine(doc, section, owners, paragraph, removed, grid, grids[index + 1], styles, controls);
           } catch {
             continue;
           }
-          if (!edited) continue;
-          const body = p.inner.slice(0, t.start) + edited + p.inner.slice(t.end);
-          result +=
-            source.slice(at, p.start) + p.open + body.replace(bodyLines, '') + lineArray(grid[2][2]) + '</hp:p>';
-          at = p.end;
-          grids.splice(index, 1);
-          touched.push({ grid, section, paragraph, prior });
+          if (!edit) continue;
+          result += source.slice(at, p.start) + edit.open + edit.body + '</hp:p>';
+          at = owners[edit.last].end;
+          removed += edit.last - paragraph;
+          paragraph = edit.last;
+          grids.splice(index, edit.used.length);
+          touched.push(...edit.plans);
           break;
         }
       }
@@ -443,7 +673,10 @@ export function restoreFlowGrids(Core: typeof HwpDocument, doc: HwpDocument, htm
       const alternate = binaryProfile(Core, bytes, doc, touched, score);
       if (alternate) return alternate;
     }
-    if (!Number.isFinite(score)) return doc;
+    if (!Number.isFinite(score))
+      return !continuedOnly && touched.some((p) => p.grid[7])
+        ? restoreFlowGrids(Core, doc, html, format, true)
+        : doc;
     const out = candidate;
     candidate = undefined;
     return out;

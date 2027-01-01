@@ -146,3 +146,87 @@ test('native grid recovery checks every cell and never reuses line starts for ed
   }, template.toString('base64'));
   expect(result).toEqual({ cases: [true, false], paragraphs: 50, cells: 50, pages: 4 });
 });
+
+test('side-by-side tall tables share the original line in either format, with a live separator and cell edit veto', async ({
+  page,
+}) => {
+  await page.goto('/');
+  const template = await readFile('tests/fixtures/hwp/landscape-pagination.hwp');
+  const cases = await page.evaluate(async (data) => {
+    const { default: init, HwpDocument } = await import('/node_modules/@rhwp/core/rhwp.js');
+    await init({ module_or_path: new URL('/node_modules/@rhwp/core/rhwp_bg.wasm', location.origin) });
+    const { readFlowGrids, restoreFlowGrids } = await import('/src/hwp/native-flow-grid.ts');
+    const { default: JSZip } = await import('/node_modules/.vite/deps/jszip.js');
+    const base = new HwpDocument(Uint8Array.from(atob(data), (c) => c.charCodeAt(0)));
+    const zip = await JSZip.loadAsync(base.exportHwpx());
+    base.free();
+    const key = 'Contents/section0.xml';
+    const xml = await zip.file(key).async('string');
+    const grid = xml.match(/<hp:tbl\b[\s\S]*?<\/hp:tbl>/)?.[0];
+    if (!grid) throw Error('missing table');
+    const left =
+      grid
+        .slice(0, grid.indexOf('</hp:tr>'))
+        .replace('rowCnt="25"', 'rowCnt="1"')
+        .replace('width="70000"', 'width="32000"')
+        .replace('height="156000"', 'height="36000"')
+        .replaceAll('width="35000"', 'width="16000"')
+        .replaceAll('height="3000"', 'height="36000"')
+        .replaceAll('horzsize="34718"', 'horzsize="15718"')
+        .replace('treatAsChar="0"', 'treatAsChar="1"')
+        .replace('horzRelTo="COLUMN"', 'horzRelTo="PARA"') + '</hp:tr></hp:tbl>';
+    const right = left.replace(/<hp:tbl id="\d+"/, '<hp:tbl id="21764123"').replaceAll('COLUMN-', 'RIGHT-');
+    const run = (body: string, lines = '') =>
+      '<hp:p id="1" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="0">' +
+      body +
+      '</hp:run>' +
+      lines +
+      '</hp:p>';
+    const blank = '<hp:t>   </hp:t>';
+    const lines =
+      '<hp:linesegarray><hp:lineseg textpos="0" vertpos="1600" vertsize="36000" textheight="36000" baseline="30600" spacing="600" horzpos="0" horzsize="72186" flags="393216"/></hp:linesegarray>';
+    const get = async (body: string) => {
+      zip.file(key, xml.replace(grid, '').replace('</hs:sec>', body + '</hs:sec>'));
+      return new HwpDocument(await zip.generateAsync({ type: 'uint8array' }));
+    };
+    const source = await get(run(left + blank + right, lines));
+    const read = readFlowGrids(source);
+    const proofs = [read(0, 1, 0, 0), read(0, 1, 1, 1)];
+    const expected = JSON.parse(source.getTableCellBboxes(0, 1, 1))[0];
+    source.free();
+    if (!proofs.every(Boolean)) throw Error('missing inline measurements');
+    const html = proofs.map((p) => '<table data-hwp-flow-grid="' + p + '"></table>').join('');
+    const split = (run(left) + run(blank) + run(right)).replaceAll('treatAsChar="1"', 'treatAsChar="0"');
+    const out = [];
+    for (const changed of [split, split.replace(blank, '<hp:t>  </hp:t>'), split.replace('RIGHT-2', 'REVISED')]) {
+      const input = await get(changed);
+      for (const fmt of ['hwpx', 'hwp'] as const) {
+        const doc = restoreFlowGrids(HwpDocument, input, html, fmt);
+        if (doc === input) {
+          out.push('skipped');
+          continue;
+        }
+        const check = new HwpDocument(fmt === 'hwpx' ? doc.exportHwpx() : doc.exportHwp());
+        doc.free();
+        const box = JSON.parse(check.getTableCellBboxes(0, 1, 1))[0];
+        out.push([
+          check.getParagraphCount(0),
+          box.pageIndex === expected.pageIndex,
+          Math.abs(box.x - expected.x) < 2,
+          check.getTextRange(0, 1, 0, 0xffffffff),
+        ]);
+        check.free();
+      }
+      input.free();
+    }
+    return out;
+  }, template.toString('base64'));
+  expect(cases).toEqual([
+    [2, true, true, '   '],
+    [2, true, true, '   '],
+    'skipped',
+    'skipped',
+    'skipped',
+    'skipped',
+  ]);
+});

@@ -126,7 +126,7 @@ export function checkHwpHtmlSize(bytes: number) {
 }
 const escape = (text: string) => text.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const fragment = (html: string) => html.match(/<!--StartFragment-->([\s\S]*?)<!--EndFragment-->/)?.[1].trim() ?? html;
-type Control = { list: number; para: number; controlIndex: number; pos: number; ctrlId: string; userDesc: string; props: { TreatAsChar?: number } };
+type Control = { list: number; para: number; controlIndex: number; pos: number; ctrlId: string; userDesc: string; props: { TreatAsChar?: number; Height?: number } };
 type PageDef = { width: number; height: number; landscape: boolean; marginTop: number; marginRight: number; marginBottom: number; marginLeft: number; marginHeader: number; marginFooter: number; marginGutter: number };
 const mm = (value: number) => Math.round(value * 25.4 / 7200 * 100) / 100;
 const hu = (value: number) => Math.round(value * 7200 / 25.4);
@@ -4355,8 +4355,10 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
             if (sheet && pos && sheet[0] > pos.page)
               controlHtml = controlHtml.replace(/^<table\b/, `<table data-hwp-scan-sheet="${sheet.join(' ')}"`);
           }
-          if (c.ctrlId === 'tbl' && columnCount === 1 && flowGrids && controlHtml.includes('data-hwp-table-continuation=')) {
-            const flow = flowGrids(section,para,c.controlIndex);
+          if (c.ctrlId === 'tbl' && flowGrids && (columnCount === 1 && controlHtml.includes('data-hwp-table-continuation=') ||
+              inlineTable && (c.props.Height ?? 0) >= 15000 && !fullWidth)) {
+            const ordinal = paragraphControls.filter(item=>item.ctrlId==='tbl').indexOf(c);
+            const flow = flowGrids(section,para,c.controlIndex,inlineTable ? ordinal : undefined);
             if (flow) controlHtml=controlHtml.replace(/^<table\b/, '<table data-hwp-flow-grid="'+flow+'"');
           }
           if (c.ctrlId === 'tbl' && columnCount > 1 && columnLines && !columnBalance && !fullWidth &&

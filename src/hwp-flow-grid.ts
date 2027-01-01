@@ -35,6 +35,23 @@ export type FlowCell = [
   custom: number,
 ];
 export type FlowParagraph = [metrics: ParagraphLines, before: number, after: number];
+// Two inline grids can share a single tall line in the original. The
+// editable Word version has separate table blocks and a blank separator.
+export type FlowInline = [
+  ordinal: number,
+  spaces: number,
+  columns: number,
+  columnGap: number,
+  indent: number,
+  left: number,
+  right: number,
+  before: number,
+  after: number,
+  breakModes: number[],
+  group: string,
+  x: number,
+  y: number,
+];
 export type FlowGrid = [
   bodyWidth: number,
   bodyHeight: number,
@@ -43,6 +60,7 @@ export type FlowGrid = [
   cells: FlowCell[],
   paragraphs: FlowParagraph[],
   breaks: [row: number, column: number, from: number, to: number][],
+  inline?: FlowInline,
 ];
 
 const maxLength = 512 * 1024;
@@ -51,8 +69,8 @@ const int = (v: unknown, low = 0, high = 32767) =>
 const count = (v: unknown, limit: number) => Array.isArray(v) && v.length > 0 && v.length <= limit;
 const size = (n: unknown) => int(n, 1, 400000);
 function valid(input: unknown): input is FlowGrid {
-  if (!Array.isArray(input) || input.length !== 7) return false;
-  const [width, height, host, tables, cells, paragraphs, breaks] = input;
+  if (!Array.isArray(input) || (input.length !== 7 && input.length !== 8)) return false;
+  const [width, height, host, tables, cells, paragraphs, breaks, inline] = input;
   if (
     !size(width) ||
     !size(height) ||
@@ -64,6 +82,31 @@ function valid(input: unknown): input is FlowGrid {
     !count(breaks, cells.length)
   )
     return false;
+  if (input.length === 8) {
+    if (
+      !Array.isArray(inline) ||
+      inline.length !== 13 ||
+      !int(inline[0], 0, 1) ||
+      !int(inline[1], inline[0] ? 0 : -1, 256) ||
+      !int(inline[2], 1, 16) ||
+      !int(inline[3], 0, width) ||
+      !int(inline[4], -width, width) ||
+      !int(inline[5], -width, width) ||
+      !int(inline[6], -width, width) ||
+      !int(inline[7], 0, height) ||
+      !int(inline[8], 0, height) ||
+      !Array.isArray(inline[9]) ||
+      inline[9].length !== tables.length ||
+      inline[9].some((item: unknown) => !int(item, 0, 5)) ||
+      typeof inline[10] !== 'string' ||
+      !/^[0-9a-f]{16}$/.test(inline[10]) ||
+      !int(inline[11], 0, 400000) ||
+      !int(inline[12], 0, 400000) ||
+      host[2].length !== 1 ||
+      host[2][0][2] > height + 750
+    )
+      return false;
+  }
   for (const item of tables) {
     if (
       !Array.isArray(item) ||
@@ -87,7 +130,7 @@ function valid(input: unknown): input is FlowGrid {
       !int(item[2], 1, 4096) ||
       !int(item[3], 1, 512) ||
       !size(item[4]) ||
-      !int(item[5], 1, 4000000) ||
+      !int(item[5], 0, 4000000) ||
       item.slice(6, 10).some((n) => !int(n)) ||
       !int(item[10], 0, 1)
     )

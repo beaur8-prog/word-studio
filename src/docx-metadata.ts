@@ -464,7 +464,12 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
             if (!stored && !floating && inlineTop !== undefined && !table.closest('td,th'))
               table.setAttribute(hwpInlineTableTopAttribute, String(inlineTop));
             const flowGrid=sourceTable.getAttributeNS(paragraphTableNamespace,'flowGrid');
-            if (!table.closest('td,th') && parseFlowGrid(flowGrid)) table.dataset.hwpFlowGrid=flowGrid!;
+            const flow = parseFlowGrid(flowGrid);
+            // The clipboard engine may expand merged columns, but a real
+            // edit to the Word grid must win over an old inline measurement.
+            if (!table.closest('td,th') && flow && (!flow[7] ||
+                Math.abs(gridWidth * 75 - flow[3][0][2]) <= Math.max(100, 38 * flow[3][0][1])))
+              table.dataset.hwpFlowGrid=flowGrid!;
             const columnLines=sourceTable.getAttributeNS(paragraphTableNamespace,'columnLines');
             if(!table.closest('td,th') && parseColumnLines(columnLines)?.[3]) table.dataset.hwpColumnLines=columnLines!;
             const inlineBottom = hwpInlineTableBottom(sourceTable.getAttributeNS(paragraphTableNamespace, 'inlineOuterBottom'));

@@ -282,7 +282,7 @@ export function captureNativeTables() {
       const copy = table.cloneNode(true) as HTMLTableElement;
       // The measurements belong to the whole grid. Do not clone them into
       // every page or attach them to a copy of the repeating header.
-      if (copy.dataset.hwpFlowGrid || copy.dataset.hwpTableContinuation) {
+      if (copy.dataset.hwpTableContinuation) {
         copy.dataset.exportFlowGrid = 'true';
         delete table.dataset.hwpFlowGrid;
       }
