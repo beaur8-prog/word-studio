@@ -162,3 +162,33 @@ test('preserving explicit tabs in an empty column paragraph adds no character ru
   });
   expect(result).toEqual({pageSame:true,paintSame:true,tab:120*150,count:1});
 });
+
+test('short blank lines in ordinary cells keep their point size through both writers without hidden characters', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { exportEditableHwp } = await import('/src/hwp/editing.ts');
+    const { parseDocumentHtml } = await import('/src/extensions.ts');
+    const { defaultPage } = await import('/src/types.ts');
+    const { default: init, HwpDocument } = await import('/node_modules/@rhwp/core/rhwp.js');
+    await init({ module_or_path: new URL('/node_modules/@rhwp/core/rhwp_bg.wasm', location.origin) });
+    const doc = {
+      format: 'word-studio' as const, version: 1 as const, title: 'Ordinary table spacers',
+      comments: [], updatedAt: new Date().toISOString(), page: defaultPage,
+      content: parseDocumentHtml('<table><tr><td colwidth="160"><p style="font-size:3pt;line-height:5.2px"></p></td>' +
+        '<td colwidth="320"><p style="font-size:5pt;line-height:10px"></p><p>Body</p></td></tr></table>'),
+    };
+    const output = [];
+    for (const format of ['hwpx', 'hwp'] as const) {
+      const saved = await exportEditableHwp(doc,format);
+      const model = new HwpDocument(new Uint8Array(await saved.blob.arrayBuffer()));
+      const box = JSON.parse(model.getPageControlLayout(0)).controls.find((c: any)=>c.type==='table');
+      for (const cell of [0,1]) {
+        const pos = [box.secIdx,box.paraIdx,box.controlIdx,cell,0] as const;
+        output.push([JSON.parse(model.getCellCharPropertiesAt(...pos,0)).fontSize,model.getTextInCell(...pos,0,100)]);
+      }
+      model.free();
+    }
+    return output;
+  });
+  expect(result).toEqual([[300,''],[500,''],[300,''],[500,'']]);
+});

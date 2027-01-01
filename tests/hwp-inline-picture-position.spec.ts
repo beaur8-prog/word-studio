@@ -99,3 +99,23 @@ test('an inline run position accepts Word half-points or points and will not par
   });
   expect(values).toEqual([-46, -46, 1, 47, null, null, null, null, null, null, null, null]);
 });
+
+test('a single drawing can use its own measured half baseline without inventing a descent', async () => {
+  const { sourcePicturePosition: position } = await import('../src/inline-picture-position');
+  const line = { verticalPosition: 300, baseline: 18, height: 36, textHeight: 36 };
+  const run = (actual: number, text = '', delta = 0) => {
+    const model = {
+      getParagraphLineMetrics: () =>
+        JSON.stringify({ stored: true, controlCount: 1, lines: [{ ...line, baseline: line.baseline + delta }] }),
+      getTextRange: () => text,
+      getPageInfo: () => JSON.stringify({ marginTop: 40, marginHeader: 20 }),
+      getPageTextLayout: () => '{"runs":[]}',
+    } as unknown as Parameters<typeof position>[0];
+    return position(model, 0, 8, 36, () => ({ type: 'image', page: 1, y: actual, h: 36 }));
+  };
+  expect(run(360)).toBe(-27);
+  expect(run(360, ' ')).toBeNull();
+  expect(run(380)).toBeNull();
+  expect(run(360, '', 2)).toBeNull();
+  expect(run(360, 'body')).toBeNull();
+});

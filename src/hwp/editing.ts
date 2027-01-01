@@ -122,6 +122,10 @@ async function renderedBody(root: HTMLElement, doc: StudioDocument, checkpoint?:
           span.textContent = emptyText;
           emptyCount++;
         } else if (emptyCellText && (compactCellLine ||
+            // An empty cell or spacer has no run for the native paste to
+            // style. Without this marker a 3 pt rule becomes a 10 pt line
+            // on the next import. Leave unstyled defaults on their fast path.
+            parent?.matches('td,th') && Math.round(font*75) < 1000 ||
             // Empty lines above or between nested grids still reserve their
             // own em. Defaulting to 10pt can hide the final row of the cell.
             parent?.matches('td,th') && parent.querySelector(':scope > table'))) {

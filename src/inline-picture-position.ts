@@ -24,7 +24,7 @@ export function sourcePicturePosition(
 ) {
   if (!Number.isFinite(objectHeight) || objectHeight <= 0) return null;
   try {
-    if (!doc.getTextRange(section, paragraph, 0, 0xffffffff).trim()) return null;
+    const text = doc.getTextRange(section, paragraph, 0, 0xffffffff);
     const metrics = JSON.parse(doc.getParagraphLineMetrics(section, paragraph, '[]'));
     if (!metrics.stored || metrics.lines?.length !== 1 || metrics.controlCount !== 1) return null;
     const line = metrics.lines[0];
@@ -34,6 +34,23 @@ export function sourcePicturePosition(
     if (!offset) return null;
     const painted = locate();
     if (painted?.type !== 'image' || Math.abs(painted.h - line.height) > 0.5) return null;
+    // A solitary inline drawing has no adjacent text to verify against.
+    // Reuse only a centred baseline in the measured line at its painted
+    // position. Otherwise the paragraph descent can add a phantom sheet.
+    if (!text.trim()) {
+      if (
+        text.length ||
+        !(
+          line.verticalPosition > 0 &&
+          Math.abs(line.textHeight - line.height) < 0.5 &&
+          Math.abs(line.baseline * 2 - line.height) < 0.5
+        )
+      )
+        return null;
+      const info = JSON.parse(doc.getPageInfo(painted.page));
+      const origin = info.marginTop + info.marginHeader;
+      return Math.abs(origin + line.verticalPosition - painted.y) < 0.7 ? offset : null;
+    }
     const { runs } = JSON.parse(doc.getPageTextLayout(painted.page));
     const follows = runs.some(
       (r: {

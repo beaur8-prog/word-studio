@@ -4779,8 +4779,12 @@ export function serializeHwp(Core: typeof HwpDocument, html: string, page: PageS
     // A real Hancom template supplies valid HWP 5.1 DocInfo and default styles.
     doc.createBlankDocument();
     const breakToken = 'WORDSTUDIO-PAGE-BREAK-' + crypto.randomUUID();
-    const restoreGrid = planHwpGridRows(html);
-    const restoreNestedWidths = planNestedGridWidths(html);
+    // Grid keys match the editable text after the temporary empty-line
+    // carriers are removed. Never measure their characters as cell text.
+    const gridSource = nativePrint?.emptyParagraphs ?
+      withoutPastedEmptyCarriers(html, nativePrint.emptyParagraphs) : html;
+    const restoreGrid = planHwpGridRows(gridSource);
+    const restoreNestedWidths = planNestedGridWidths(gridSource);
     const tables = stageHwpTables(html);
     const sections = stageHwpSections(tables.html, page);
     const furniture = stageHwpFurniture(sections.html, sections.settings);
