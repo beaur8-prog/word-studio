@@ -51,6 +51,8 @@ async function cycles(page: Page, html: string, repeats = 2) {
             tableMargins:[table?.style.marginLeft, table?.style.marginBottom],
             diagonals:[header?.dataset.cellTl2br, table?.rows[0].cells[1]?.dataset.cellTr2bl],
             padding:header?.style.padding, color:header?.style.borderTopColor, header:header?.tagName,
+            tableTags: table ? [...table.rows].map(row => [...row.cells].map(cell => cell.tagName)) : [],
+            rowBreaks: table ? [...table.rows].map(row => row.dataset.rowSplit) : [],
             split:table?.rows[1]?.dataset.rowSplit, secondHeader:root.querySelector('table table tr > *')?.tagName,
           });
         } finally { reader.close(); }
@@ -95,6 +97,34 @@ test('one long grid remains one table with real repeating titles on all three pa
     expect(r.sheets.join('').match(/ROW\d+/g)).toEqual(Array.from({length:54}, (_,i) => 'ROW'+(i+1)));
   }
 });
+
+for (const separateParagraphs of [true, false]) {
+  test('two repeated labels above one tall cell split by ' + (separateParagraphs ? 'paragraph' : 'line'), async ({ page }) => {
+    test.setTimeout(90_000);
+    const words = Array.from({ length: separateParagraphs ? 113 : 215 }, (_, i) => 'WORD' + (1000 + i));
+    const content = separateParagraphs
+      ? words.map(word => '<p>' + word + ' split</p>').join('')
+      : '<p>' + words.map(word => word + ' line').join(' ') + '</p>';
+    const records = await cycles(page, '<p>start</p><table style="margin-left:12px;margin-bottom:12px">' +
+      ['TOP', 'SECOND'].map(title => '<tr><th colwidth="170"><p>' + title + ' A</p></th>' +
+        '<th colwidth="260"><p>' + title + ' B</p></th></tr>').join('') +
+      '<tr data-row-split="allow"><td colwidth="170"><p>Long</p></td><td colwidth="260">' + content +
+      '</td></tr><tr><td colwidth="170"><p>LAST1</p></td><td colwidth="260"><p>LAST2</p></td></tr></table><p>after</p>');
+    for (const r of records) {
+      expect(r.tables).toBe(1);
+      expect(r.tableTags).toEqual([['TH','TH'],['TH','TH'],['TD','TD'],['TD','TD']]);
+      expect(r.rowBreaks[2]).toBe('allow');
+      expect(r.pages).toBeGreaterThan(2);
+      expect(r.pages).toBe(r.inputPages);
+      expect(r.sheets.every(s => s.includes('TOPATOPBSECONDASECONDB'))).toBe(true);
+      expect(r.sheets.at(-1)).toContain('LAST1LAST2after');
+      expect(r.sheets.join('').match(/WORD\d+/g)).toEqual(words);
+      expect(r.text?.match(/SECOND/g)).toHaveLength(2);
+      expect(r.text?.match(/WORD\d+/g)).toEqual(words);
+      expect(r.sheets).toEqual(records[0].sheets);
+    }
+  });
+}
 
 test('link controls refuse mismatched ranges, credentials and active content', async ({page}) => {
   await page.goto('/');
