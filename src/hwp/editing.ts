@@ -941,6 +941,7 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
     // reflow in the engine can collapse hundreds of pages into a few dozen.
     let previousPage = doc.page;
     const sheets = [...layout.element.querySelectorAll<HTMLElement>('.print-page')], pages: string[] = [];
+    logicalTables.measure(layout.element);
     for (const [index, sheet] of sheets.entries()) {
       const head = index && measuredNativePageHead(sheets[index - 1], sheet);
       if (head) pageHeads.push(head);

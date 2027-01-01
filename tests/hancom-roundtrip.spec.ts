@@ -25,8 +25,18 @@ async function cycles(page: Page, html: string, repeats = 2) {
         try {
           const info = await reader.open(new File([saved.blob], 'test.' + format));
           const sheets = [];
+          const tails: number[] = [];
           for (let p = 0; p < info.count; p++) {
             const { svg } = await reader.page(p, 'print');
+            if (p === info.count - 1 && html.includes('LAST2')) {
+              const { runs, tables } = await reader.layoutPage(p);
+              const cells = tables[0].cells as {row:number;y:number;h:number}[];
+              const bottom = cells.find(c => c.row === 3)!.y;
+              // Cell boxes alone can overstate usable space. Check actual
+              // ink against the start of the next row on the last sheet.
+              const lines = runs.filter(r => /WORD[0-9]/.test(String(r.text)));
+              if (lines.length) tails.push(bottom - Math.max(...lines.map(r => Number(r.y) + Number(r.h))));
+            }
             const xml = new DOMParser().parseFromString(svg, 'image/svg+xml');
             sheets.push([...xml.querySelectorAll('text')].map(t => t.textContent).join('').replace(/\s+/g, ''));
           }
@@ -39,7 +49,7 @@ async function cycles(page: Page, html: string, repeats = 2) {
           const paragraph = root.querySelector<HTMLElement>(':scope > p');
           const heading = root.querySelector<HTMLElement>(':scope > h2');
           reports.push({
-            format, cycle:i + 1, sheets, pages:info.count, inputPages:saved.wordPages, text:root.textContent,
+            format, cycle:i + 1, sheets, tails, pages:info.count, inputPages:saved.wordPages, text:root.textContent,
             images:[...root.querySelectorAll('img')].map(img => {
               const placement = JSON.parse(img.dataset.imageFloating || '{}');
               return [img.alt, placement.wrap?.type ?? 'inline', placement.wrap?.side || '', img.width, img.height];
@@ -118,6 +128,9 @@ for (const separateParagraphs of [true, false]) {
       expect(r.pages).toBe(r.inputPages);
       expect(r.sheets.every(s => s.includes('TOPATOPBSECONDASECONDB'))).toBe(true);
       expect(r.sheets.at(-1)).toContain('LAST1LAST2after');
+      expect(r.tails).toHaveLength(1);
+      expect(r.tails[0]).toBeGreaterThanOrEqual(7.7);
+      expect(r.tails[0]).toBeLessThan(8.3);
       expect(r.sheets.join('').match(/WORD\d+/g)).toEqual(words);
       expect(r.text?.match(/SECOND/g)).toHaveLength(2);
       expect(r.text?.match(/WORD\d+/g)).toEqual(words);

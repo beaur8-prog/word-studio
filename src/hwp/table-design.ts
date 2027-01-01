@@ -212,6 +212,36 @@ export function captureNativeTables() {
       const copy = table.cloneNode(true) as HTMLTableElement;
       table.dataset.exportGrid = String(snapshots.length);
       snapshots.push(copy);
+      // Identify an automatically sized, splittable body row before the
+      // paginator clones it. Header copies must never count as continuations.
+      for (const [index, row] of Array.from(table.rows).entries()) {
+        if (row.style.height || row.style.minHeight || row.dataset.rowSplit === 'avoid' ||
+            !row.cells.length || [...row.cells].some(cell => cell.tagName === 'TH' || cell.rowSpan !== 1 ||
+              cell.style.height || cell.style.minHeight || cell.querySelector('table,img,svg'))) continue;
+        row.dataset.exportAutoRow = String(index);
+      }
+    },
+    measure(layout: HTMLElement) {
+      // A continuous CSS row includes the final line leading once. Hancom
+      // also reserves the top/bottom margins on each piece. Passing the
+      // unpaginated height as a fixed minimum can place the bottom rule
+      // through the final lines. Supply the largest *single* printed piece
+      // as a minimum and let the native cell grow around its editable text.
+      const pieces = new Map<HTMLTableRowElement, { table: Element; height: number }>();
+      for (const row of layout.querySelectorAll<HTMLTableRowElement>('tr[data-export-auto-row]')) {
+        const table = row.closest('table');
+        const source = snapshots[Number(table?.dataset.exportGrid)]?.rows[Number(row.dataset.exportAutoRow)];
+        delete row.dataset.exportAutoRow;
+        if (!table || !source || source.cells.length !== row.cells.length) continue;
+        const height = row.getBoundingClientRect().height;
+        if (!(height > 0)) continue;
+        const previous = pieces.get(source);
+        if (!previous) pieces.set(source, { table, height });
+        else if (previous.table !== table) {
+          previous.height = Math.max(previous.height, height);
+          source.style.height = previous.height + 'px';
+        }
+      }
     },
     restore(root: HTMLElement, warnings: string[]) {
       const parts = new Map<number, HTMLTableElement[]>();
