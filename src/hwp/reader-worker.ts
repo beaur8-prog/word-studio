@@ -90,7 +90,10 @@ scope.onmessage = async ({ data }) => {
           const runs=source.map(run=>({text:run.text,secIdx:run.secIdx,paraIdx:run.parentParaIdx??run.paraIdx,
             cellPath:run.cellPath,charStart:run.charStart,charX:run.charX,x:run.x,y:run.y,h:run.h,w:run.w,
             imageBaseline:baseline && mixed.has(run) ? baseline(run) : undefined}));
-          result={runs,tables,pictures};
+          const info=JSON.parse(document.getPageInfo(page));
+          const margins=[info.bodyLeft,info.marginTop+info.marginHeader,
+            info.width-info.bodyRight,info.marginBottom+info.marginFooter];
+          result={runs,tables,pictures,margins};
         } else if (action === 'pageText') result = (layout.runs ?? []).map((run: { text: string }) => run.text).join('\n');
         else {
           const svg = document.renderPageSvg(page);

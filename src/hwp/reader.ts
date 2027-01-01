@@ -118,7 +118,7 @@ export class HwpReaderSession {
   /** Geometry is requested only by the local layout regression runner.
    * It comes from the very same open document as the viewer and conversion. */
   layoutPage(index:number) {
-    return this.call<{runs: Record<string,unknown>[];tables: Record<string,unknown>[];pictures: Record<string,unknown>[]}>('geometry',{page:index});
+    return this.call<{runs: Record<string,unknown>[];tables: Record<string,unknown>[];pictures: Record<string,unknown>[];margins:number[]}>('geometry',{page:index});
   }
   pageText(index: number): Promise<string> { return this.call('pageText', { page: index }); }
   async editable(onProgress?: HwpProgressReporter): Promise<EditableHwp> {

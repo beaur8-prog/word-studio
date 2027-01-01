@@ -7,6 +7,7 @@ import { editableFromSession, readLocalDocument } from '../src/local-conversion.
 import { editorExtensions, parseDocumentHtml } from '../src/extensions.ts';
 import { exportDocx } from '../src/document-io.ts';
 import { createPrintLayout } from '../src/print-layout.ts';
+import { imageFloating } from '../src/image-floating.ts';
 import { wordLayoutOptions } from '../src/word-trailing-spaces.ts';
 import { defaultPage } from '../src/types.ts';
 import { paragraphLineOffsets, paragraphTextWalker } from '../src/paragraph-fragments.ts';
@@ -58,20 +59,39 @@ function pageTableKeys(grids,page) {
   return keys;
 }
 
+function hancomOwner(item) {
+  return item.secIdx+':'+item.paraIdx+(item.cellPath||[]).map(c=>'/t'+c.controlIndex+'/c'+c.cellIndex+'/p'+c.cellParaIndex).join('');
+}
+function pictureFlow(img) {
+  const g=imageFloating(img.dataset.imageFloating);
+  if(!g)return 'inline';
+  if(g.wrap.type===0)return g.behindDocument?'behindText':'inFrontOfText';
+  return ({1:'square',2:'tight',3:'topAndBottom',4:'through'})[g.wrap.type]??'unknown';
+}
+function addPicture(pictures,item) {
+  if(![item.x,item.y,item.w,item.h].every(Number.isFinite)||item.w<=0||item.h<=0)return;
+  pictures.push({...item,key:'I'+pictures.length});
+}
+
 async function hancom(file,signal) {
   const reader=new HwpReaderSession();
   try{
     const info=await reader.open(file);
     if(info.conversionBlock)throw Error(info.conversionBlock);
-    const tables=new Map(),groups=new Map();
+    const tables=new Map(),groups=new Map(),pictures=[],sheets=[];
     for(let i=0;i<info.count;i++){
-      const {runs,tables:grids}=await reader.layoutPage(i);
+      const {runs,tables:grids,pictures:painted,margins}=await reader.layoutPage(i);
+      sheets.push({...info.pages[i],margins});
       const page=i+1;
+      for(const pic of painted){
+        const {x,y,w,h}=pic;
+        addPicture(pictures,{page,x,y,w,h,owner:hancomOwner(pic),wrap:pic.wrap||'inline',inCell:!!pic.cellPath?.length});
+      }
       for(const run of runs){
         const text=normalize(run.text);
         if(!text)continue;
         const path=run.cellPath||[];
-        const key=run.secIdx+':'+run.paraIdx+path.map(c=>'/t'+c.controlIndex+'/c'+c.cellIndex+'/p'+c.cellParaIndex).join('');
+        const key=hancomOwner(run);
         const lines=entry(groups,key,path.length>0,page,!run.charStart);
         const mid=run.y+run.h/2, last=lines.at(-1);
         if(last && Math.abs(last.mid-mid)<Math.max(2,Math.min(last.h,run.h)*.45))last.text+=text;
@@ -85,7 +105,7 @@ async function hancom(file,signal) {
         tables.get(key).fragments.push({page,x:t.x,y:t.y,w:t.w,h:t.h,cells:t.cells||[]});
       }
     }
-    const signature={sheets:info.pages,tables:[...tables.values()],paragraphs:paragraphs(groups)};
+    const signature={sheets,pictures,tables:[...tables.values()],paragraphs:paragraphs(groups)};
     const parsed=await editableFromSession(reader,file.name,signal);
     return {signature,doc:parsed.document,warnings:parsed.warnings.length};
   } finally{reader.close();}
@@ -161,13 +181,19 @@ async function studio(doc) {
   const layout=await createPrintLayout(root.innerHTML,doc.page,undefined,undefined,
     {...wordLayoutOptions(doc),nativeDesktop:true});
   try{
-    const sheets=[],tables=new Map(),groups=new Map();
+    const sheets=[],tables=new Map(),groups=new Map(),pictures=[];
     for(const paper of layout.element.querySelectorAll('.print-page')){
       const origin=paper.getBoundingClientRect();
-      const page=sheets.push({width:origin.width,height:origin.height});
+      const body=paper.querySelector('.print-content').getBoundingClientRect();
+      const margins=[body.left-origin.left,body.top-origin.top,origin.right-body.right,origin.bottom-body.bottom];
+      const page=sheets.push({width:origin.width,height:origin.height,margins});
       for(const p of paper.querySelectorAll('.print-content [data-qa-paragraph]')){
         const lines=entry(groups,p.dataset.qaParagraph,!!p.closest('th,td'),page,true);
         lines.push(...lineFragments(p,origin,page));
+      }
+      for(const image of paper.querySelectorAll('.print-content img')){
+        addPicture(pictures,{page,...rect(image,origin),wrap:pictureFlow(image),inCell:!!image.closest('td,th'),
+          owner:image.closest('[data-qa-paragraph]')?.dataset.qaParagraph});
       }
       for(const t of paper.querySelectorAll('.print-content table[data-qa-table]')){
         const key=t.dataset.qaTable;
@@ -182,7 +208,7 @@ async function studio(doc) {
       }
     }
     if(!sheets.length || layout.pages!==sheets.length)throw Error('인쇄 쪽 측정에 실패했습니다.');
-    return {sheets,tables:[...tables.values()],paragraphs:paragraphs(groups)};
+    return {sheets,pictures,tables:[...tables.values()],paragraphs:paragraphs(groups)};
   }finally{layout.dispose();}
 }
 

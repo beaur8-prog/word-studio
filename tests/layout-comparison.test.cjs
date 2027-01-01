@@ -124,3 +124,52 @@ test('a mixed picture line compares two physical baselines and reports the same 
   assert.equal(result().verticalMetric, undefined);
   assert.deepEqual(result().deltaMm, [0, 42.863]);
 });
+
+test('picture checks use unique owners across layers and do not silently pair missing objects',async()=>{
+  const {compareLayouts,failedChecks,regressions}=await tools;
+  const picture=(key,owner,x)=>({key,page:1,x,y:85,w:100,h:120,wrap:'square',owner,inCell:false});
+  const first=picture('I0','p1',30),second=picture('I1','p2',250);
+  const doc=page(paragraph('p1',1,['top']),paragraph('p2',1,['bottom']));
+  const source={...doc,pictures:[first,second]};
+  const output={...doc,pictures:[second,first]};
+  const baseline=compareLayouts(source,output);
+  assert.equal(baseline.pictures.samePages,2);
+  assert.equal(baseline.pictures.startShiftMm.max,0);
+  assert.equal(baseline.pictures.checks[0].match,'paragraph');
+  assert.deepEqual(failedChecks(baseline,options),[]);
+  const changed=compareLayouts(source,{...doc,pictures:[{...second,w:120,wrap:'inline',page:2}]});
+  assert.equal(changed.pictures.matched,1);
+  assert.equal(changed.pictures.checks[0].match,undefined);
+  assert.equal(changed.pictures.checks[1].outputPage,2);
+  assert.equal(changed.pictures.startShiftMm.measured,0);
+  assert.equal(changed.pictures.sizeMm.max,5.292);
+  assert.deepEqual(failedChecks(changed,options),['picture-count','picture-pages','picture-flow','picture-geometry']);
+  assert.deepEqual(regressions(baseline,changed,1),['picture-count','I0:missing','I1:page','I1:flow','I1:geometry']);
+});
+
+test('a picture without distinct text uses display order only for equal counts',async()=>{
+  const {compareLayouts,regressions}=await tools;
+  const figure={key:'I0',page:1,x:10,y:5,w:20,h:17,wrap:'inline',inCell:false};
+  const source={...page(),pictures:[figure]};
+  const baseline=compareLayouts(source,source);
+  const moved=compareLayouts(source,{...page(),pictures:[{...figure,x:13,y:9}]});
+  assert.equal(moved.pictures.checks[0].match,'order');
+  assert.equal(moved.pictures.startShiftMm.mean,1.323);
+  assert.deepEqual(regressions(baseline,moved,1),['I0:geometry']);
+  assert.equal(compareLayouts(source,{...page(),pictures:[figure,figure]}).pictures.matched,0);
+});
+
+
+test('paper and body margins are independent checks with signed side deltas per page',async()=>{
+  const {compareLayouts,failedChecks,regressions}=await tools;
+  const doc=(left,right)=>({...page(),sheets:[{...sheet(),margins:[left,40,right,60]}]});
+  const source=doc(100,100);
+  const baseline=compareLayouts(source,source);
+  const changed=compareLayouts(source,doc(108,92));
+  assert.equal(changed.paperSizeMm.max,0);
+  assert.equal(changed.bodyMarginMm.max,2.117);
+  assert.deepEqual(changed.sheets[0].marginDeltaMm,[2.117,0,-2.117,0]);
+  assert.deepEqual(failedChecks(changed,options),['body-margins']);
+  assert.deepEqual(regressions(baseline,changed,1),['page-1:margin']);
+  assert.equal(compareLayouts(source,page()).bodyMarginMm.measured,0);
+});

@@ -81,6 +81,29 @@ function markdown(){
         fraction(t.sameSpan,t.sourceCells),metric(t.cellEdgeMm.p95),r.regressions?.length??'—'].join(' | ')+' |');
     }
   }
+  const papers=[];
+  for(const file of report.files)for(const record of file.records??[]){
+    const c=record.comparison;
+    papers.push('| '+[safe(file.name),record.stage,c.bodyMarginMm.measured,metric(c.paperSizeMm.max),
+      metric(c.bodyMarginMm.p95),metric(c.bodyMarginMm.max)].join(' | ')+' |');
+  }
+  if(papers.length)text.push('','## 용지와 본문 여백','',
+    '같은 순번의 쪽끼리 용지 크기와 본문 영역의 네 여백을 비교합니다. 여백은 쪽마다 최대 절대 차이를 사용합니다. report.json의 marginDeltaMm은 왼쪽·위·오른쪽·아래 순서의 결과 값에서 원본 값을 뺀 값입니다.',
+    '','| 문서 | 단계 | 비교한 쪽 | 최대 용지 차이 (mm) | 여백 p95 (mm) | 최대 여백 차이 (mm) |',
+    '| --- | --- | ---: | ---: | ---: | ---: |',...papers);
+  const pictures=[];
+  for(const file of report.files){
+    for(const record of file.records??[]){
+      const p=record.comparison.pictures;
+      if(!p.source&&!p.output)continue;
+      pictures.push('| '+[safe(file.name),record.stage,p.source+' → '+p.output,p.matched,
+        fraction(p.samePages,p.matched),fraction(p.sameWrap,p.matched),metric(p.startShiftMm.max),metric(p.sizeMm.max)].join(' | ')+' |');
+    }
+  }
+  if(pictures.length)text.push('','## 본문과 표의 그림','',
+    '내용이 고유한 문단에 그림이 하나씩 있으면 그 문단으로 연결합니다. 그림 수가 같을 때에만 나머지를 표시 순서로 대조합니다. 위치는 같은 쪽의 좌상단 거리, 크기는 너비와 높이 중 더 큰 차이입니다. 그림 내용의 일치 여부는 판정하지 않습니다.',
+    '','| 문서 | 단계 | 그림 수 | 대응 | 같은 쪽 | 같은 배치 방식 | 최대 위치 차이 (mm) | 최대 크기 차이 (mm) |',
+    '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |',...pictures);
   text.push('','## 확인할 항목','');
   for(const doc of report.files){
     if(doc.error)text.push('- '+safe(doc.name)+' · '+safe(doc.error));
@@ -94,7 +117,7 @@ function markdown(){
     }
   }
   if(report.missingBaseline.length)text.push('- 이전 보고서에서 다시 측정되지 않은 원본 '+report.missingBaseline.length+'개');
-  text.push('','원본과 변환 결과의 SHA-256, 문단·셀별 위치와 누락 사유는 같은 폴더의 report.json에 기록했습니다.','');
+  text.push('','원본과 변환 결과의 SHA-256, 문단·셀·그림별 위치 차이와 미대응 항목은 같은 폴더의 report.json에 기록했습니다.','');
   return text.join('\n');
 }
 

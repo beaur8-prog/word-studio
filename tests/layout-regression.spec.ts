@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { test, expect } from '@playwright/test';
 
 test('two native round trips retain one wide table and all fixed paragraph pages', async ({ page }) => {
@@ -43,3 +44,24 @@ test('viewer row cuts with no stored line hints survive DOCX editing and two sav
     expect(row.comparison.tables.cellEdgeMm.p95).toBeLessThan(.8);
   }
 });
+
+for (const name of ['06-image.hwp', '07-image.hwpx']) {
+  test(name + ' audit compares physical body margins and five picture flows without document contents', async ({page}) => {
+    await page.goto('/');
+    const report=await page.evaluate(async ({raw,name})=>{
+      const {measureDocument}=await import('/scripts/layout-regression-probe.js');
+      const bytes=Uint8Array.from(atob(raw), c=>c.charCodeAt(0));
+      return measureDocument(new File([bytes],name),{formats:[],tolerance:1,maxPages:0,coverage:90});
+    },{raw:readFileSync('tests/fixtures/hwp/public/'+name).toString('base64'),name});
+    for(const {comparison:c} of report.records){
+      expect(c.pictures).toMatchObject({source:5,output:5,matched:5,samePages:5,sameContainer:5,sameWrap:5});
+      expect(c.pictures.startShiftMm.max).toBeLessThan(.1);
+      expect(c.pictures.sizeMm.max).toBeLessThan(.1);
+      expect(c.pictures.checks.map((p:any)=>p.sourceWrap)).toEqual(['topAndBottom','square','inFrontOfText','behindText','inline']);
+      expect(c.bodyMarginMm.measured).toBe(5);
+      expect(c.bodyMarginMm.max).toBeLessThan(.1);
+      expect(c.sheets.every((s:any)=>s.marginDeltaMm.length===4)).toBe(true);
+      expect(JSON.stringify(c)).not.toContain('base64');
+    }
+  });
+}

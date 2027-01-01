@@ -198,20 +198,92 @@ function compareTables(before,after,pairs) {
     sourceCells:countCells(before),outputCells:countCells(after),matchedCells:cellMatches,sameSpan:spanMatches,
     cellSamePage,cellEdgeMm:stats(cellErrors),checks:entries};
 }
+// Match an unambiguous owner first. The Hancom paint tree can draw a
+// background picture before an earlier inline one. A missing picture must
+// not cause the remaining image coordinates to be compared one slot off.
+function pictureOwners(layout) {
+  const paragraphs = new Map(layout.paragraphs.map(p => [p.key, p]));
+  const byText = indexParagraphs(layout.paragraphs);
+  const owners = new Map();
+  for (const picture of layout.pictures ?? []) {
+    const p = paragraphs.get(picture.owner);
+    if (!p) continue;
+    const id = (p.inCell ? 'cell:' : 'body:') + p.text;
+    if (byText.get(id) === p) owners.set(id, owners.has(id) ? null : picture);
+  }
+  return owners;
+}
+
+function comparePictures(source, actual) {
+  const before = source.pictures ?? [], after = actual.pictures ?? [];
+  const pairs = new Map(), used = new Set();
+  if (before.length && after.length) {
+    const candidates = pictureOwners(actual);
+    for (const [id, original] of pictureOwners(source)) {
+      const painted = candidates.get(id);
+      if (original && painted) {
+        pairs.set(original, painted);
+        used.add(painted);
+      }
+    }
+  }
+  const fallback = before.length === after.length ? after.filter(p => !used.has(p)) : [];
+  let index = 0, matched = 0, samePages = 0, sameWrap = 0, sameContainer = 0;
+  const shifts = [], sizes = [], checks = [];
+  for (const p of before) {
+    const entry = { key:p.key, sourcePage:p.page, sourceWrap:p.wrap };
+    checks.push(entry);
+    const q = pairs.get(p) ?? fallback[index++];
+    if (!q) continue;
+    matched++;
+    entry.match = pairs.has(p) ? 'paragraph' : 'order';
+    entry.outputPage = q.page;
+    entry.outputWrap = q.wrap;
+    entry.sameContainer = p.inCell === q.inCell;
+    if (entry.sameContainer) sameContainer++;
+    if (p.wrap === q.wrap) sameWrap++;
+    const size = Math.max(Math.abs(p.w - q.w), Math.abs(p.h - q.h));
+    sizes.push(size);
+    entry.sizeMm = mm(size);
+    entry.sizeDeltaMm = [mm(q.w-p.w),mm(q.h-p.h)];
+    if (p.page === q.page) {
+      samePages++;
+      const distance = Math.hypot(p.x-q.x, p.y-q.y);
+      shifts.push(distance);
+      entry.shiftMm = mm(distance);
+      entry.deltaMm = [mm(q.x-p.x),mm(q.y-p.y)];
+    }
+  }
+  return {source:before.length, output:after.length, matched, samePages, sameWrap, sameContainer,
+    startShiftMm:stats(shifts), sizeMm:stats(sizes), checks};
+}
+
 export function compareLayouts(source,actual) {
-  const dimensions=[];
+  const dimensions=[],insets=[],sheets=[];
   for(const [i,s] of source.sheets.entries()){
     const a=actual.sheets[i];if(!a)break;
-    dimensions.push(Math.max(Math.abs(s.width-a.width),Math.abs(s.height-a.height)));
+    const difference=Math.max(Math.abs(s.width-a.width),Math.abs(s.height-a.height));
+    dimensions.push(difference);
+    const sheet={page:i+1,sizeMm:mm(difference)};
+    if([s,a].every(item=>item.margins?.length===4 && item.margins.every(Number.isFinite))){
+      const sides=a.margins.map((v,j)=>v-s.margins[j]);
+      const max=Math.max(...sides.map(Math.abs));
+      insets.push(max);
+      sheet.marginMm=mm(max);
+      sheet.marginDeltaMm=sides.map(mm);
+    }
+    sheets.push(sheet);
   }
   return {sourcePages:source.sheets.length,outputPages:actual.sheets.length,
-    pageDelta:actual.sheets.length-source.sheets.length,paperSizeMm:stats(dimensions),
+    pageDelta:actual.sheets.length-source.sheets.length,paperSizeMm:stats(dimensions),bodyMarginMm:stats(insets),sheets,
+    pictures:comparePictures(source,actual),
     paragraphs:compareParagraphs(source.paragraphs,actual.paragraphs),tables:compareTables(source.tables,actual.tables,pairTables(source,actual))};
 }
 export function failedChecks(result,options) {
   const failed=[];
   if(Math.abs(result.pageDelta)>options.maxPages)failed.push('page-count');
   if(result.paperSizeMm.max>options.tolerance)failed.push('paper-size');
+  if(result.bodyMarginMm?.max>options.tolerance)failed.push('body-margins');
   const p=result.paragraphs,t=result.tables;
   if(p.matched<Math.ceil(p.source*options.coverage/100))failed.push('paragraph-coverage');
   if(p.samePages!==p.matched)failed.push('paragraph-pages');
@@ -221,6 +293,13 @@ export function failedChecks(result,options) {
   if(!t.comparable || t.sameSplit!==t.source)failed.push('table-pages');
   if(t.sameSpan!==t.sourceCells || t.outputCells!==t.sourceCells)failed.push('cell-structure');
   if(t.edgeMm.max>options.tolerance || t.cellEdgeMm.max>options.tolerance)failed.push('table-edges');
+  const pic=result.pictures;
+  if(pic){
+    if(pic.matched!==pic.source || pic.matched!==pic.output)failed.push('picture-count');
+    if(pic.samePages!==pic.matched)failed.push('picture-pages');
+    if(pic.sameWrap!==pic.matched || pic.sameContainer!==pic.matched)failed.push('picture-flow');
+    if(pic.startShiftMm.max>options.tolerance || pic.sizeMm.max>options.tolerance)failed.push('picture-geometry');
+  }
   return failed;
 }
 
@@ -230,6 +309,11 @@ export function regressions(base,now,tolerance) {
   const lost=[];
   if(Math.abs(now.pageDelta)>Math.abs(base.pageDelta))lost.push('page-count');
   if(now.paperSizeMm.max>base.paperSizeMm.max+tolerance)lost.push('paper-size');
+  for(const [i,old] of (base.sheets??[]).entries()){
+    const sheet=now.sheets?.[i];
+    if(old.marginMm!=null && sheet && (sheet.marginMm==null || sheet.marginMm>old.marginMm+tolerance))
+      lost.push('page-'+old.page+':margin');
+  }
   if(now.paragraphs.textPresent<base.paragraphs.textPresent)lost.push('paragraph-text');
   if(now.paragraphs.output-now.paragraphs.textPresent>base.paragraphs.output-base.paragraphs.textPresent)lost.push('extra-paragraphs');
   const index=new Map(now.paragraphs.checks.map(p=>[p.key,p]));
@@ -256,6 +340,20 @@ export function regressions(base,now,tolerance) {
       const next=cells.get(c.key);
       if(!next?.matched || (c.sameSpan && !next.sameSpan) || (c.sourcePage===c.outputPage && next.sourcePage!==next.outputPage) ||
         (c.edgeMm!=null && (next.edgeMm==null || next.edgeMm>c.edgeMm+tolerance)))lost.push(t.key+':cell:'+c.key);
+    }
+  }
+  if(base.pictures && now.pictures){
+    const images=new Map(now.pictures.checks.map(p=>[p.key,p]));
+    if(Math.abs(now.pictures.output-now.pictures.source)>Math.abs(base.pictures.output-base.pictures.source))
+      lost.push('picture-count');
+    for(const p of base.pictures.checks)if(p.match){
+      const n=images.get(p.key);
+      if(!n?.match)lost.push(p.key+':missing');
+      else{
+        if(p.sourcePage===p.outputPage && n.sourcePage!==n.outputPage)lost.push(p.key+':page');
+        if(p.sourceWrap===p.outputWrap && n.sourceWrap!==n.outputWrap || p.sameContainer && !n.sameContainer)lost.push(p.key+':flow');
+        if(n.sizeMm>p.sizeMm+tolerance || p.shiftMm!=null && n.shiftMm>p.shiftMm+tolerance)lost.push(p.key+':geometry');
+      }
     }
   }
   return lost;
