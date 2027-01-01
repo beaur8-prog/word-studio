@@ -128,7 +128,7 @@ test('autofit retains explicit cell width preferences instead of treating them a
 test('a table remains stable and editable after a read-only editor switches to edit mode', async ({ page }) => {
   await page.goto('/');
   await page.evaluate(async bytes => {
-    const { Editor } = await import('/node_modules/.vite/deps/@tiptap_react.js');
+    const { Editor } = await import('/tests/editor-plugins.ts');
     const { editorExtensions, parseDocumentHtml } = await import('/src/extensions.ts');
     const { importFile } = await import('/src/document-io.ts');
     const imported = await importFile(new File([new Uint8Array(bytes)], 'readonly.docx'));

@@ -7,7 +7,7 @@ import {Document,Packer,Paragraph,TextRun,LevelFormat} from 'docx';
 for(const spacing of [false,true])test(`imported list shells add no marker strut or ${spacing?'authored':'zero'} paragraph space`,async({page})=>{
  await page.goto('/');
  const result=await page.evaluate(async(spacing)=>{
-  const{Editor}=await import('/node_modules/.vite/deps/@tiptap_react.js');
+  const{Editor}=await import('/tests/editor-plugins.ts');
   const{editorExtensions,parseDocumentHtml}=await import('/src/extensions.ts');
   const{createPrintLayout}=await import('/src/print-layout.ts'),{defaultPage}=await import('/src/types.ts');
   const p=(text:string,size=10,before=0,after=0)=>`<p data-word-line-rule="auto" data-word-line="1.15" style="font-family:Arial;font-size:${size}pt;line-height:1.15;margin:${before}px 0 ${after}px">${text}</p>`;
@@ -57,8 +57,8 @@ test('authored lists retain their normal marker typography and default margins',
 test('imported marker height follows edits, undo and redo without persisting view pixels',async({page})=>{
  await page.goto('/');
  const result=await page.evaluate(async()=>{
-  const{Editor}=await import('/node_modules/.vite/deps/@tiptap_react.js'),{editorExtensions}=await import('/src/extensions.ts');
-  const{closeHistory}=await import('/node_modules/.vite/deps/@tiptap_pm_history.js');
+  const{Editor}=await import('/tests/editor-plugins.ts'),{editorExtensions}=await import('/src/extensions.ts');
+  const{closeHistory}=await import('/tests/editor-plugins.ts');
   const mount=document.createElement('div');document.body.append(mount);
   const p=(text:string)=>({type:'paragraph',attrs:{paragraphFont:'LateListFont,Arial',paragraphSize:'10pt',lineSpacing:'1.15',wordLineRule:'auto',spaceBefore:'0px',spaceAfter:'0px'},content:[{type:'text',text}]});
   const li=(text:string)=>({type:'listItem',attrs:{wordListId:'Edit',wordListLevel:0,wordListPattern:'%1.',wordListFormat:'decimal'},content:[p(text)]});
@@ -142,7 +142,7 @@ test('each imported numbering level retains its own start across continuation sh
 test('Word hanging indents place markers separately from body and nested continuation lines',async({page})=>{
  await page.goto('/');await page.getByRole('textbox',{name:'문서 편집 영역',exact:true}).waitFor();
  const result=await page.evaluate(async()=>{
-  const{Editor}=await import('/node_modules/.vite/deps/@tiptap_react.js'),{editorExtensions,parseDocumentHtml}=await import('/src/extensions.ts'),{createPrintLayout}=await import('/src/print-layout.ts'),{defaultPage}=await import('/src/types.ts');
+  const{Editor}=await import('/tests/editor-plugins.ts'),{editorExtensions,parseDocumentHtml}=await import('/src/extensions.ts'),{createPrintLayout}=await import('/src/print-layout.ts'),{defaultPage}=await import('/src/types.ts');
   const p=(text:string,left:number)=>`<p data-word-line-rule="auto" style="font-family:Arial;font-size:10pt;line-height:1.15;margin:0 0 0 ${left}px;text-indent:-24px">${text}</p>`;
   const li=(text:string,level:number,left:number)=>`<li data-list-id="Geometry" data-list-level="${level}" data-list-format="decimal" data-list-pattern="%${level+1}.">${p(text,left)}</li>`;
   const html='<ol>'+li('First paragraph keeps its continuation at the source text indent. '.repeat(10),0,48)+li('PARENT',0,48).replace('</li>','<ol>'+li('Nested paragraph keeps the absolute source indent. '.repeat(8),1,72)+'</ol></li>')+'</ol>'+p('UNNUMBERED',48);
@@ -192,7 +192,7 @@ test('numbering space and nothing suffixes survive two standard saves and keep t
 test('private-use markers retain their native font strut until the numbering font is resolved',async({page})=>{
  await page.goto('/');
  const actual=await page.evaluate(async()=>{
-  const{Editor}=await import('/node_modules/.vite/deps/@tiptap_react.js'),{editorExtensions,parseDocumentHtml}=await import('/src/extensions.ts'),{createPrintLayout}=await import('/src/print-layout.ts'),{defaultPage}=await import('/src/types.ts');
+  const{Editor}=await import('/tests/editor-plugins.ts'),{editorExtensions,parseDocumentHtml}=await import('/src/extensions.ts'),{createPrintLayout}=await import('/src/print-layout.ts'),{defaultPage}=await import('/src/types.ts');
   const mount=document.createElement('div');document.body.append(mount);const html='<ul><li data-list-id="Symbol" data-list-level="0" data-list-format="bullet" data-list-pattern="\uf0b7"><p data-word-line-rule="auto" style="font-family:Arial;font-size:10pt;line-height:1.15;margin-left:48px;text-indent:-24px">BODY</p></li></ul>';
   const editor=new Editor({element:mount,extensions:editorExtensions,content:parseDocumentHtml(html)});
   const snap=(root:HTMLElement)=>{const li=root.querySelector('li')!,p=li.querySelector('p')!,host=li.closest('.tiptap')!;return{marker:(li as HTMLElement).dataset.listLabel,custom:li.hasAttribute('data-word-list-layout'),font:getComputedStyle(li).fontSize,rootFont:getComputedStyle(host).fontSize,indent:getComputedStyle(p).textIndent}};

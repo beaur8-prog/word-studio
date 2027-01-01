@@ -11,18 +11,24 @@ declare global {
 }
 
 const content = '한글 문자 공백과 글꼴';
-const source = `<p data-hwp-source-spaces="true" style='font-family:"Malgun Gothic";font-size:14pt;line-height:28px'>${content}</p>
-<p style='font-family:"Malgun Gothic";font-size:14pt;line-height:28px'>${content}</p>`;
 
 test('HWP source advances keep aligned editor and print measurements through typing and two DOCX saves', async ({ page }, info) => {
   await page.goto('/');
-  const original = await page.evaluate(async () => {
-    try {
-      await new FontFace('Native HWP font test', 'local("Malgun Gothic"),local("MalgunGothic"),local("맑은 고딕")').load();
-      return true;
-    } catch { return false; }
+  // Prefer Malgun when absent. Windows normally ships it, so exercise the
+  // same fallback path with a genuinely missing HWP family on that host.
+  const family = await page.evaluate(async () => {
+    for (const [name, aliases] of [
+      ['Malgun Gothic', 'local("Malgun Gothic"),local("MalgunGothic"),local("맑은 고딕")'],
+      ['한양중고딕', 'local("한양중고딕")'],
+    ]) {
+      try { await new FontFace('Native HWP font test', aliases).load(); }
+      catch { return name; }
+    }
   });
-  test.skip(original, 'An installed source face does not need correction');
+  test.skip(!family, 'Both original HWP faces are installed');
+  const style = `font-family:"${family}";font-size:14pt;line-height:28px`;
+  const source = `<p data-hwp-source-spaces="true" style='${style}'>${content}</p>
+<p style='${style}'>${content}</p>`;
   let bytes = Buffer.from(source);
   for (let stage = 0; stage < 3; stage++) {
     const extension = stage ? 'docx' : 'html';
@@ -1579,8 +1585,7 @@ for (const [outer, inset] of [[365, 15], [348, 14.921875]]) {
     });
     test.skip(installed, 'The source font already supplies native advances');
     const values = await page.locator('.document-stack .ProseMirror').evaluate(async (root, { outer, inset }) => {
-      const { Plugin, PluginKey } = await import('/node_modules/.vite/deps/@tiptap_pm_state.js');
-      const { Decoration, DecorationSet } = await import('/node_modules/.vite/deps/@tiptap_pm_view.js');
+      const { Plugin, PluginKey, Decoration, DecorationSet } = await import('/tests/editor-plugins.ts');
       const { parseDocumentHtml } = await import('/src/extensions.ts');
       const { hwpWrapFingerprint } = await import('/src/hwp-text-advances.ts');
       const { sourceContainerText } = await import('/src/hwp-text-advance-layout.ts');

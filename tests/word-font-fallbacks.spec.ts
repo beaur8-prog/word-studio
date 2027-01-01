@@ -259,7 +259,8 @@ test('Windows keeps its own Latin fonts even when the host lacks Office fonts', 
 });
 
 for (const platform of ['MacIntel', 'Linux x86_64']) test(`${platform} uses Latin-only Office substitutes with the measured space and line advances`, async ({ page }) => {
-  test.skip(process.platform === 'win32', 'The Windows desktop build excludes the font files');
+  test.skip(process.platform === 'win32' && !test.info().config.metadata.androidBuild,
+    'The Windows desktop build excludes the font files');
   await page.addInitScript(value => Object.defineProperty(navigator, 'platform', { value }), platform);
   await page.addInitScript(() => {
     // Ignore local Office installations so the missing-family test is deterministic.

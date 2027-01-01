@@ -172,7 +172,7 @@ test('a native word can cross two editable runs and still fit an unchanged table
 test('formatting a measured merge tail retires its original clearance and undo restores it', async ({ page }) => {
   await page.goto('/');
   const values = await page.evaluate(async () => {
-    const { Editor } = await import('/node_modules/@tiptap/core/dist/index.js');
+    const { Editor } = await import('/tests/editor-plugins.ts');
     const { editorExtensions } = await import('/src/extensions.ts');
     const proof = '5 30 50 1234567890abcdef';
     const row = { type: 'tableRow', attrs: { hwpRowReserve: proof }, content: [

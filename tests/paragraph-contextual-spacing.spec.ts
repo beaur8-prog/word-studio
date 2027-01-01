@@ -65,7 +65,7 @@ test('same-style one-sided spacing subtracts from the collapsed gap and does not
   ]}]}));
   await page.goto('/');
   const result=await page.evaluate(async input=>{
-    const{Editor}=await import('/node_modules/.vite/deps/@tiptap_react.js');
+    const{Editor}=await import('/tests/editor-plugins.ts');
     const{importFile}=await import('/src/document-io.ts');const{parseDocumentHtml,editorExtensions}=await import('/src/extensions.ts');
     const{createPrintLayout}=await import('/src/print-layout.ts');
     const opened=await importFile(new File([new Uint8Array(input)],'gaps.docx'));
@@ -86,7 +86,7 @@ test('same-style one-sided spacing subtracts from the collapsed gap and does not
 test('conditional gaps work across list items and retain different-style and container boundaries',async({page})=>{
   await page.goto('/');
   const result=await page.evaluate(async()=>{
-    const{Editor}=await import('/node_modules/.vite/deps/@tiptap_react.js');
+    const{Editor}=await import('/tests/editor-plugins.ts');
     const{editorExtensions}=await import('/src/extensions.ts');
     const{createPrintLayout}=await import('/src/print-layout.ts');const{defaultPage}=await import('/src/types.ts');
     const p=(text:string,style:string,enabled:boolean|null,before:number,after:number)=>({type:'paragraph',attrs:{wordParagraphStyle:style,wordContextualSpacing:enabled,spaceBefore:before+'px',spaceAfter:after+'px',lineSpacing:'1'},content:[{type:'text',text}]});
@@ -122,8 +122,8 @@ test('conditional gaps work across list items and retain different-style and con
 test('changing the neighboring style, splitting and joining update view-only gaps through undo and redo',async({page})=>{
   await page.goto('/');
   const result=await page.evaluate(async()=>{
-    const{Editor}=await import('/node_modules/.vite/deps/@tiptap_react.js');const{editorExtensions}=await import('/src/extensions.ts');
-    const{closeHistory}=await import('/node_modules/.vite/deps/@tiptap_pm_history.js');
+    const{Editor}=await import('/tests/editor-plugins.ts');const{editorExtensions}=await import('/src/extensions.ts');
+    const{closeHistory}=await import('/tests/editor-plugins.ts');
     const p=(text:string)=>({type:'paragraph',attrs:{wordParagraphStyle:'Same',wordContextualSpacing:true,spaceBefore:'8px',spaceAfter:'10px'},content:[{type:'text',text}]});
     const mount=document.createElement('div');document.body.append(mount);
     const editor=new Editor({element:mount,extensions:editorExtensions,content:{type:'doc',content:[p('FIRST'),p('SECOND')]}});
@@ -216,7 +216,7 @@ test('invalid contextual metadata is rejected and large valid paragraph spaces r
   await page.goto('/');
   const result=await page.evaluate(async()=>{
     const{validateDocument}=await import('/src/document-io.ts'),{defaultPage}=await import('/src/types.ts');
-    const{Editor}=await import('/node_modules/.vite/deps/@tiptap_react.js'),{editorExtensions}=await import('/src/extensions.ts');
+    const{Editor}=await import('/tests/editor-plugins.ts'),{editorExtensions}=await import('/src/extensions.ts');
     const make=(attrs:any)=>({format:'word-studio',version:1,title:'validation',updatedAt:new Date().toISOString(),page:defaultPage,comments:[],content:{type:'doc',content:[{type:'paragraph',attrs}]}});
     const invalid=[{wordContextualSpacing:'true'},{wordParagraphStyle:42},{wordParagraphStyle:'Bad\u0000Style'}].map(attrs=>{try{validateDocument(make(attrs));return false}catch{return true}});
     const mount=document.createElement('div');document.body.append(mount);
@@ -231,7 +231,7 @@ test('invalid contextual metadata is rejected and large valid paragraph spaces r
 test('spacing on the following paragraph subtracts only that side and repeated print measurement is stable',async({page})=>{
   await page.goto('/');
   const result=await page.evaluate(async()=>{
-    const{Editor}=await import('/node_modules/.vite/deps/@tiptap_react.js'),{editorExtensions}=await import('/src/extensions.ts');
+    const{Editor}=await import('/tests/editor-plugins.ts'),{editorExtensions}=await import('/src/extensions.ts');
     const{layoutWordContextualSpacing}=await import('/src/word-contextual-spacing.ts');
     const p=(text:string,enabled:boolean,before:number,after:number)=>({type:'paragraph',attrs:{wordParagraphStyle:'Same',wordContextualSpacing:enabled,spaceBefore:before+'pt',spaceAfter:after+'pt'},content:[{type:'text',text}]});
     const mount=document.createElement('div');document.body.append(mount);
@@ -249,7 +249,7 @@ test('spacing on the following paragraph subtracts only that side and repeated p
 test('heading-to-body edits retire the source policy, while undo and whole-document opens preserve it',async({page})=>{
   await page.goto('/');
   const result=await page.evaluate(async()=>{
-    const{Editor}=await import('/node_modules/.vite/deps/@tiptap_react.js'),{editorExtensions}=await import('/src/extensions.ts');
+    const{Editor}=await import('/tests/editor-plugins.ts'),{editorExtensions}=await import('/src/extensions.ts');
     const mount=document.createElement('div');document.body.append(mount);
     const heading={type:'heading',attrs:{level:1,wordParagraphStyle:'SourceHeading',wordParagraphStyleKind:'heading1',wordContextualSpacing:true,spaceAfter:'10px'},content:[{type:'text',text:'TITLE'}]};
     const editor=new Editor({element:mount,extensions:editorExtensions,content:{type:'doc',content:[heading,{type:'paragraph',content:[{type:'text',text:'BODY'}]}]}});
@@ -272,7 +272,7 @@ test('the same Title style remains a body heading and an ordinary textbox paragr
   xml=xml.replace('<w:sectPr>',box+'<w:p><w:r><w:t>AFTER BOX</w:t></w:r></w:p><w:sectPr>');zip.file('word/document.xml',xml);const bytes=await zip.generateAsync({type:'uint8array'});
   await page.goto('/');
   const result=await page.evaluate(async bytes=>{
-    const{importFile,exportDocx}=await import('/src/document-io.ts'),{parseDocumentHtml}=await import('/src/extensions.ts');const{Editor}=await import('/node_modules/.vite/deps/@tiptap_react.js');const{editorExtensions}=await import('/src/extensions.ts');const states=[],saves=[];let editing:any=null;let file=new File([new Uint8Array(bytes)],'mixed-title.docx');
+    const{importFile,exportDocx}=await import('/src/document-io.ts'),{parseDocumentHtml}=await import('/src/extensions.ts');const{Editor}=await import('/tests/editor-plugins.ts');const{editorExtensions}=await import('/src/extensions.ts');const states=[],saves=[];let editing:any=null;let file=new File([new Uint8Array(bytes)],'mixed-title.docx');
     const text=(n:any):string=>(n.text||'')+(n.content||[]).map(text).join('');
     for(let i=0;i<3;i++){const opened=await importFile(file),doc={...opened.document,content:parseDocumentHtml(opened.html!)};const box=doc.content.content!.find(n=>n.type==='documentTextBox')!;states.push({body:doc.content.content!.find(n=>text(n)==='BODY TITLE'),box:box.content![0]});if(i===0){const mount=document.createElement('div');document.body.append(mount);const editor=new Editor({element:mount,extensions:editorExtensions,content:doc.content});editor.commands.setTextSelection(2);editor.commands.setParagraph();const changed=editor.getJSON();editor.commands.undo();editing={changedBody:changed.content!.find(n=>text(n)==='BODY TITLE'),unchangedBox:changed.content!.find(n=>n.type==='documentTextBox')!.content![0],undoExact:JSON.stringify(editor.getJSON())===JSON.stringify(doc.content)};editor.destroy();mount.remove()}if(i<2){const b=[...new Uint8Array(await(await exportDocx(doc)).arrayBuffer())];saves.push(b);file=new File([new Uint8Array(b)],'again.docx')}}return{states,saves,editing};
   },[...bytes]);
