@@ -139,7 +139,7 @@ export function measureHwpColumnRuns(p: HTMLElement, scale = 1, cellWidthDelta?:
 }
 
 /** The print tree is disposable. Its source marks remain available in the model. */
-export function fitHwpColumnRuns(group: HTMLElement) {
+export function fitHwpColumnRuns(group: HTMLElement, nativeCopy = false) {
   if (group.dataset.columnCount !== '2' || group.closest('td,th,li,[data-document-textbox],[data-document-note]')) return;
   for (const p of group.querySelectorAll<HTMLElement>(selector)) {
     // Save the authored typography check before fitting tracking on the print
@@ -152,7 +152,9 @@ export function fitHwpColumnRuns(group: HTMLElement) {
     }
     const tracking = measureHwpColumnRuns(p);
     if (tracking) Array.from(p.children).forEach((span, i) => {
-      (span as HTMLElement).style.letterSpacing = tracking[i] + 'px';
+      const run=span as HTMLElement;
+      if(nativeCopy && run.dataset.hwpPriorTracking===undefined) run.dataset.hwpPriorTracking=run.style.letterSpacing;
+      run.style.letterSpacing = tracking[i] + 'px';
     });
   }
 }

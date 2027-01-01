@@ -38,6 +38,7 @@ import { fitPageNumberFooter, headerDefinitions, headerPreviewPage, headerLayer,
 import { stageHwpFields } from './export-fields';
 import { importHwpNotes, stageHwpNotes } from './note-stories';
 import { hwpFootnoteLayoutAttribute, hwpFootnoteMarkAttribute, parseHwpFootnoteLayout } from '../hwp-footnote-layout';
+import { readColumnLines, restoreColumnLines } from './native-column-lines';
 import { stageHwpColumns } from './export-columns';
 import { stageHwpSections } from './export-sections';
 import { stageHwpFurniture } from './export-furniture';
@@ -3390,6 +3391,7 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
     if (hidden.footer) { patch.firstFooter = ''; patch.firstFooterHtml = ''; patch.firstPageNumbers = false; }
     storyChanges.set(key, patch);
   }
+  const columnLines = !noteStory && !captionDepth ? readColumnLines(doc) : undefined;
   const byParagraph = new Map<number, Control[]>();
   for (const c of controls) {
     if (c.list === 0) { const list = byParagraph.get(c.para) ?? []; list.push(c); byParagraph.set(c.para, list); }
@@ -3660,6 +3662,10 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
       };
       const whole = range(0, 0xffffffff);
       let open = whole.match(/^<p\b[^>]*>/)?.[0] ?? '<p style="">';
+      if (columnCount > 1 && columnLines && !columnBalance) {
+        const lines=columnLines(section,para,columnCount,columnSpace);
+        if (lines) open=open.replace(/^<p\b/,'<p'+lines);
+      }
       const painted = bodyLines.get(wrapKey), bodyX = wrapX ?? pitches.get(`leading-x:${wrapKey}`);
       if (columnCount === 2 && !noteStory && !positions.length && wrapPage !== undefined && painted?.length === 1 &&
           !pitches.has(`cross-page:${wrapKey}`) && properties.alignment === 'justify' && properties.indent < 0 &&
@@ -4220,10 +4226,19 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
             }
           }
           const fullWidth = columnCount > 1 && tableWidth > px((pd.landscape ? pd.height : pd.width) - pd.marginLeft - pd.marginRight) / columnCount * 1.35;
-          if (para === 0 && /^<table\b/.test(controlHtml) && tableWidth >= px((pd.landscape ? pd.height : pd.width) - pd.marginLeft - pd.marginRight) * .8) {
+          // Native paste can put the paper background on an independent
+          // line before a page-wide column title. It is still on sheet one.
+          const afterBackground = para === 1 && fullWidth && !noteStory && !section &&
+            !doc.getTextRange(section,0,0,0xffffffff).trim() &&
+            byParagraph.get(firstGlobal)?.some(ctrl=>ctrl.ctrlId==='gso' && ctrl.props?.TreatAsChar===0) &&
+            byParagraph.get(firstGlobal)?.every(ctrl=>['secd','cold','head','foot','pgnp'].includes(ctrl.ctrlId) ||
+              ctrl.ctrlId==='gso' && ctrl.props?.TreatAsChar===0);
+          if ((para === 0 || afterBackground) && /^<table\b/.test(controlHtml) && tableWidth >= px((pd.landscape ? pd.height : pd.width) - pd.marginLeft - pd.marginRight) * .8) {
             const props = JSON.parse(doc.getTableProperties(section, para, c.controlIndex)), position = controlPosition(section, para, c.controlIndex);
             const pages = new Set(JSON.parse(doc.getTableCellBboxes(section, para, c.controlIndex)).map((b: any) => b.pageIndex));
-            if (position && pages.size === 1) {
+            if (position && pages.size === 1 && (!afterBackground ||
+                !props.treatAsChar && props.textWrap === 'TopAndBottom' && props.vertRelTo === 'Paper' &&
+                props.horzRelTo === 'Paper' && position.page === 0 && position.y < px(pd.marginTop + pd.marginHeader))) {
               const anchor = !props.treatAsChar && props.textWrap === 'TopAndBottom' && props.vertRelTo === 'Paper' && props.horzRelTo === 'Paper'
                 ? { x: position.x, y: position.y, bottom: px(props.outerBottom || 0) }
                 : !hasColumns && !stories && !noteStory && props.textWrap === 'InFrontOfText'
@@ -4337,6 +4352,12 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
             const sheet = scanSheets.get(positionKey(section, para, c.controlIndex));
             if (sheet && pos && sheet[0] > pos.page)
               controlHtml = controlHtml.replace(/^<table\b/, `<table data-hwp-scan-sheet="${sheet.join(' ')}"`);
+          }
+          if (c.ctrlId === 'tbl' && columnCount > 1 && columnLines && !columnBalance && !fullWidth &&
+              !controlHtml.startsWith('<table data-table-anchor=')) {
+            const ordinal = paragraphControls.filter(item=>item.ctrlId==='tbl').indexOf(c);
+            const lines = columnLines(section,para,columnCount,columnSpace,ordinal);
+            if (lines) controlHtml=controlHtml.replace(/^<table\b/, '<table'+lines);
           }
           append(controlHtml);
           inlineTail = undefined;
@@ -4841,6 +4862,8 @@ export function serializeHwp(Core: typeof HwpDocument, html: string, page: PageS
       const withTableFragment = restoreNativeTableFragment(Core, doc, nativePrint?.authoredTableFragments, nativePrint?.pages);
       if (withTableFragment !== doc) { doc.free(); doc = withTableFragment; }
     }
+    const withColumnLines = restoreColumnLines(Core,doc,html,nativePrint?.pages,format);
+    if (withColumnLines !== doc) { doc.free(); doc = withColumnLines; }
     onProgress?.({ label: `${format.toUpperCase()} 파일을 만드는 중…` });
     const output = format === 'hwp' ? doc.exportHwpWithReport() : doc.exportHwpxWithReport();
     try {

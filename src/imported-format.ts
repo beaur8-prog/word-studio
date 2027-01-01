@@ -17,6 +17,7 @@ import { paragraphTextAlignment } from './paragraph-text-alignment';
 import { parseWordParagraphBottomBorder } from './word-paragraph-border';
 import { paragraphBorderBoxAttribute, parseParagraphBorderBox } from './paragraph-border-box';
 import { parseWordReflection, wordParagraphReflectionAttribute } from './word-reflection';
+import { columnLinesFormat } from './hwp-column-lines';
 import { hwpSourceSpacesAttribute, hwpSourceWrapAttribute, parseHwpSourceWrap } from './hwp-text-advances';
 import { characterScaleProperty, parseCharacterScale } from './character-scale';
 
@@ -55,6 +56,7 @@ export const ImportedFormat = Extension.create({
         renderHTML: (a: Record<string, unknown>) => a[`wordList${key[0].toUpperCase()}${key.slice(1)}`] != null ? { [`data-list-${key}`]: a[`wordList${key[0].toUpperCase()}${key.slice(1)}`] } : {},
       }])) },
       { types: ['paragraph', 'heading'], attributes: {
+        hwpColumnLines: columnLinesFormat,
         ...Object.fromEntries(Object.entries(properties).map(([key, property]) => [key, attribute(property)])),
         ...Object.fromEntries([['wordAutoSpaceDE', 'data-word-auto-space-de'], ['wordAutoSpaceDN', 'data-word-auto-space-dn'], ['wordContextualSpacing', 'data-word-contextual-spacing'], ['wordKeepNext', 'data-word-keep-next'], ['wordKeepLines', 'data-word-keep-lines']].map(([key, name]) => [key, {
           default: null,
@@ -195,6 +197,7 @@ export const ImportedFormat = Extension.create({
         renderHTML: (a: Record<string, unknown>) => ['solid','double','dotted','dashed','wavy'].includes(String(a.decorationStyle)) ? { style: `text-decoration-style:${a.decorationStyle}` } : {} },
       } },
       { types: ['table'], attributes: {
+        hwpColumnLines: columnLinesFormat,
         wordTableWidthAuto: { default: null,
           parseHTML: (el: HTMLElement) => el.dataset.wordTableWidthAuto === 'true' ? true : null,
           renderHTML: (a: Record<string, unknown>) => a.wordTableWidthAuto === true ? { 'data-word-table-width-auto': 'true' } : {} },

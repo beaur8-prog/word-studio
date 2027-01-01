@@ -326,6 +326,13 @@ export const HwpSourceAdvanceEditor = Extension.create({
       const oldPositions = mapping.invert();
       const change = current.tr;
       current.doc.nodesBetween(from, to, (paragraph, position) => {
+        // Retire a column's native metrics on content, grid or style edits.
+        // Undo restores the proof along with the original editable owner.
+        if (paragraph.attrs.hwpColumnLines) {
+          const before = previous.doc.nodeAt(oldPositions.map(position, -1));
+          if (before?.type === paragraph.type && before.attrs.hwpColumnLines === paragraph.attrs.hwpColumnLines &&
+            !before.eq(paragraph)) change.setNodeAttribute(position, 'hwpColumnLines', null);
+        }
         if (paragraph.type.name === 'tableRow' && paragraph.attrs.hwpRowReserve?.startsWith('5 ')) {
           const row = previous.doc.nodeAt(oldPositions.map(position, -1));
           if (row?.type === paragraph.type && row.attrs.hwpRowReserve === paragraph.attrs.hwpRowReserve &&
@@ -343,7 +350,7 @@ export const HwpSourceAdvanceEditor = Extension.create({
           (reference.nestedMeasure?.fit || original.textContent === paragraph.textContent) && !original.eq(paragraph)) {
           // An unchanged string can reflow after formatting. The same history
           // event retires the saved visual lines and restores them on undo.
-          change.setNodeMarkup(position, undefined, { ...paragraph.attrs, hwpSourceWrap: null });
+          change.setNodeAttribute(position, 'hwpSourceWrap', null);
         }
         return false;
       });

@@ -117,6 +117,7 @@ import { projectedHwpCellTop } from './hwp-cell-top-leading';
 import { projectedHwpQuestionSpacing } from './hwp-question-pair';
 import { cellTablePosition } from './cell-table-position';
 import { tableAnchor, tableWrapFits } from './table-anchor';
+import { parseColumnLines } from './hwp-column-lines';
 import { hwpInlineTableBottom, hwpInlineTableTop, hwpKeptTablePage, hwpTableTopGap } from './table-anchor-data';
 import { encodeHwpBodyLine, hwpBodyEmptyLine, hwpBodyTextLine, hwpBodyFallback, type HwpBodyLine } from './hwp-body-line';
 import documentLimits from '../electron/document-limits.json';
@@ -395,6 +396,9 @@ export function validateDocument(input: unknown): StudioDocument {
       fail('한글 표 셀의 배치 정보가 올바르지 않습니다.');
     if (attrs?.hwpCellRasterFill != null && (type !== 'tableCell' || !parseHwpCellRasterFill(attrs.hwpCellRasterFill)))
       fail('한글 표 셀의 그림 채우기 정보가 올바르지 않습니다.');
+    if (attrs?.hwpColumnLines != null && (!['paragraph','heading','table'].includes(type) ||
+        parseColumnLines(attrs.hwpColumnLines)?.length !== (type==='table'?4:3)))
+      fail('한글 다단의 줄 위치 정보가 올바르지 않습니다.');
     if (attrs?.hwpCellLine != null && !parseHwpCellLine(attrs.hwpCellLine)) fail('한글 셀의 줄 간격 정보가 올바르지 않습니다.');
     if (type === 'documentSymbol' && (!boundedString(attrs?.font, 100) || !attrs?.font || !/^\d{1,5}$/.test(String(attrs?.code)) || !finite(Number(attrs?.code), 0, 65535) || !boundedString(attrs?.glyph, 100))) fail('기호 글자가 올바르지 않습니다.');
     if (type === 'documentBookmark' && (!boundedString(attrs?.name, 1000) || !attrs?.name)) fail('책갈피 이름이 올바르지 않습니다.');
@@ -1806,7 +1810,8 @@ export async function exportDocx(document: StudioDocument, { interactive = false
             ...(projectedColumnEnd ? { columnRunEnd: true } : {}) }) : undefined,
             { de: node.attrs?.wordAutoSpaceDE, dn: node.attrs?.wordAutoSpaceDN }, node.attrs?.wordTextAlignment, node.attrs?.wordParagraphReflection,
             node.attrs?.hwpSourceSpaces === true, node.attrs?.hwpSourceWrap, inlineTableSpaces,
-            breakInfo ? { ...breakInfo, serial:++changeSerial, deleted:!!node.attrs?.wordDeletedBreak } : undefined),
+            breakInfo ? { ...breakInfo, serial:++changeSerial, deleted:!!node.attrs?.wordDeletedBreak } : undefined,
+            parseColumnLines(node.attrs?.hwpColumnLines)?.length===3 ? node.attrs?.hwpColumnLines : undefined),
         );
       } else if (node.type === "image")
         output.push(
@@ -2099,7 +2104,8 @@ export async function exportDocx(document: StudioDocument, { interactive = false
           !anchor && !nestedPosition ? hwpInlineTableTop(node.attrs?.hwpInlineTableTop) : undefined,
           !anchor && !nestedPosition && parseHwpNativeGrid(node.attrs?.hwpNativeGrid) ? node.attrs?.hwpNativeGrid : undefined,
           !anchor && !nestedPosition ? hwpInlineTableBottom(node.attrs?.hwpInlineTableBottom) : undefined, measured,
-          !!paragraphAnchor && !nestedPosition && !!repeated && node.attrs?.hwpCenteredBorders === 'continuation' && node.attrs.hwpHeaderEdge === true);
+          !!paragraphAnchor && !nestedPosition && !!repeated && node.attrs?.hwpCenteredBorders === 'continuation' && node.attrs.hwpHeaderEdge === true,
+          !nestedPosition && parseColumnLines(node.attrs?.hwpColumnLines)?.[3] ? node.attrs?.hwpColumnLines : undefined);
         // Missing imported CSS uses the editor's 18px table gap. Furniture
         // and note tables have a zero default, passed through nested blocks.
         tableSpacing.set(table, anchor ? 0 : Math.max(0, cssPoints(node.attrs?.tableSpacing) ?? (context.tableGap ?? 18) * .75) * 4 / 3);

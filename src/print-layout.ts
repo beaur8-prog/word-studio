@@ -105,10 +105,11 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
       paragraph.dataset.hwpColumnEndSource = 'true';
   }
   markSourceColumnTails(source);
-  if (!wordLayout.hwpNativeExport) {
-    if (wordLayout.paintHwpCellLines !== false) matchHwpCellStruts(source);
-    // The native writer uses its own font metrics. Limit its browser
-    // measurements to the terminal pair that has stored source geometry.
+  const measuredColumns=wordLayout.hwpNativeExport && !!source.querySelector('[data-column-count] [data-hwp-column-lines]');
+  if (!wordLayout.hwpNativeExport || measuredColumns) {
+    if (!wordLayout.hwpNativeExport && wordLayout.paintHwpCellLines !== false) matchHwpCellStruts(source);
+    // Use the same page cuts in the editor and when restaging measured
+    // columns. Native font spacing is restored on the detached paste copy.
     for (const paragraph of source.querySelectorAll<HTMLElement>(
       `[data-column-count="2"] > p:has(span[data-hwp-latin-font^='["HY신명조",'])`))
       paragraph.dataset.hwpColumnSerifPrint = 'true';
@@ -908,7 +909,7 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
       }
       if (Number(element.dataset.columnCount) === 1) { for (const child of [...element.children]) yield* append(child as HTMLElement); return; }
       content.append(element);
-      if (!wordLayout.hwpNativeExport) fitHwpColumnRuns(element);
+      if (!wordLayout.hwpNativeExport || measuredColumns) fitHwpColumnRuns(element, !!measuredColumns);
       if (fits()) return;
       // Split at block boundaries first. Character-only ranges lose the
       // position of empty paragraphs, pictures and forced column breaks.

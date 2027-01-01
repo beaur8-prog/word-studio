@@ -42,6 +42,7 @@ import { refitMixedCellLines } from './hwp/fit-mixed-cell-lines';
 import { restoreHwpWordTracking } from './hwp-word-cell-tracking';
 import { restoreHwpGridInsets } from './hwp-word-grid-insets';
 import { hwpSourceSpacesAttribute, hwpSourceSpacesNamespace, hwpSourceWrapAttribute, parseHwpSourceWrap } from './hwp-text-advances';
+import { parseColumnLines } from './hwp-column-lines';
 import { encodeHwpBodyLine, hwpBodyLineNamespace, parseHwpBodyLine } from './hwp-body-line';
 const parse = (text: string) => new DOMParser().parseFromString(text, 'application/xml');
 const wordChild = (parent: Element | undefined, name: string) =>
@@ -461,6 +462,8 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
             const inlineTop = hwpInlineTableTop(sourceTable.getAttributeNS(paragraphTableNamespace, 'inlineOuterTop'));
             if (!stored && !floating && inlineTop !== undefined && !table.closest('td,th'))
               table.setAttribute(hwpInlineTableTopAttribute, String(inlineTop));
+            const columnLines=sourceTable.getAttributeNS(paragraphTableNamespace,'columnLines');
+            if(!table.closest('td,th') && parseColumnLines(columnLines)?.[3]) table.dataset.hwpColumnLines=columnLines!;
             const inlineBottom = hwpInlineTableBottom(sourceTable.getAttributeNS(paragraphTableNamespace, 'inlineOuterBottom'));
             if (!stored && !floating && inlineBottom !== undefined && !table.closest('td,th'))
               table.setAttribute(hwpInlineTableBottomAttribute, String(inlineBottom));
@@ -547,6 +550,8 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
         const autoSpacing = format.autoSpacing(marker.paragraph);
         p.dataset.wordAutoSpaceDe = String(autoSpacing.de);
         p.dataset.wordAutoSpaceDn = String(autoSpacing.dn);
+        const columnLines=marker.paragraph.getAttributeNS(hwpSourceSpacesNamespace,'columnLines');
+        if(!p.closest('td,th') && parseColumnLines(columnLines)?.length===3) p.dataset.hwpColumnLines=columnLines!;
         const storedCellLine = marker.paragraph.getAttributeNS(hwpCellLineNamespace, 'cellLine');
         if (storedCellLine && storedCellLine.length < 500 && p.closest('td,th')) {
           try {

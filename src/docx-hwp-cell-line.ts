@@ -13,7 +13,8 @@ export class HwpCellParagraph extends Paragraph {
     private readonly autoSpacing?: { de?: unknown; dn?: unknown }, private readonly textAlignment?: unknown,
     private readonly paragraphReflection?: unknown, private readonly sourceSpaces = false, private readonly sourceWrap?: unknown,
     private readonly inlineTableSpaces = false,
-    private readonly revisionBreak?: {serial:number;author:string;date:string;deleted:boolean}) {
+    private readonly revisionBreak?: {serial:number;author:string;date:string;deleted:boolean},
+    private readonly columnLines?:string) {
     // docx 9.x emits w:wordWrap=0 for its true option and omits false.
     // Word uses 0 for Korean character breaks, 1 for word boundaries.
     const { wordBreak, ...rest } = options;
@@ -71,21 +72,22 @@ export class HwpCellParagraph extends Paragraph {
       sourceWrap.authoredCellFace || sourceWrap.cellInk || sourceWrap.cellTopLeading || sourceWrap.cellWidthFallback || sourceWrap.inlineTextBox || sourceWrap.noteTerminal || sourceWrap.floatingTextBox)
       ? sourceWrap : sourceWrap?.authoredBodyLines &&
         { fingerprint: sourceWrap.fingerprint, ends: sourceWrap.ends, authoredBodyLines: sourceWrap.authoredBodyLines };
-    if ((this.policy || this.bodyPolicy || this.inlineTableSpaces || this.sourceSpaces || wrap) && Array.isArray(children)) {
+    if ((this.policy || this.bodyPolicy || this.inlineTableSpaces || this.sourceSpaces || this.columnLines || wrap) && Array.isArray(children)) {
       let attributes = children.find((entry: any) => entry && '_attr' in entry)?.['_attr'];
       if (!attributes) { attributes = {}; children.unshift({ _attr: attributes }); }
       Object.assign(attributes, {
         'xmlns:mc': 'http://schemas.openxmlformats.org/markup-compatibility/2006',
         'mc:Ignorable': [this.policy && 'wsh', (this.bodyPolicy || this.inlineTableSpaces) && 'wsb',
-          (this.sourceSpaces || wrap) && 'wsa'].filter(Boolean).join(' '),
+          (this.sourceSpaces || this.columnLines || wrap) && 'wsa'].filter(Boolean).join(' '),
         'mc:PreserveAttributes': [this.policy && 'wsh:cellLine', this.bodyPolicy && 'wsb:bodyLine',
-          this.inlineTableSpaces && 'wsb:inlineTableSpaces', this.sourceSpaces && 'wsa:fixed', wrap && 'wsa:wrap'].filter(Boolean).join(' '),
+          this.inlineTableSpaces && 'wsb:inlineTableSpaces', this.sourceSpaces && 'wsa:fixed', this.columnLines && 'wsa:columnLines', wrap && 'wsa:wrap'].filter(Boolean).join(' '),
         ...(this.policy ? { 'xmlns:wsh': hwpCellLineNamespace, 'wsh:cellLine': this.policy } : {}),
         ...(this.bodyPolicy || this.inlineTableSpaces ? { 'xmlns:wsb': hwpBodyLineNamespace } : {}),
         ...(this.bodyPolicy ? { 'wsb:bodyLine': this.bodyPolicy } : {}),
         ...(this.inlineTableSpaces ? { 'wsb:inlineTableSpaces': '1' } : {}),
-        ...(this.sourceSpaces || wrap ? { 'xmlns:wsa': hwpSourceSpacesNamespace } : {}),
+        ...(this.sourceSpaces || this.columnLines || wrap ? { 'xmlns:wsa': hwpSourceSpacesNamespace } : {}),
         ...(this.sourceSpaces ? { 'wsa:fixed': '1' } : {}),
+        ...(this.columnLines ? { 'wsa:columnLines': this.columnLines } : {}),
         ...(wrap ? { 'wsa:wrap': JSON.stringify(wrap) } : {}),
       });
     }

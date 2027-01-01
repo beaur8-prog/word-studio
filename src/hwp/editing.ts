@@ -73,6 +73,7 @@ async function renderedBody(root: HTMLElement, doc: StudioDocument, checkpoint?:
     for (const element of root.querySelectorAll<HTMLElement>('p,h1,h2,h3,h4,h5,h6')) {
       const computed = getComputedStyle(element), paragraph = document.createElement('p'), span = document.createElement('span');
       paragraph.style.cssText = element.style.cssText;
+      if (element.dataset.hwpColumnLines) paragraph.dataset.hwpColumnLines = element.dataset.hwpColumnLines;
       if (element.dataset.tabStops) paragraph.dataset.tabStops = element.dataset.tabStops;
       for (const property of ['text-align', 'line-height', 'margin-top', 'margin-bottom', 'margin-left', 'margin-right', 'text-indent']) paragraph.style.setProperty(property, computed.getPropertyValue(property));
       // The engine's fixed-pixel line spacing uses a different internal scale.
@@ -919,7 +920,7 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
   const logicalTables = captureNativeTables();
   const layout = await createPrintLayout(source, doc.page, onProgress, signal, { paintHwpCellLines: false, hwpNativeExport: true,
     captureHwpTable: logicalTables.capture,
-    language: wordContentLanguage(doc.wordDefaultLanguage), interactive: !!onProgress });
+    ...(source.includes('data-hwp-column-lines=') ? wordLayoutOptions(doc) : {language:wordContentLanguage(doc.wordDefaultLanguage)}), interactive: !!onProgress });
   let rendered: Awaited<ReturnType<typeof renderedBody>>, exportPage = doc.page;
   const checkpoint = onProgress || signal ? layoutCheckpoint(() => signal?.throwIfAborted()) : undefined;
   const wordPages = layout.pages;
@@ -1030,6 +1031,10 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
     }
     if (projectedPicture) warnings.push('일부 떠 있는 그림은 원래 기준점과 인쇄 위치가 달라 용지 기준 좌표로 저장합니다. 문단을 옮길 때 그림 위치를 확인하세요.');
     root.innerHTML = pages.join('');
+    for (const run of root.querySelectorAll<HTMLElement>('span[data-hwp-prior-tracking]')) {
+      run.style.letterSpacing=run.dataset.hwpPriorTracking ?? '';
+      delete run.dataset.hwpPriorTracking;
+    }
     logicalTables.restore(root, warnings);
     for (const row of root.querySelectorAll<HTMLElement>('tr[data-export-height]')) {
       if (!row.style.height) row.style.height = row.dataset.exportHeight + 'px';
