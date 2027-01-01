@@ -1,3 +1,4 @@
+import { referenceId } from './native-references';
 import { parseReference } from '../reference-data';
 import { entities } from './cell-content';
 import { hancomLinkStart } from './hyperlinks';
@@ -24,11 +25,11 @@ export function stageHwpFields(html: string) {
     (tag,code:string,label:string)=>{
       const ref=parseReference(entities(code));
       if(!ref || ref.kind==='SEQ' || !targets.has(ref.target) || !label.trim())return tag;
-      const id=100000000+fields.size;
+      const id=referenceId(ref, fields.size);
       const control=ref.kind==='PAGEREF' && /^\d{1,8}$/.test(label)?
         '<hp:fieldBegin id="'+id+'" fieldid="'+id+'" type="CROSSREF" name="" editable="0" dirty="0">'+
         '<hp:parameters cnt="1" name=""><hp:stringParam name="Command">?'+ref.target+
-        ';6;0;1;0;</hp:stringParam></hp:parameters></hp:fieldBegin>':hancomLinkStart('#'+ref.target,id);
+        ';6;0;1;0;</hp:stringParam></hp:parameters></hp:fieldBegin>':hancomLinkStart('#'+ref.target,id)?.replace(' name=""', ' name="WordStudio_'+ref.kind+'"');
       if(!control)return tag;
       return marker(control)+label+marker('<hp:fieldEnd beginIDRef="'+id+'"/>');
     }).replace(/<span\b[^>]*\bdata-page-number=["'](PAGE|NUMPAGES)["'][^>]*>[^<]*<\/span>/g, (tag, kind: string) => {

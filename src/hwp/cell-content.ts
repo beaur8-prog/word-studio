@@ -1,3 +1,4 @@
+import { nativeReferenceCode } from './native-references';
 import { hancomLinkTarget, xmlText } from './hyperlinks';
 import { boxedDigitHtml } from '../hwp-boxed-digit';
 import { circledComposition, circledCompositionHtml } from './circled-composition';
@@ -13,7 +14,7 @@ import { restoreHwpFixedSpaces } from './fixed-spaces';
 export type CellPath = { controlIndex: number; cellIndex: number; cellParaIndex: number }[];
 type Equation = { script: string; fontSize: number; color: number; width: number; height: number };
 type PageReference = { target: string; start: number; end: number };
-export type SerializedControl = { offset: number; kind: string; numberType?: string; number?: number; referenceName?: string; emptyHeader?: boolean; binaryItem?: string; textFlow?: string; noteId?: string; noteLabel?: string; bookmarkName?: string; fieldType?: string; fieldId?: string; boxedDigit?: string; circledNumber?: string; fieldArgument?: string };
+export type SerializedControl = { offset: number; kind: string; numberType?: string; number?: number; referenceCode?: string; fieldName?: string; emptyHeader?: boolean; binaryItem?: string; textFlow?: string; noteId?: string; noteLabel?: string; bookmarkName?: string; fieldType?: string; fieldId?: string; boxedDigit?: string; circledNumber?: string; fieldArgument?: string };
 export type SerializedTablePolicy = { pageBreak: 'NONE' | 'TABLE' | 'CELL'; repeatHeader: boolean; treatAsChar?: boolean; outerLeft?: number };
 type CellContent = { equations: Equation[]; controls: SerializedControl[]; breaks: number[]; pageReference?: PageReference; fixedSpaces?: number[]; tabStops?: DocumentTabStop[]; tablePolicies?: (SerializedTablePolicy | undefined)[] };
 type Paragraph = { key: string; tables: number; cell: boolean; offset: number; tabRef: string; width: number; tabCell?: Cell };
@@ -82,22 +83,28 @@ function verifiedFieldParagraph(content: string, source: string, controls: Seria
 
 export function cellUrlHtml(content: string, source: string, controls: SerializedControl[]) {
   const [begin, end] = controls;
-  if (!end || begin.fieldType !== 'HYPERLINK') return;
-  if (controls.length === 2 && begin.kind === 'fieldBegin' && end.kind === 'fieldEnd' &&
+  if (!end || begin.fieldType !== 'HYPERLINK' && !begin.referenceCode) return;
+  if (begin.fieldType === 'HYPERLINK' && controls.length === 2 && begin.kind === 'fieldBegin' && end.kind === 'fieldEnd' &&
       begin.fieldId && begin.fieldId === end.fieldId && begin.offset === 0 && end.offset === 0) {
     if (!source && /^<!--\s*rhwp:\s*셀 안 Field\b(?:(?!-->)[\s\S])*-->$/.test(content.trim())) return '<p></p>';
     return verifiedFieldParagraph(content, source, controls, true)?.plain;
   }
   const line = verifiedFieldParagraph(content, source, controls);
   if (!line) return;
-  const ranges: { start: number; end: number; target: string }[] = [];
+  const ranges: { start: number; end: number; open: string; close: string }[] = [];
   for (let i = 0; i < controls.length; i += 2) {
     const from = controls[i], to = controls[i + 1];
     const label = source.slice(from.offset, to.offset);
+    const code = from.referenceCode;
+    if (code && label.length <= 8000 && ((from.fieldType === 'CROSSREF' && /^\d{1,8}$/.test(label)) ||
+        (from.fieldType === 'HYPERLINK' && hancomLinkTarget(label, from.fieldArgument)))) {
+      ranges.push({ start: from.offset, end: to.offset, open: '<span data-word-reference="' + xmlText(code) + '">', close: '</span>' });
+      continue;
+    }
     const target = hancomLinkTarget(label, from.fieldArgument);
     if (!target || from.fieldType !== 'HYPERLINK' ||
         (/^(?:https?:\/\/|mailto:|www\.)/i.test(source.slice(from.offset)) && label !== target)) return;
-    ranges.push({ start: from.offset, end: to.offset, target });
+    ranges.push({ start: from.offset, end: to.offset, open: '<a href="' + xmlText(target) + '">', close: '</a>' });
   }
   // Layout runs need not end on the link boundary. Split only intersecting
   // runs after the clipboard text and all field pairs have been verified.
@@ -111,9 +118,9 @@ export function cellUrlHtml(content: string, source: string, controls: Serialize
       const inside = link && position >= link.start;
       const stop = Math.min(limit, inside ? link.end : link?.start ?? limit);
       if (stop <= position || /[\ud800-\udbff]/.test(source[stop - 1])) return;
-      if (inside && position === link.start) result += '<a href="' + xmlText(link.target) + '">';
+      if (inside && position === link.start) result += link.open;
       result += opening + xmlText(source.slice(position, stop)) + '</span>';
-      if (inside && stop === link.end) { result += '</a>'; current++; }
+      if (inside && stop === link.end) { result += link.close; current++; }
       position = stop;
     }
   }
@@ -252,7 +259,12 @@ export function cellContents(doc: HwpDocument, files = serializedParts(doc)): Ma
           if (kind === 'SHAPE_CIRCLE') control.circledNumber = circledComposition(value);
         }
         if (name === 'bookmark') control.bookmarkName = entities(attr('name'));
-        if (name === 'fieldBegin') { control.fieldType = attr('type'); control.fieldId = attr('id'); if (control.fieldType === 'BOOKMARK') control.bookmarkName = entities(attr('name')); }
+        if (name === 'fieldBegin') {
+          control.fieldType = attr('type');
+          control.fieldId = attr('id');
+          if (control.fieldType === 'BOOKMARK') control.bookmarkName = entities(attr('name'));
+          if (control.fieldType === 'HYPERLINK' && (attr('fieldid') || attr('name'))) control.fieldName = attr('name');
+        }
         if (name === 'fieldEnd') control.fieldId = attr('beginIDRef');
         if (name === 'footNote' || name === 'endNote') { control.noteId = `hwp-note-${section}-${note++}`; control.noteLabel = attr('number') || '1'; }
         result.get(parent.paragraph.key)!.controls.push(control); frame.control = control;
@@ -281,9 +293,10 @@ export function cellContents(doc: HwpDocument, files = serializedParts(doc)): Ma
     if (name) destinations.set(name, (destinations.get(name) ?? 0) + 1);
   }
   for (const [key, value] of result) {
-    for(const control of value.controls)if(control.kind==='fieldBegin' && control.fieldType==='CROSSREF'){
-      const name=/^\?([^;\u0000-\u001f]{1,100});6;0;1;0;$/.exec(control.fieldArgument||'')?.[1];
-      if(name && destinations.get(name)===1)control.referenceName=name;
+    for (const control of value.controls) {
+      if (control.kind !== 'fieldBegin') continue;
+      const code = nativeReferenceCode(control, destinations);
+      if (code) control.referenceCode = code;
     }
     const [begin, end] = value.controls;
     if (!key.includes('/c') || value.controls.length !== 2 || begin.kind !== 'fieldBegin' ||
@@ -444,7 +457,7 @@ export function restoreCellContent(doc: HwpDocument, section: number, para: numb
               continue;
             }
           }
-          if (data?.controls[0]?.fieldType === 'HYPERLINK' && controls.length > 0 && data.controls.length === controls.length * 2 && controls.every(c => c.type === 'Field')) {
+          if ((data?.controls[0]?.fieldType === 'HYPERLINK' || data?.controls[0]?.referenceCode) && controls.length > 0 && data.controls.length === controls.length * 2 && controls.every(c => c.type === 'Field')) {
             const linked = cellUrlHtml(content, doc.getTextInCellByPath(section, para, json, 0, 0xffffffff), data.controls);
             if (linked) {
               parts.push(annotate(scriptFonts(linked, path, paragraphKey), p, paragraphKey));

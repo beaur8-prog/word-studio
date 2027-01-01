@@ -153,7 +153,10 @@ function absoluteLine(tag: string, props: Record<string, any>, shape?: LeadingRe
   if (!(value > 0 && value <= 30000) || tag.includes('data-word-line-rule=')) return tag;
   // A last-line ink pitch is for painting. It must never replace the
   // editable minimum, even when one run is taller than the floor.
-  return cssStyle(tag, 'line-height:' + value / 20 + 'pt;').replace(/>$/,
+  // Leave an exact whole-pixel strut in native units. The HTML paste
+  // path reads the final pixel rule for terminal paragraphs in cells.
+  const pitch = fixed && value % 15 === 0 ? value / 15 + 'px' : value / 20 + 'pt';
+  return cssStyle(tag, 'line-height:' + pitch + ';').replace(/>$/,
     ' data-word-line-rule="' + (fixed ? 'exact' : 'atLeast') + '" data-word-line="' + value / 20 + 'pt">');
 }
 
@@ -3956,9 +3959,9 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
           if (field?.fieldId) {
             const entries = equationMetadata().get(wrapKey)!.controls;
             const end = entries[entries.indexOf(field) + 1];
-            if(field.referenceName && end?.kind==='fieldEnd' && end.fieldId===field.fieldId && end.offset>pos && end.offset<=textLength){
+            if(field.fieldType === 'CROSSREF' && field.referenceCode && end?.kind==='fieldEnd' && end.fieldId===field.fieldId && end.offset>pos && end.offset<=textLength){
               const display=doc.getTextRange(section,para,pos,end.offset-pos);
-              const reference=parseReference('PAGEREF '+field.referenceName+' \\h');
+              const reference=parseReference(field.referenceCode);
               if(reference && /^\d{1,8}$/.test(display)){
                 appendInline('<span data-word-reference="'+escape(reference.code)+'">'+display+'</span>');
                 cursor=end.offset;
@@ -3971,7 +3974,9 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
               const target = hancomLinkTarget(url, field.fieldArgument);
               if (target && !/<(?:a|img|br|svg)\b/i.test(label) &&
                   entities(label.replace(/<[^>]*>/g, '')) === url) {
-                appendInline(`<a href="${escape(target)}">${label}</a>`);
+                appendInline(field.referenceCode && url.length <= 8000 ?
+                  '<span data-word-reference="' + escape(field.referenceCode) + '">' + label + '</span>' :
+                  `<a href="${escape(target)}">${label}</a>`);
                 cursor = end.offset;
                 continue;
               }

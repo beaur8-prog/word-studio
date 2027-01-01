@@ -72,14 +72,4 @@ export function restoreHancomReferences(root:HTMLElement) {
     row.dataset.wordToc=toc;
     anchor?.remove();
   }
-  for (const link of root.querySelectorAll<HTMLAnchorElement>('a[href^="#WS"]')){
-    const name=link.getAttribute('href')!.slice(1);
-    if(!targets.has(name) || link.closest('[data-word-toc]') || targets.get(name)!==link.textContent ||
-      link.querySelector('img,br,[data-word-reference],[data-docx-bookmark]'))continue;
-    const span=document.createElement('span');
-    span.dataset.wordReference='REF '+name+' \\h';
-    span.textContent=link.textContent;
-    span.style.cssText=link.querySelector<HTMLElement>('span[style]')?.style.cssText||'';
-    link.replaceWith(span);
-  }
 }
