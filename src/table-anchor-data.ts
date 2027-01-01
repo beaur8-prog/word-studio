@@ -61,7 +61,7 @@ export function hwpKeptTablePage(value: unknown) {
 export const hwpInlineTableBottomAttribute = 'data-hwp-inline-table-bottom';
 export function hwpInlineTableBottom(value: unknown) {
   const margin = hwpInlineTableTop(value);
-  return margin !== undefined && margin < 283 ? margin : undefined;
+  return margin !== undefined && margin !== 283 ? margin : undefined;
 }
 
 export const hwpInlineTableTopAttribute = 'data-hwp-inline-table-top';

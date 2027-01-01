@@ -945,6 +945,16 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
     const sheets = [...layout.element.querySelectorAll<HTMLElement>('.print-page')], pages: string[] = [];
     logicalTables.measure(layout.element);
     splitGaps = measuredSplitTableGaps(layout.element);
+    // A nested grid with no explicit row height can grow when the export
+    // tree loses its print-only border and end-of-cell rules. Measure each
+    // intact container before detaching the sheets. Content still sets the
+    // minimum after the user changes it.
+    const measuredContainers = [...layout.element.querySelectorAll<HTMLTableRowElement>(
+      '.print-content table[data-hwp-inline-table-top] > tbody > tr:has(> td > table)',
+    )].filter(row => !row.style.height && row.dataset.rowSplit !== 'allow' &&
+      !row.closest('[data-print-continued-inside-row],[data-hwp-row-continued],[data-hwp-table-continuation]'))
+      .map(row => ({ row, height: row.getBoundingClientRect().height }));
+    for (const {row, height} of measuredContainers) if (height > 0) row.dataset.exportHeight = String(height);
     for (const [index, sheet] of sheets.entries()) {
       const head = index && measuredNativePageHead(sheets[index - 1], sheet);
       if (head) pageHeads.push(head);
@@ -1021,6 +1031,10 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
     if (projectedPicture) warnings.push('일부 떠 있는 그림은 원래 기준점과 인쇄 위치가 달라 용지 기준 좌표로 저장합니다. 문단을 옮길 때 그림 위치를 확인하세요.');
     root.innerHTML = pages.join('');
     logicalTables.restore(root, warnings);
+    for (const row of root.querySelectorAll<HTMLElement>('tr[data-export-height]')) {
+      if (!row.style.height) row.style.height = row.dataset.exportHeight + 'px';
+      delete row.dataset.exportHeight;
+    }
     markContents(root);
     root.querySelectorAll('[data-flow-widget]').forEach(widget => widget.remove());
     unwrapHwpCellPrefixes(root);

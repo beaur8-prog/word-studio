@@ -63,7 +63,7 @@ function flowAnchor(raw?:string) {
 }
 
 type Grid = { rows: string[][]; allow: boolean; nested: boolean; repeat: boolean; flowing: boolean;
-  left: number; bottom: number; anchored: boolean; skip: boolean };
+  left: number; bottom: number; anchored: boolean; skip: boolean; inlineInsets: boolean };
 function tables(html: string) {
   const grids: Grid[] = [], stack: Grid[] = [];
   for (const [tag] of html.matchAll(/<\/?table\b[^>]*>|<t(?:h|d|r)\b[^>]*>/gi)) {
@@ -77,6 +77,9 @@ function tables(html: string) {
       const anchor=flowAnchor(raw&&entities(raw));
       const grid: Grid = { rows: [], allow: false, nested: stack.length > 0, repeat: false, flowing: false,
         anchored: !!anchor,
+        inlineInsets: !raw && !/data-hwp-(?:table-continuation|centered-borders|native-grid)/.test(tag) &&
+          (stack.length > 0 || /data-hwp-inline-table-(?:top|bottom)=/.test(tag)) &&
+          /margin-bottom:\s*[\d.]+px/.test(tag),
         left: anchor?Math.round(anchor.x*75):pixels('margin-left'), bottom: anchor?Math.round(anchor.bottom*75):pixels('margin-bottom'),
         skip: (!!raw&&!anchor) || /data-hwp-(?:inline-table|table-continuation|centered-borders|native-grid)/.test(tag) };
       grids.push(grid); stack.push(grid);
@@ -116,29 +119,62 @@ export function planTableDesigns(html: string) {
       if ((size += file.originalSize) > documentLimits.documentInflatedBytes) throw Error('표 서식 데이터가 너무 큽니다.');
       return true;
     } });
-    const header = strFromU8(files['Contents/header.xml']);
+    let header = strFromU8(files['Contents/header.xml']);
+    // Paste supplies a synthetic paragraph with a 20px indent and 160%
+    // leading. A body or nested inline grid already includes those distances
+    // in its measured margins. Give its empty carrier a separate paragraph
+    // format, without changing Normal or any user-authored paragraph.
+    const plain = /<hh:paraPr\b[^>]*\bid="0"[^>]*>[\s\S]*?<\/hh:paraPr>/.exec(header)?.[0];
+    const shapeCount = Number(/<hh:paraProperties\b[^>]*\bitemCnt="(\d+)"/.exec(header)?.[1]);
+    const addedCarriers: string[] = [];
+    const carrierIds = new Map<number,number>();
+    function inlineCarrier(leading: number) {
+      const existing = carrierIds.get(leading);
+      if (existing !== undefined) return existing;
+      const id = shapeCount + addedCarriers.length;
+      if (!plain || !(shapeCount > 0 && id < 65535) || !/<hh:lineSpacing\b[^>]*\btype="PERCENT"/.test(plain)) return;
+      const spacing = leading > 0 ? { type:'BETWEEN_LINES', value:leading } : { type:'PERCENT', value:100 };
+      addedCarriers.push(plain.replace(/^<hh:paraPr\b[^>]*>/, tag => attrs(tag, { id }))
+        .replace(/<hh:lineSpacing\b[^>]*>/g, tag => attrs(tag, spacing)));
+      carrierIds.set(leading, id);
+      return id;
+    }
     const fills = new Map<number, string>();
     for (const [item] of header.matchAll(/<hh:borderFill\b[^>]*>[\s\S]*?<\/hh:borderFill>/g))
       fills.set(number(item, 'id'), item);
     const known = new Map<string, number>(), added: string[] = [];
     let mismatched = false, sharedPen = false, next = 0;
-    const stack: { plan: Grid; row: number; cell: number }[] = [];
+    type Tag = { offset: number; value: string };
+    type Frame = { plan: Grid; row: number; cell: number; carrier?: Tag; margin?: Tag };
+    const stack: Frame[] = [];
     let host: number | undefined;
     for (const path of Object.keys(files).filter(name => /^Contents\/section\d+\.xml$/.test(name)).sort((a,b) => a.localeCompare(b, 'en', {numeric:true}))) {
       const xml = strFromU8(files[path]);
       if (!xml.includes('<hp:tbl ')) continue;
       const edits = new Map<number, string>();
+      const parents: Tag[] = [];
       let depth = 0;
       for (const m of xml.matchAll(/<\/?hp:(?:tbl|tr|p)\b[^>]*>|<hp:(?:tc|pos|outMargin)\b[^>]*>/g)) {
         const tag = m[0];
-        if (tag.startsWith('<hp:p ')) { if (depth++ === 0) host = m.index; continue; }
-        if (tag === '</hp:p>') { depth--; continue; }
+        if (tag.startsWith('<hp:p ')) {
+          parents.push({offset:m.index!,value:tag});
+          if (depth++ === 0) host = m.index;
+          continue;
+        }
+        if (tag === '</hp:p>') { parents.pop(); depth--; continue; }
         if (tag.startsWith('<hp:tbl ')) {
           const plan = plans[next++];
           if (!plan || plan.rows.length !== number(tag, 'rowCnt') || plan.nested !== !!stack.length) {
             mismatched = true; break;
           }
-          stack.push({ plan, row: -1, cell: 0 });
+          const frame: Frame = { plan, row:-1, cell:0 };
+          stack.push(frame);
+          const parent = parents.at(-1);
+          if (plan.inlineInsets && !plan.flowing && parent &&
+              [0,1].includes(number(parent.value,'paraPrIDRef')) &&
+              /^<hp:run\b[^>]*>\s*$/.test(xml.slice(parent.offset + parent.value.length, m.index!))) {
+            frame.carrier = parent;
+          }
           if (plan.flowing) {
             edits.set(m.index!, attrs(tag, { pageBreak: plan.allow ? 'CELL' : 'TABLE',
               repeatHeader: Number(plan.repeat), textWrap: 'TOP_AND_BOTTOM' }));
@@ -156,9 +192,31 @@ export function planTableDesigns(html: string) {
         const current = stack.at(-1);
         if (!current) continue;
         const { plan, row } = current;
-        if (tag === '</hp:tbl>') { stack.pop(); if (row + 1 !== plan.rows.length) mismatched = true; }
+        if (tag === '</hp:tbl>') {
+          stack.pop();
+          if (row + 1 !== plan.rows.length) mismatched = true;
+          if (current.carrier && current.margin &&
+              /^<\/hp:run>\s*<\/hp:p>/.test(xml.slice(m.index!+tag.length,m.index!+tag.length+64))) {
+            // The printed gap also includes the line leading of an inline
+            // control. Preserve authored outer margins as separate properties.
+            const bottom = plan.nested ? plan.bottom : number(current.margin.value, 'bottom');
+            const paraPrIDRef = inlineCarrier(Math.max(0, plan.bottom - bottom));
+            if (paraPrIDRef !== undefined) {
+              edits.set(current.carrier.offset, attrs(current.carrier.value, { paraPrIDRef }));
+              edits.set(current.margin.offset, attrs(current.margin.value, {
+                left:plan.left, right:0, top:plan.nested ? 0 : number(current.margin.value,'top'), bottom,
+              }));
+            }
+          }
+        }
         else if (tag.startsWith('<hp:tr')) { current.row++; current.cell = 0; }
         else if (tag === '</hp:tr>') { if (plan.rows[row]?.length !== current.cell) mismatched = true; }
+        else if (row < 0 && current.carrier && tag.startsWith('<hp:pos ')) {
+          if (!/\btreatAsChar="1"/.test(tag)) current.carrier = undefined;
+        }
+        else if (row < 0 && current.carrier && tag.startsWith('<hp:outMargin ')) {
+          current.margin = {offset:m.index!, value:tag};
+        }
         else if (row < 0 && plan.flowing && tag.startsWith('<hp:pos '))
           edits.set(m.index!, attrs(tag, { treatAsChar: 0, flowWithText: 1, allowOverlap: 0, horzRelTo: 'COLUMN',
             vertRelTo: 'PARA', horzAlign: 'LEFT', vertAlign: 'TOP', horzOffset: plan.left, vertOffset: 0 }));
@@ -191,9 +249,12 @@ export function planTableDesigns(html: string) {
       return doc;
     }
     if (sharedPen) warnings.push('한글은 한 셀의 두 대각선이 한 가지 색과 굵기를 공유합니다.');
-    if (added.length) files['Contents/header.xml'] = strToU8(header.replace(/(<hh:borderFills\b[^>]*\bitemCnt=")\d+"/,
-      (_, start) => start + (fills.size + added.length) + '"').replace('</hh:borderFills>', () => added.join('') + '</hh:borderFills>'));
-    if (!added.length && !plans.some(plan => plan.flowing)) return doc;
+    if (addedCarriers.length) header = header.replace(/(<hh:paraProperties\b[^>]*\bitemCnt=")\d+"/,
+      (_, start) => start + (shapeCount + addedCarriers.length) + '"').replace('</hh:paraProperties>', () => addedCarriers.join('') + '</hh:paraProperties>');
+    if (added.length) header = header.replace(/(<hh:borderFills\b[^>]*\bitemCnt=")\d+"/,
+      (_, start) => start + (fills.size + added.length) + '"').replace('</hh:borderFills>', () => added.join('') + '</hh:borderFills>');
+    if (added.length || addedCarriers.length) files['Contents/header.xml'] = strToU8(header);
+    if (!added.length && !addedCarriers.length && !plans.some(plan => plan.flowing)) return doc;
     return new Core(zipSync(files, { level: 1 }));
   };
 }

@@ -1655,7 +1655,11 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
       const path = JSON.stringify([{ controlIndex: control, cellIndex: cell.index, cellParaIndex: 0 }]);
       if (doc.getTextInCellByPath(section, para, path, 0, 0xffffffff) !== '') return false;
       const metrics = JSON.parse(doc.getParagraphLineMetrics(section, para, path));
-      return metrics.stored === true && metrics.controlCount === 1 && metrics.lines.length === 1 &&
+      // The serialized HWPX may omit cached line segments. The one
+      // textless paragraph still owns exactly one inline control. A second
+      // authored paragraph or any text, including spaces, rules this out.
+      return (metrics.stored === true && metrics.lines.length === 1 || metrics.stored === false && metrics.lines.length === 0) &&
+        metrics.controlCount === 1 &&
         metrics.tables.length === 1 && metrics.tables[0].inline === true;
     } catch { return false; }
   };
@@ -4189,7 +4193,19 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
             const position = controlPosition(section, para, c.controlIndex);
             const gap = c === pair[1] ? sideBySideAnchor?.right : undefined;
             const left = gap !== undefined && controlPosition(section, para, pair[0].controlIndex);
-            const x = left && position && position.x < left.x + left.w ? left.x + left.w + gap : position?.x;
+            let x = left && position && position.x < left.x + left.w ? left.x + left.w + gap : position?.x;
+            // A nested grid can make an inline cell wider than its declared
+            // grid. The reader keeps the far edge and expands to the left.
+            // Reusing the expanded edge as a new indent on every save would
+            // move the table another pixel left on each round trip.
+            if (gap === undefined && position && paragraphControls.length === 1 && inlineProperties.outerLeft >= 0 &&
+                !properties.marginLeft && !properties.indent && !inlineProperties.horzOffset && controlHtml.indexOf('<table', 1) >= 0) {
+              const inset = px(pd.marginLeft + inlineProperties.outerLeft);
+              const width = px(inlineProperties.tableWidth);
+              if (position.w > width && position.w - width < 4 &&
+                  Math.abs(position.x + position.w - inset - width) <= .12 &&
+                  !doc.getTextRange(section, para, 0, 0xffffffff)) x = inset;
+            }
             if (x !== undefined) controlHtml = controlHtml.replace(/^<table\b[^>]*>/, tag => cssStyle(tag, `margin-left:${Math.round((x - px(pd.marginLeft)) * 100) / 100}px;`));
           } else if (inlineTable && columnCount === 2 && paragraphControls.length === 1 && properties.marginLeft > 0 &&
               !properties.marginRight && !content.trim() && !doc.getTextRange(section, para, 0, 0xffffffff) &&
@@ -4282,33 +4298,18 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
             if (hostOnPriorPage || sourceHostBeforeFloatingTable(doc, section, para, c.controlIndex, pitches, definitions)) tableFollowingHost = tablePiece;
           }
           if (inlineTable && !hasColumns && !inlineProperties.hasCaption &&
-              paragraphControls.every(control => control === c || ['secd','cold','pgnp','head','foot'].includes(control.ctrlId)) &&
+              paragraphControls.every(control => control === c || ['secd','cold','pgnp','head','foot'].includes(control.ctrlId) ||
+                (control.ctrlId === 'gso' && control.props?.TreatAsChar === 0)) &&
               !doc.getTextRange(section, para, 0, 0xffffffff).trim() && !/^<table\b[^>]*\bdata-table-anchor=/.test(controlHtml)) {
             const top = hwpInlineTableTop(inlineProperties.outerTop);
             if (top !== undefined)
               controlHtml = controlHtml.replace(/^<table\b/, `<table ${hwpInlineTableTopAttribute}="${top}"`);
             const bottom = hwpInlineTableBottom(inlineProperties.outerBottom);
-            if (bottom !== undefined) {
-              const dims = JSON.parse(doc.getTableDimensions(section, para, c.controlIndex));
-              let terminal = false;
-              if (!spacesOnObjectLine && top === bottom && inlineProperties.vertRelTo === 'Para' &&
-                  inlineProperties.vertAlign === 'Top' && inlineProperties.vertOffset === 0 &&
-                  paragraphControls.length === 1 && doc.getParagraphLength(section, para) === 0) {
-                const position = controlPosition(section, para, c.controlIndex);
-                const native = JSON.parse(doc.getParagraphLineMetrics(section, para, '[]'));
-                if (position && native.stored && native.lines?.length === 1) {
-                  const paper = JSON.parse(doc.getPageInfo(position.page));
-                  const clearance = Number(paper.footerArea?.y) - position.y - position.h;
-                  // This intact authored line uses its short outer margins
-                  // near the body boundary. The paste default can spill it.
-                  terminal = clearance >= 0 && clearance <= native.lines[0].spacing &&
-                    JSON.parse(doc.getTableCellBboxes(section, para, c.controlIndex))
-                      .every((box: { pageIndex: number }) => box.pageIndex === position.page);
-                }
-              }
-              if ((spacesOnObjectLine || terminal) && dims.rowCount > 1 && dims.colCount > 1)
-                controlHtml = controlHtml.replace(/^<table\b/, `<table ${hwpInlineTableBottomAttribute}="${bottom}"`);
-            }
+            // Preserve the non-default native outer spacing independently
+            // of a paragraph's line leading or its remaining page clearance.
+            // Repeated HWPX saves may legitimately omit cached line segments.
+            if (bottom !== undefined)
+              controlHtml = controlHtml.replace(/^<table\b/, `<table ${hwpInlineTableBottomAttribute}="${bottom}"`);
           }
           if (measureFlow && !hasColumns && !noteStory && controlHtml.startsWith('<table')) {
             const candidate = controlPosition(section, para, c.controlIndex);
