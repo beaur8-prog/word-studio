@@ -15,6 +15,7 @@ import { tallCellBreaks } from './hwp-tall-cell-lines';
 import { horizontalInkFits, insertSourceBreaks, lineOpportunities, sourceLineBoundaries } from './hwp-source-cell-lines';
 import { hwpCircledItem, hwpSingleBodyFace, hwpWrapFingerprint, normalizeHwpWrapText, parseHwpSourceWrap } from './hwp-text-advances';
 import { matchesStoredWrap, missingHwpSerifBodyFace } from './hwp-text-advance-layout';
+import { sourceBodyInkShift } from './hwp-body-end-editor';
 import { measuredHwpInkLines, measuredHwpLineInk, retainedTextBands } from './hwp-line-ink';
 import { imageFloating } from './image-floating';
 import { useWindowsHwpMetrics } from './hwp/layout-platform';
@@ -608,13 +609,15 @@ function restoreHwpBodyLineEnds(paragraph: HTMLParagraphElement, range: Range) {
   const style = getComputedStyle(paragraph);
   const box = paragraph.getBoundingClientRect(), bounds = body.getBoundingClientRect(), page = paper.getBoundingClientRect();
   const hanging = -parseFloat(style.textIndent);
+  const retrySerif = useWindowsHwpMetrics() && /^"?휴먼명조"?,/.test(paragraph.style.fontFamily);
   if (style.textAlign !== 'justify' || style.direction !== 'ltr' || style.writingMode !== 'horizontal-tb' ||
       style.transform !== 'none' || Math.abs(hanging - source.hanging) > .1 ||
       Math.abs(parseFloat(style.marginLeft) - hanging) > .1 || parseFloat(style.marginRight) ||
       Math.abs(box.width + hanging - source.width) > .15 ||
       Math.abs(box.left - hanging - page.left - source.origin.x) > .15 ||
       Math.abs(parseFloat(style.fontSize) - source.size) > .07 ||
-      Math.abs(box.height - lineCount * source.pitch) > .25 ||
+      Math.abs(box.height - lineCount * source.pitch) > .25 &&
+        !(retrySerif && box.height > lineCount * source.pitch && box.height <= lineCount * (source.pitch + 1)) ||
       normalizeHwpWrapText(text).length !== proof.ends.at(-1)) return;
   const cuts = sourceLineBoundaries(paragraph, proof.ends.slice(0, -1));
   if (!cuts) return;
@@ -638,7 +641,7 @@ function restoreHwpBodyLineEnds(paragraph: HTMLParagraphElement, range: Range) {
   // The imported Korean/Latin fallback pair can give an otherwise empty
   // wrapper a taller line box on Windows. Retry with only the original
   // runs contributing height. Every glyph band and neighbour must still fit.
-  if (useWindowsHwpMetrics() && /^"?휴먼명조"?,/.test(paragraph.style.fontFamily)) {
+  if (retrySerif) {
     for (const line of paragraph.children)
       if (line instanceof HTMLSpanElement) line.style.display = 'contents';
     if (fits()) return;
@@ -711,14 +714,17 @@ export function sourceBodyEndBottom(paragraph: HTMLElement, body: HTMLElement): 
   const style = getComputedStyle(paragraph), before = getComputedStyle(previous), scale = documentScale(paragraph);
   const indent = parseFloat(style.textIndent) || 0, room = (bounds.bottom - box.top) / scale;
   if (!(scale > 0) || !(room > 0 && room < policy.base) ||
-      Math.abs(room - source.remainder) > .25 || Math.abs(box.width / scale - Math.min(0, indent) - source.width) > .15 ||
+      Math.abs(room - source.remainder) > 2 || Math.abs(box.width / scale - Math.min(0, indent) - source.width) > .15 ||
       Math.abs(box.top - prior.bottom) > .08 * scale || Math.abs(box.height / scale - policy.base) > .1 ||
       [style, before].some(css => css.transform !== 'none' || css.backgroundColor !== 'rgba(0, 0, 0, 0)' ||
         css.textShadow !== 'none' || parseFloat(css.borderTopWidth) || parseFloat(css.borderBottomWidth))) return;
   const limit = policy.maxFont ?? policy.font;
   const ink = measuredHwpLineInk(paragraph, scale, limit), precedingInk = measuredHwpLineInk(previous, scale, limit);
   if (!ink || !precedingInk) return;
-  const delta = box.top + source.baseline * scale - ink.baseline;
+  const shift = sourceBodyInkShift(paragraph, previous, source, room,
+    (ink.baseline - box.top) / scale, (ink.bottom - box.top) / scale);
+  if (shift === undefined) return;
+  const delta = shift * scale;
   const top = ink.top + delta, bottom = ink.bottom + delta;
   // The outline measurement already includes a sample pixel safety margin.
   // Require both pieces of real ink to stay clear of each other and the body.

@@ -324,3 +324,40 @@ test('HWP top-aligned lines keep the same ink descent when split into runs', asy
     expect(decorated).toBe(height);
   }
 });
+
+test('a fallback descender may absorb page rounding only with two unchanged consecutive lines', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { sourceBodyInkShift } = await import('/src/hwp-body-end-editor.ts');
+    const { hwpWrapFingerprint } = await import('/src/hwp-text-advances.ts');
+    const body = document.body.appendChild(document.createElement('div'));
+    body.style.cssText = 'position:fixed;left:20px;top:30px;width:480px';
+    try {
+      const [first, last] = ['원본 문서에서 바로 앞에 표시된 문단입니다.', '이 단락은 같은 페이지의 마지막 줄입니다.'].map((text, i) => {
+        const p = body.appendChild(document.createElement('p'));
+        p.style.cssText = 'text-align:justify;font-size:20px;line-height:31px;margin:0 0 0 25px;text-indent:-25px';
+        p.textContent = text;
+        p.dataset.hwpSourceWrap = JSON.stringify({
+          fingerprint: hwpWrapFingerprint(text), ends: [text.replace(/ /g, '').length],
+          authoredNativeLine: { origin: { page: 5, x: 20, y: 750 + 31 * i },
+            width: 480, hanging: 25, size: 20, pitch: 31, ascent: 17, top: 700 + 31 * i, typography: hwpWrapFingerprint(text) }
+        });
+        return p;
+      });
+      const source = { baseline: 17, remainder: 20.2, width: 480,
+        fingerprint: hwpWrapFingerprint(last.textContent!), preceding: hwpWrapFingerprint(first.textContent!) };
+      const shift = (room = 19.1) => sourceBodyInkShift(last, first, source, room, 15.5, 19.97);
+      const fits = shift(), changedRoom = shift(16.5), largerRoom = shift(21.5);
+      first.style.fontSize = '17px';
+      const reflow = shift();
+      first.style.fontSize = '20px';
+      const foreign = JSON.parse(first.dataset.hwpSourceWrap!);
+      foreign.authoredNativeLine.origin.page--;
+      first.dataset.hwpSourceWrap = JSON.stringify(foreign);
+      return { fits, changedRoom, largerRoom, reflow, foreign: shift() };
+    } finally { body.remove(); }
+  });
+  expect(result.fits).toBeLessThan(0);
+  expect(result.fits! + 19.97).toBeLessThanOrEqual(19.1);
+  expect([result.changedRoom, result.largerRoom, result.reflow, result.foreign]).toEqual(Array(4).fill(undefined));
+});

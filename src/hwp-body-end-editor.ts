@@ -1,4 +1,4 @@
-import { parseHwpBodyLine } from './hwp-body-line';
+import { parseHwpBodyLine, type HwpTerminalLineFit } from './hwp-body-line';
 import { measuredHwpInkLines, measuredHwpLineInk } from './hwp-line-ink';
 import { hwpWrapFingerprint, normalizeHwpWrapText, parseHwpSourceWrap } from './hwp-text-advances';
 
@@ -125,6 +125,35 @@ function provenInk(paragraph: HTMLParagraphElement, clone: HTMLParagraphElement,
   return ink && { top: ink.top - box.top, bottom: ink.bottom - box.top, baseline: ink.baseline - box.top };
 }
 
+/** A substitute face can descend further below its baseline, even when
+ * the native cut is explicit. Require both adjacent source lines to agree
+ * on the pitch and the physical text area before absorbing rounding at
+ * the foot of the page. The callers check both actual ink boundaries. */
+export function sourceBodyInkShift(paragraph: HTMLElement, previous: HTMLElement, source: HwpTerminalLineFit,
+  room: number, baseline: number, bottom: number) {
+  const delta = source.baseline - baseline;
+  if (Math.abs(room - source.remainder) <= .25 && bottom + delta <= room) return delta;
+  const a = parseHwpSourceWrap(previous.dataset.hwpSourceWrap), b = parseHwpSourceWrap(paragraph.dataset.hwpSourceWrap);
+  const first = a?.authoredNativeLine, last = b?.authoredNativeLine;
+  if (!first || !last || a?.fingerprint !== source.preceding || b?.fingerprint !== source.fingerprint ||
+      first.origin.page !== last.origin.page || Math.abs(first.origin.x - last.origin.x) > .1 ||
+      Math.abs(last.origin.y - first.origin.y - first.pitch) > .15 || Math.abs(last.top - first.top - first.pitch) > .1 ||
+      Math.abs(last.ascent - source.baseline) > .1 || Math.abs(last.width - source.width) > .15 ||
+      Math.abs(first.width - last.width) > .15 || Math.abs(first.pitch - last.pitch) > .1 ||
+      Math.abs(last.size - first.size) > .08 || Math.abs(last.size - source.remainder) > .5 ||
+      !(room < source.remainder && source.remainder - room < Math.min(2, last.size / 12) && bottom > room)) return;
+  for (const [p, line] of [[previous, first], [paragraph, last]] as const) {
+    const css = getComputedStyle(p);
+    if (Math.abs(parseFloat(css.textIndent) + line.hanging) > .1 ||
+        Math.abs(parseFloat(css.marginLeft) - line.hanging) > .1 || parseFloat(css.marginRight) ||
+        Math.abs(parseFloat(css.width) + line.hanging - line.width) > .15 ||
+        Math.abs(parseFloat(css.fontSize) - line.size) > .07 || css.textAlign !== 'justify') return;
+  }
+  // The outline measurement already contains antialiasing allowance.
+  const fit = room - bottom - 1 / 16;
+  if (Math.abs(fit - delta) <= last.size / 6) return fit;
+}
+
 /** The pager provides the natural room after removing old view-only gaps.
  * Probe the same laid-out runs outside ProseMirror before admitting paint
  * on a sheet where the full paragraph box would not fit. */
@@ -137,7 +166,7 @@ export function editorSourceBodyEnd(
   const policy = parseHwpBodyLine(paragraph.dataset.hwpBodyLine), source = policy?.bodyEndFit;
   if (!policy || !source || paragraph.dataset.hwpBodyLayout !== 'mixed-top' || !(scale > 0) || previous === paragraph ||
       paragraph.parentElement !== previous.parentElement || !(room > 0 && room < policy.base) ||
-      Math.abs(room - source.remainder) > .25 || !ordinaryLine(paragraph) || !ordinaryLine(previous) ||
+      Math.abs(room - source.remainder) > 2 || !ordinaryLine(paragraph) || !ordinaryLine(previous) ||
       hwpWrapFingerprint(paragraph.textContent ?? '') !== source.fingerprint ||
       hwpWrapFingerprint(previous.textContent ?? '') !== source.preceding) return;
   let sibling = paragraph.previousElementSibling;
@@ -158,7 +187,8 @@ export function editorSourceBodyEnd(
     const limit = policy.maxFont ?? policy.font;
     const preceding = provenInk(previous, pre, scale, limit), ink = provenInk(paragraph, tail, scale, limit);
     if (!preceding || !ink) return;
-    const shift = source.baseline - ink.baseline;
+    const shift = sourceBodyInkShift(paragraph, previous, source, room, ink.baseline, ink.bottom);
+    if (shift === undefined) return;
     const bottom = ink.bottom + shift, gap = prior.height / scale - preceding.bottom + ink.top + shift;
     if (shift < -.05 && shift >= -4 && bottom <= room && gap >= .5)
       return { bottom, style: `${inkOffset}:${shift}px` };
