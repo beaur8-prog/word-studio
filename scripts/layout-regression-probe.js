@@ -259,6 +259,8 @@ export async function measureDocument(file,options,{native=exportEditableHwp,wor
   // All return trips fork from the same *measured* first DOCX. A failure
   // in one writer must not erase good stages or silently change that input.
   const formats=isHancom ? ['docx', ...(options.roundTrip ? options.formats : [])] : options.formats;
+  const measuredPages = new WeakMap();
+  if(!isHancom)measuredPages.set(initial,source.sheets.length);
   let firstWord;
   for(const format of formats){
     const wordOnly=format==='docx';
@@ -269,7 +271,7 @@ export async function measureDocument(file,options,{native=exportEditableHwp,wor
       let stage=format+'-'+pass;
       try{
         if(!wordOnly){
-          const exported=await native(doc,format);
+          const exported=await native(doc,format,undefined,undefined,{document:doc,pages:measuredPages.get(doc)});
           const reopened=await hancom(new File([exported.blob],'output.'+format),signal);
           record(stage,reopened.signature,await hash(exported.blob),exported.warnings.length+reopened.warnings,firstNative,reopened.doc);
           firstNative??=reopened.signature;
@@ -280,6 +282,7 @@ export async function measureDocument(file,options,{native=exportEditableHwp,wor
         const opened=await readLocalDocument(new File([blob],'output.docx'),signal);
         doc=opened.document;
         const signature=await studio(doc);
+        measuredPages.set(doc,signature.sheets.length);
         record(stage,signature,await hash(blob),opened.warnings.length,firstDocx,doc);
         firstDocx??=signature;
         if(wordOnly)firstWord??=doc;

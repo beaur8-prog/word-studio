@@ -327,7 +327,7 @@ test('DOCX to Hancom bridge preserves heading appearance, image, merged cells, r
 });
 
 if (process.env.HWP_EDITING_PUBLIC_SAMPLES === '1') {
-  test('public sample editing previews disclose real Word pagination and retain tables and images', async ({ page }, testInfo) => {
+  test('public sample editing previews disclose Word Studio print pagination and retain tables and images', async ({ page }, testInfo) => {
     test.setTimeout(240000);
     await page.goto('/');
     const reports: any[] = [];
@@ -340,7 +340,7 @@ if (process.env.HWP_EDITING_PUBLIC_SAMPLES === '1') {
       await page.getByRole('button', { name: '파일', exact: true }).click();
       const panel = page.getByRole('region', { name: '한글 편집 변환 안내' });
       await panel.locator('summary').click();
-      await expect(panel).toContainText(/원본 보기 \d+쪽 → Word 인쇄 \d+쪽/);
+      await expect(panel).toContainText(/원본 보기 \d+쪽 → Word Studio 인쇄 \d+쪽/);
       const notice = await panel.innerText();
       await page.screenshot({ path: testInfo.outputPath(name + '.conversion.png') });
       await page.getByRole('button', { name: '← 문서로 돌아가기' }).click();

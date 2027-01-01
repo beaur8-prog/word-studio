@@ -938,12 +938,28 @@ function canHideFirstStories(page: PageSettings) {
   return blank(page.firstHeaderHtml) && blank(page.firstFooterHtml);
 }
 
-export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hwpx', onProgress?: HwpProgressReporter, signal?: AbortSignal) {
+// The native writer assembles editable paragraphs and row fragments.
+// Its temporary layout can paginate differently from the Studio print
+// surface (especially in tall cells). Only the latter is a user baseline.
+export async function measuredPages(doc: StudioDocument, signal?: AbortSignal, onProgress?: HwpProgressReporter,
+    source = generateHTML(doc.content, editorExtensions)) {
+  signal?.throwIfAborted();
+  const print = await createPrintLayout(source, doc.page, onProgress, signal,
+    { ...wordLayoutOptions(doc), interactive: !!signal || !!onProgress, nativeDesktop: !!window.wordDesktop });
+  try { return print.pages; } finally { print.dispose(); }
+}
+
+export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hwpx', onProgress?: HwpProgressReporter,
+    signal?: AbortSignal, measuredInput?: { document: StudioDocument; pages: number }) {
   signal?.throwIfAborted();
   if (onProgress) { onProgress({ label: '저장할 본문과 서식을 준비하는 중…' }); await paintHwpProgress(); }
   const root = document.createElement('div');
   const source = generateHTML(doc.content, editorExtensions);
   checkHwpHtmlSize(hwpHtmlBytes(source));
+  // The regression probe already measured this immutable reopened model.
+  const wordPages = measuredInput?.document === doc && Number.isSafeInteger(measuredInput.pages) && measuredInput.pages > 0
+    ? measuredInput.pages : await measuredPages(doc, signal, onProgress, source);
+  signal?.throwIfAborted();
   root.innerHTML = sanitizeImportedHtml(source).html;
   const warnings: string[] = [];
   if (doc.wordTrackRevisions || root.querySelector('[data-word-insertion],[data-word-deletion],[data-word-inserted-break]')) {
@@ -984,7 +1000,7 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
     ...(source.includes('data-hwp-column-lines=') ? wordLayoutOptions(doc) : {language:wordContentLanguage(doc.wordDefaultLanguage)}), interactive: !!onProgress });
   let rendered: Awaited<ReturnType<typeof renderedBody>>, exportPage = doc.page;
   const checkpoint = onProgress || signal ? layoutCheckpoint(() => signal?.throwIfAborted()) : undefined;
-  const wordPages = layout.pages;
+  const planPages = layout.pages;
   const tableLeads: NonNullable<ReturnType<typeof measuredTableLead>>[] = [];
   const continuations: TablePlacement[] = [];
   const rasterTablePairs: RasterTablePair[] = [];
@@ -1045,17 +1061,17 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
       const content = sheet.querySelector('.print-content');
       if (!index && content) paperHeaderTable = measuredPaperHeaderTable(content, sheet);
       if (content) standalonePictures.push(...measuredStandalonePictureSources(content, paper));
-      const lead = content && index + 1 < wordPages ? measuredTableLead(content,index) : undefined;
+      const lead = content && index + 1 < planPages ? measuredTableLead(content,index) : undefined;
       if (lead) tableLeads.push(lead);
       const placement = content && measuredContinuationPlacement(content, sheet, index);
       if (placement) continuations.push(placement);
       const rasterPair = content && measuredRasterTablePair(content,paper);
       if (rasterPair) rasterTablePairs.push(rasterPair);
-      const emptyFonts = content && index+1 < wordPages ? measuredTerminalEmptyFonts(content,index) : undefined;
+      const emptyFonts = content && index+1 < planPages ? measuredTerminalEmptyFonts(content,index) : undefined;
       if (emptyFonts) terminalEmptyFonts.push(emptyFonts);
-      const terminalBreak = content && index+1 < wordPages ? measuredTerminalPageBreak(content,index) : undefined;
+      const terminalBreak = content && index+1 < planPages ? measuredTerminalPageBreak(content,index) : undefined;
       if (terminalBreak) terminalPageBreaks.push(terminalBreak);
-      const wrap = content && !terminalBreak && index+1 < wordPages ? measuredAuthoredTerminalWrap(content, index) : undefined;
+      const wrap = content && !terminalBreak && index+1 < planPages ? measuredAuthoredTerminalWrap(content, index) : undefined;
       if (wrap) authoredTerminalWraps.push(wrap);
       if (content) authoredSingleLines.push(...measuredAuthoredSingleLines(content, index));
       if (content) emptyTableRows.push(...measuredEmptyTableRows(content));
@@ -1175,8 +1191,8 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
   signal?.addEventListener('abort', stop, { once: true });
   try {
     const result = await session.export(rendered.html, exportPage, format, onProgress, rendered.boxes,
-      { pages: wordPages, flowLines, splitGaps, tableLeads, continuations, paperHeaderTable, rasterTablePairs, terminalEmptyFonts, terminalPageBreaks, authoredTerminalWraps, authoredSingleLines, pageHeads, authoredTableFragments, emptyTableRows, emptyParagraphs: rendered.emptyParagraphs });
-    warnings.push(`쪽 수 비교: Word 인쇄 ${wordPages}쪽 → ${format.toUpperCase()} 원본 보기 ${result.pages}쪽.` + (wordPages !== result.pages ? ' 쪽 배치가 달라졌습니다. 정확한 쪽 참조가 필요한 문서는 원본과 대조하세요.' : ' 쪽 수가 같아도 세부 배치는 다를 수 있습니다.'));
+      { pages: planPages, flowLines, splitGaps, tableLeads, continuations, paperHeaderTable, rasterTablePairs, terminalEmptyFonts, terminalPageBreaks, authoredTerminalWraps, authoredSingleLines, pageHeads, authoredTableFragments, emptyTableRows, emptyParagraphs: rendered.emptyParagraphs });
+    warnings.push(`쪽 수 비교: Word Studio 인쇄 ${wordPages}쪽 → ${format.toUpperCase()} 원본 보기 ${result.pages}쪽.` + (wordPages !== result.pages ? ' 쪽 배치가 달라졌습니다. 정확한 쪽 참조가 필요한 문서는 원본과 대조하세요.' : ' 쪽 수가 같아도 세부 배치는 다를 수 있습니다.'));
     return { wordPages, outputPages: result.pages, blob: new Blob([new Uint8Array(result.bytes)], { type: format === 'hwp' ? 'application/x-hwp' : 'application/vnd.hancom.hwpx' }), warnings: [...new Set([...warnings, ...result.warnings])] };
   } finally { signal?.removeEventListener('abort', stop); session.close(); }
 }

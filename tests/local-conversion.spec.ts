@@ -26,6 +26,8 @@ test('both native exports are separate copies, including after a cancelled dialo
     const dialog = page.getByRole('dialog', { name: format.toUpperCase() + '로 내보내기' });
     const confirm = dialog.getByRole('button', { name: format.toUpperCase() + ' 파일 저장' });
     await expect(confirm).toBeEnabled({ timeout: 12000 });
+    await expect(dialog.locator('strong')).toContainText('Word Studio 인쇄 1쪽');
+    await expect(dialog.getByText(/^쪽 수 비교:/)).toContainText('Word Studio 인쇄 1쪽');
     if (format === 'hwpx') { await confirm.click(); await expect(confirm).toBeEnabled(); }
     await confirm.click();
     await expect(dialog).toHaveCount(0);

@@ -4,6 +4,7 @@ const { _electron: electron, expect } = require('@playwright/test');
 const fs = require('node:fs/promises');
 const { createHash } = require('node:crypto');
 const path = require('node:path');
+const { openHancomReview } = require('../native-hangul-review.cjs');
 const os = require('node:os');
 const { pathToFileURL } = require('node:url');
 
@@ -154,9 +155,9 @@ async function saveHangulFile(app, page, item, directory, Core, phase) {
       ];
       let previous = '';
       const observer = new MutationObserver(() => {
-        const section = document.querySelector('.hwp-progress-panel strong');
+        const section = document.querySelector('.hwp-progress-panel strong,.conversion-dialog[open] [role=status] p');
         const toast = document.querySelector('.toast span')?.textContent ?? '';
-        const review = !!document.querySelector('.hwp-conversion-dialog[open]');
+        const review = !!document.querySelector('.hwp-conversion-dialog[open],.conversion-dialog[open] section strong');
         const failure = /저장 실패/.test(toast) ? /시간이 초과/.test(toast) ? 'timeout' : 'other' : '';
         const step = groups.find(([, pattern]) => pattern.test(section?.textContent || ''))?.[0] ?? (section ? 'progress' : 'idle');
         const key = [step, review, failure].join('|');
@@ -172,38 +173,27 @@ async function saveHangulFile(app, page, item, directory, Core, phase) {
     const output = path.join(directory, item.id + '-actual.' + format);
     phase('native-' + format + '-command');
     const started = Date.now();
-    await app.evaluate(({ dialog, Menu }, { output, format }) => {
-      dialog.showSaveDialog = async () => ({ canceled: false, filePath: output });
-      const file = Menu.getApplicationMenu().items.find(item => item.label === 'File');
-      const command = file?.submenu?.items.find(item => item.label === 'Export Hangul Document (' + format.toUpperCase() + ')…');
-      if (!command) throw new Error('Native Hangul command unavailable');
-      setTimeout(() => command.click(), 0);
-    }, { output, format });
-    const review = page.getByRole('dialog', { name: '한글 문서로 내보내기' });
+    await app.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath });
+    }, output);
     phase('native-' + format + '-review');
     const timeout = Number(process.env.WINDOWS_NATIVE_HWP_REVIEW_MS || 240000);
-    const exportError = page.locator('.toast span').filter({ hasText: /^저장 실패:/ });
-    const reviewResult = await Promise.race([
-      review.waitFor({ state: 'visible', timeout }).then(() => 'review'),
-      exportError.waitFor({ state: 'visible', timeout }).then(() => 'error'),
-    ]);
-    if (reviewResult === 'error') {
-      const detail = await exportError.textContent();
-      const reason = /시간이 초과/.test(detail || '') ? 'native-worker-timeout' : 'engine-or-bridge-error';
+    let review;
+    try { review = await openHancomReview(app, page, format, timeout); }
+    catch(error) {
+      const reason = error.message === 'native-worker-timeout' ? error.message : 'engine-or-bridge-error';
       console.log('WINDOWS_NATIVE_HANGUL_REVIEW_ERROR ' + JSON.stringify({id: item.id, format, reason}));
-      throw Error(reason);
+      throw error;
     }
-    const comparison = await review.getByText(/^쪽 수 비교:/).innerText();
-    const pages = comparison.match(/Word 인쇄 (\d+)쪽.*?원본 보기 (\d+)쪽/);
     phase('native-' + format + '-save');
-    await review.getByRole('button', {name: format.toUpperCase() + ' 파일 저장', exact: true}).click({ timeout: 30000 });
-    await review.waitFor({ state: 'hidden', timeout: 90000 });
+    await review.button.click({ timeout: 30000 });
+    await review.dialog.waitFor({ state: 'hidden', timeout: 90000 });
     const bytes = await fs.readFile(output), native = new Core(bytes);
     if (process.env.WINDOWS_NATIVE_HWP_COPY)
       await fs.writeFile(process.env.WINDOWS_NATIVE_HWP_COPY + '.' + format, bytes);
     try {
       const readback = native.pageCount();
-      if (!pages || readback < 1 || readback !== Number(pages[2])) throw new Error('Native Hangul readback disagreed');
+      if (readback < 1 || readback !== review.outputPages) throw new Error('Native Hangul readback disagreed');
       if (process.env.WINDOWS_CHECK_NATIVE_NBSPACE === '1') {
         const source = new Core(await fs.readFile(item.path));
         try {
@@ -229,7 +219,7 @@ async function saveHangulFile(app, page, item, directory, Core, phase) {
       }
       const expected = (process.env.WINDOWS_EXPECT_NATIVE_PAGES || undefined)?.split(',').map(Number);
       console.log('WINDOWS_NATIVE_HANGUL ' + JSON.stringify({ id:item.id, format, bytes:bytes.length,
-        printPages:Number(pages[1]), savedPages:readback, seconds:(Date.now()-started)/1000 }));
+        printPages:review.inputPages, savedPages:readback, seconds:(Date.now()-started)/1000 }));
       if (process.env.WINDOWS_NATIVE_BLANK_SHEET_AUDIT === '1') {
         const original = new Core(await fs.readFile(item.path));
         try {
@@ -499,7 +489,7 @@ async function main() {
         stage = 'convert-editor-view';
         await reader.waitFor({ state: 'hidden', timeout: 360000 });
         const comparison = await page.locator('.document-stack[data-hwp-comparison]').getAttribute('data-hwp-comparison', { timeout: 10000 });
-        const previewEstimate = comparison?.match(/Word 인쇄 (\d+)쪽/);
+        const previewEstimate = comparison?.match(/Word(?: Studio)? 인쇄 (\d+)쪽/);
         console.log('WINDOWS_NATIVE_ESTIMATE ' + item.id + ' ' + (previewEstimate?.[1] ?? 'unavailable'));
         console.log('WINDOWS_NATIVE_CONVERT ' + item.id + ' ' + (Date.now() - conversionStarted));
       }

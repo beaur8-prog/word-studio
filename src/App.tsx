@@ -949,7 +949,7 @@ export default function App({ androidSession }: { androidSession?: AndroidEditor
       report({ label: '편집 화면에 넣을 문서와 서식을 준비하는 중…' }); await paintHwpProgress(); signal?.throwIfAborted();
       const doc = validateDocument(importEditableHwp(source, original.name));
       report({ label: '편집 화면에 문서를 배치하는 중…' }); await paintHwpProgress(); signal?.throwIfAborted();
-      const comparison = `원본 보기 ${source.originalPages}쪽 → Word 인쇄 ${source.editorPages}쪽`;
+      const comparison = `원본 보기 ${source.originalPages}쪽 → Word Studio 인쇄 ${source.editorPages}쪽`;
       if (window.wordDesktop?.openHwpCopy && !unusedStartupDocument(currentRef.current)) {
         const data = new Uint8Array(await original.arrayBuffer());
         signal?.throwIfAborted();

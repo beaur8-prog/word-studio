@@ -5,6 +5,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 const JSZip = require('jszip');
+const { openHancomReview } = require('./native-hangul-review.cjs');
 
 async function main() {
   const root = path.resolve(__dirname, '..');
@@ -57,8 +58,8 @@ async function main() {
     const dialog = page.locator('.conversion-dialog[open]');
     for (const format of ['hwpx','hwp']) {
       const output = path.join(source, 'nested', 'doc.' + format);
-      await menu(format === 'hwpx' ? 'Export Hangul (.hwpx)…' : 'Export Hangul (.hwp)…');
-      const button = dialog.getByRole('button', { name: format.toUpperCase() + ' 파일 저장' });
+      const { button, inputPages, outputPages } = await openHancomReview(app, page, format, 30_000);
+      assert.deepEqual([inputPages, outputPages], [1, 1]);
       await expect(button).toBeEnabled({ timeout: 30_000 });
       if (format === 'hwpx') {
         await choose(null);

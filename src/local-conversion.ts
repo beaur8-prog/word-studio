@@ -1,13 +1,11 @@
 import { ConversionArchive, safeFileStem, type BatchEntry } from './conversion-archive';
 export type { BatchEntry } from './conversion-archive';
-import { generateHTML } from '@tiptap/react';
-import { editorExtensions, parseDocumentHtml } from './extensions';
+import { parseDocumentHtml } from './extensions';
 import { exportDocx, importFile, validateDocument, documentFileLimit } from './document-io';
 import { withoutEditorReflow } from './editor-layout-task';
-import { createPrintLayout } from './print-layout';
-import { wordLayoutOptions } from './word-trailing-spaces';
 import { sanitizeImportedHtml } from './document-html';
-import { exportEditableHwp, importEditableHwp, previewEditableHwp } from './hwp/editing';
+import { exportEditableHwp, importEditableHwp, measuredPages, previewEditableHwp } from './hwp/editing';
+export { measuredPages };
 import { HwpReaderSession } from './hwp/reader';
 import type { HwpProgressReporter } from './hwp/progress';
 import type { StudioDocument } from './types';
@@ -59,12 +57,6 @@ export async function readLocalDocument(file: File, signal: AbortSignal, report?
   return { document: validateDocument(doc), warnings: opened.warnings };
 }
 
-export async function measuredPages(doc: StudioDocument, signal: AbortSignal) {
-  const layout = await createPrintLayout(generateHTML(doc.content, editorExtensions), doc.page, undefined, signal,
-    { ...wordLayoutOptions(doc), interactive: true, nativeDesktop: !!window.wordDesktop });
-  try { return layout.pages; } finally { layout.dispose(); }
-}
-
 export async function prepareHancom(doc: StudioDocument, extension: HancomFormat, signal: AbortSignal,
   report: HwpProgressReporter): Promise<ConversionResult> {
   const result = await withoutEditorReflow(() => exportEditableHwp(doc, extension, report, signal));
@@ -73,7 +65,7 @@ export async function prepareHancom(doc: StudioDocument, extension: HancomFormat
   const name = safeFileStem(doc.title.replace(/\.(docx|hwpx?)$/i, '')) + '.' + extension;
   return {
     extension, file: new File([result.blob], name, { type: result.blob.type }), warnings: result.warnings,
-    summary: `Word 인쇄 ${result.wordPages}쪽 → ${extension.toUpperCase()} 다시 열기 ${result.outputPages}쪽`,
+    summary: `Word Studio 인쇄 ${result.wordPages}쪽 → ${extension.toUpperCase()} 다시 열기 ${result.outputPages}쪽`,
   };
 }
 
