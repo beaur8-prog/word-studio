@@ -9,12 +9,13 @@ export type HwpIntactRow = {
   fingerprint: string;
   centeredSpans?: number[];
   minimum?: number;
+  paintedBoundary?: true;
 };
 
 export function parseHwpIntactRow(value: unknown): HwpIntactRow | undefined {
   if (typeof value !== 'string' || value.length > 220) return;
   try {
-    const { height, widths, fingerprint, centeredSpans, minimum } = JSON.parse(value);
+    const { height, widths, fingerprint, centeredSpans, minimum, paintedBoundary } = JSON.parse(value);
     if (Number.isFinite(height) && height > 0 && height <= 2000 && Array.isArray(widths) &&
         widths.length >= 2 && widths.length <= 6 &&
         (minimum === undefined || centeredSpans && Number.isFinite(minimum) && minimum > 0 && minimum < height) &&
@@ -23,7 +24,7 @@ export function parseHwpIntactRow(value: unknown): HwpIntactRow | undefined {
           centeredSpans.every(n => Number.isSafeInteger(n) && n > 0 && n <= 6) &&
           centeredSpans.reduce((total, n) => total + n, 0) <= 6) &&
         typeof fingerprint === 'string' && /^[0-9a-f]{16}$/.test(fingerprint))
-      return { height, widths, fingerprint, ...(centeredSpans && { centeredSpans }), ...(minimum !== undefined && { minimum }) };
+      return { height, widths, fingerprint, ...(paintedBoundary===true && {paintedBoundary:true as const}), ...(centeredSpans && { centeredSpans }), ...(minimum !== undefined && { minimum }) };
   } catch { /* The row can still use its ordinary split permission. */ }
 }
 

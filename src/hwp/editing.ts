@@ -129,20 +129,40 @@ async function renderedBody(root: HTMLElement, doc: StudioDocument, checkpoint?:
     for (const { span, color } of latinRuns) span.style.color = color;
     // The Hancom parser reads cell dimensions, rather than Tiptap's grid attrs
     // and TR heights. Materialize the same grid in TD CSS before serialization.
+    // Read all sizes before any writes. A plain table created in Studio has
+    // CSS defaults but no inline padding, borders or vertical alignment.
+    // Hancom's own defaults differ from those of the editor.
+    const measuredCells: { cell: HTMLTableCellElement; width: number; height: number; defaults: [string, string][] }[] = [];
     for (const table of root.querySelectorAll<HTMLTableElement>('table')) {
-      const rows = [...table.rows].filter(row => row.closest('table') === table);
+      const rows = Array.from(table.rows);
+      const heights = rows.map(row => parseFloat(row.style.height) || row.getBoundingClientRect().height);
       for (const [index, row] of rows.entries()) {
         for (const cell of row.cells) {
-          recordCellStrokes(cell);
           const widths = cell.getAttribute('colwidth')?.split(',').map(Number);
-          if (widths?.length && widths.every(n => Number.isFinite(n) && n > 0)) cell.style.width = `${widths.reduce((sum, n) => sum + n, 0)}px`;
-          else cell.style.width = `${cell.getBoundingClientRect().width}px`;
-          const height = rows.slice(index, index + cell.rowSpan).reduce((sum, r) => sum + (parseFloat(r.style.height) || r.getBoundingClientRect().height), 0);
-          if (height) cell.style.height = `${height}px`;
+          const width = widths?.length && widths.every(n => Number.isFinite(n) && n > 0)
+            ? widths.reduce((sum, n) => sum + n, 0) : cell.getBoundingClientRect().width;
+          const height = heights.slice(index, index + cell.rowSpan).reduce((sum, value) => sum + value, 0);
+          const css = getComputedStyle(cell), defaults: [string, string][] = [];
+          const include = (key: string) => {
+            if (!cell.style.getPropertyValue(key)) defaults.push([key, css.getPropertyValue(key)]);
+          };
+          include('vertical-align');
+          if (cell.tagName === 'TH') include('background-color');
+          for (const side of ['top', 'right', 'bottom', 'left']) {
+            include('padding-' + side);
+            for (const part of ['style', 'color', 'width']) include('border-' + side + '-' + part);
+          }
+          measuredCells.push({ cell, width, height, defaults });
         }
         const pause = checkpoint?.();
         if (pause) await pause;
       }
+    }
+    for (const { cell, width, height, defaults } of measuredCells) {
+      for (const [property, value] of defaults) cell.style.setProperty(property, value);
+      recordCellStrokes(cell);
+      cell.style.width = width + 'px';
+      if (height) cell.style.height = height + 'px';
     }
     // The native HTML paste decodes &nbsp; to a breakable space. Pass the
     // original Unicode character from the DOM serialization instead.

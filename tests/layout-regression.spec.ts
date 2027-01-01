@@ -1,0 +1,45 @@
+import { test, expect } from '@playwright/test';
+
+test('two native round trips retain one wide table and all fixed paragraph pages', async ({ page }) => {
+  await page.goto('/');
+  const report = await page.evaluate(async () => {
+    const { demoInput, measureDocument } = await import('/scripts/layout-regression-probe.js');
+    return measureDocument(await demoInput(), {formats:['hwpx','hwp'], tolerance:1, maxPages:0, coverage:90});
+  });
+  expect(report.sha256).toMatch(/^[a-f0-9]{64}$/);
+  expect(report.records).toHaveLength(8);
+  for (const row of report.records) {
+    expect(row.sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(row.comparison).toMatchObject({pageDelta:0, paragraphs:{matched:101,samePages:101,sameWrap:101},
+      tables:{source:1,output:1,sameSplit:1,sourceCells:102,sameSpan:102}});
+    expect(row.comparison.tables.cellEdgeMm.p95).toBeLessThan(.8);
+    if (row.stage.endsWith('-2')) {
+      expect(row.driftFromSaveOne.paragraphs).toMatchObject({matched:101,samePages:101,sameWrap:101});
+      expect(row.driftFromSaveOne.tables.sameSplit).toBe(1);
+    }
+  }
+});
+
+test('viewer row cuts with no stored line hints survive DOCX editing and two saves', async ({ page }) => {
+  await page.goto('/');
+  const report = await page.evaluate(async () => {
+    const { measureDocument } = await import('/scripts/layout-regression-probe.js');
+    const { parseDocumentHtml } = await import('/src/extensions.ts');
+    const { exportEditableHwp } = await import('/src/hwp/editing.ts');
+    const rows=Array.from({length:54}, (_,i) => '<tr data-row-split="allow" style="height:45px"><td colwidth="170"><p>ROW' +
+      (i+1) + '</p></td><td colwidth="260"><p>본문 내용 ' + (i+1) + '</p></td></tr>').join('');
+    const html='<p style="margin-left:22px;text-indent:13px">처음</p>' +
+      '<table style="margin-left:12px;margin-bottom:12px"><tr><th colwidth="170"><p>열 이름</p></th><th colwidth="260"><p>상세 항목</p></th></tr>' +
+      rows + '</table><p>마지막</p>';
+    const doc={format:'word-studio',version:1,title:'page cuts',comments:[],updatedAt:new Date().toISOString(),
+      page:{size:'A4',orientation:'portrait',margin:20,header:'',footer:'',pageNumbers:false},content:parseDocumentHtml(html)};
+    const saved=await exportEditableHwp(doc,'hwpx');
+    return measureDocument(new File([saved.blob],'grid.hwpx'), {formats:[],tolerance:1,maxPages:0,coverage:90});
+  });
+  expect(report.records.map((r:any)=>r.stage)).toEqual(['editable','docx-1','docx-2']);
+  for (const row of report.records) {
+    expect(row.comparison).toMatchObject({sourcePages:3,pageDelta:0,paragraphs:{matched:112,samePages:112,sameWrap:112},
+      tables:{source:1,output:1,sameSplit:1,sourceCells:114,sameSpan:114}});
+    expect(row.comparison.tables.cellEdgeMm.p95).toBeLessThan(.8);
+  }
+});

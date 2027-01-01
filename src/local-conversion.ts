@@ -5,7 +5,8 @@ import { exportDocx, importFile, validateDocument, documentFileLimit } from './d
 import { withoutEditorReflow } from './editor-layout-task';
 import { createPrintLayout } from './print-layout';
 import { wordLayoutOptions } from './word-trailing-spaces';
-import { exportEditableHwp, importEditableHwp } from './hwp/editing';
+import { sanitizeImportedHtml } from './document-html';
+import { exportEditableHwp, importEditableHwp, previewEditableHwp } from './hwp/editing';
 import { HwpReaderSession } from './hwp/reader';
 import type { HwpProgressReporter } from './hwp/progress';
 import type { StudioDocument } from './types';
@@ -30,6 +31,17 @@ export type BatchEntry = {
 };
 type Source = { document: StudioDocument; warnings: string[]; originalPages?: number };
 
+// Directory jobs, comparisons and the local layout probe must use the same
+// pagination checks and measured source spacing as the interactive reader.
+export async function editableFromSession(session:HwpReaderSession,name:string,signal:AbortSignal,report?:HwpProgressReporter) {
+  const source=await session.editable(report);
+  signal.throwIfAborted();
+  const clean=sanitizeImportedHtml(source.html);
+  const preview=await previewEditableHwp({...source,html:clean.html,warnings:[...source.warnings,...clean.warnings]},name,report,signal);
+  signal.throwIfAborted();
+  return {document:validateDocument(importEditableHwp(preview,name)),warnings:preview.warnings};
+}
+
 export async function readLocalDocument(file: File, signal: AbortSignal, report?: HwpProgressReporter): Promise<Source> {
   signal.throwIfAborted();
   if (/\.hwpx?$/i.test(file.name)) {
@@ -39,9 +51,7 @@ export async function readLocalDocument(file: File, signal: AbortSignal, report?
     try {
       const info = await session.open(file, report);
       if (info.conversionBlock) throw Error(info.conversionBlock);
-      const source = await session.editable(report);
-      signal.throwIfAborted();
-      return { document: validateDocument(importEditableHwp(source, file.name)), originalPages: info.count, warnings: source.warnings };
+      return { ...await editableFromSession(session,file.name,signal,report),originalPages:info.count };
     } finally {
       signal.removeEventListener('abort', close);
       session.close();

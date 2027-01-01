@@ -471,7 +471,7 @@ export function sourceIntactTopRow(
     diagonalSlash: number; diagonalBackSlash: number; paddingTop?: number; paddingBottom?: number })[],
   boxes: readonly (CellBox & { w: number })[], minimum: number,
   lines: Map<string, HwpPaintedLine[]>,
-  body: { columns: number | undefined; top: number; bottom: number }, centered = false, contentHeight = false,
+  body: { columns: number | undefined; top: number; bottom: number }, centered = false, contentHeight = false, measuredOnly = false,
 ): HwpIntactRow | undefined {
   const first = boxes[0], tolerance = sourceCellBoundsTolerance;
   if (!first || cells.length < 2 || cells.length > 6 || cells.length !== boxes.length || body.columns !== 1 ||
@@ -498,8 +498,11 @@ export function sourceIntactTopRow(
         const literal = doc.getTextInCellByPath(section, paragraph, path, 0, 0xffffffff);
         if (literal.length > 2000 || /[\x00-\x08\x0a-\x1f\ufffc]/u.test(literal)) return;
         const metric = JSON.parse(doc.getParagraphLineMetrics(section, paragraph, path));
-        if (!metric.stored || metric.controlCount || !metric.lines?.length) return;
+        if (metric.controlCount || !measuredOnly && (!metric.stored || !metric.lines?.length)) return;
         const painted = lines.get(`${section}:${paragraph}:${controlIndex}:${cell.index}:${p}`);
+        // A newly saved flowing HWPX may have no stored line segments.
+        // Accept only a directly painted, single-line plain cell in this path.
+        if(measuredOnly && (count!==1 || !literal.trim() || painted?.length!==1 || !painted[0].h))return;
         if (literal.trim() && (!painted?.length || painted.some(line => line.page !== first.pageIndex ||
             line.y < box.y - tolerance || line.y + line.h > box.y + box.h + tolerance))) return;
         if (contentHeight) {

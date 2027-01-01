@@ -58,16 +58,22 @@ scope.onmessage = async ({ data }) => {
       result = output; transfer.push(output.bytes.buffer as ArrayBuffer);
     } else {
       if (!document) throw new Error('문서를 먼저 열어 주세요.');
-      if (action === 'page' || action === 'pageText') {
+      if (action === 'page' || action === 'pageText' || action === 'geometry') {
         const page = data.page;
         if (!Number.isInteger(page) || page < 0 || page >= document.pageCount()) throw new Error('쪽 번호가 올바르지 않습니다.');
         const layout = JSON.parse(document.getPageTextLayout(page));
-        const text = (layout.runs ?? []).map((run: { text: string }) => run.text).join('\n');
-        if (action === 'pageText') result = text;
+        if(action==='geometry') {
+          const runs = (layout.runs ?? []).filter((run: {headerFooter?:boolean;paraIdx:number})=>!run.headerFooter && run.paraIdx!==0xffffffff)
+            .map((run: Record<string,unknown>)=>({text:run.text,secIdx:run.secIdx,paraIdx:run.parentParaIdx??run.paraIdx,
+              cellPath:run.cellPath,charStart:run.charStart,x:run.x,y:run.y,h:run.h,w:run.w}));
+          const tables=(JSON.parse(document.getPageControlLayout(page)).controls ?? [])
+            .filter((item:{type:string;headerFooter?:boolean})=>item.type==='table' && !item.headerFooter);
+          result={runs,tables};
+        } else if (action === 'pageText') result = (layout.runs ?? []).map((run: { text: string }) => run.text).join('\n');
         else {
           const svg = document.renderPageSvg(page);
           if (hwpHtmlBytes(svg) > documentLimits.hwpPageSvgBytes) throw new Error(`이 쪽의 그림·도형 데이터가 ${documentLimits.hwpPageSvgBytes / 1024 / 1024} MiB를 넘습니다.`);
-          result = { svg, text };
+          result = { svg, text:(layout.runs ?? []).map((run: { text: string }) => run.text).join('\n') };
         }
       } else if (action === 'editable') {
         const editable = editableHwp(document, progress, layoutMetadata, false, 0, true, data.windowsMetrics === true);

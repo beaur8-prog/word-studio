@@ -800,6 +800,27 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
       if (proof) intactTopRows.set(row, proof);
     }
   }
+  // Some writers leave out stored line segments and restrictInPage. A
+  // complete row starting just below a repeated header is still observable.
+  // Preserve that cut only when the previous full row leaves less room than
+  // this minimum, never for a row spanning two sheets or after a text edit.
+  if (measuredRepeat && !tableProperties.allowOverlap && !tableProperties.cellSpacing &&
+      !mergesByRow.size && !tableProperties.outerTop && !tableProperties.vertOffset) {
+    const ends=sourceAlignedHeaderEnds(cells,boxesByRow.get(0)??[],sourceBody);
+    for(const [row,own] of cellsByRow){
+      const boxes=boxesByRow.get(row),first=boxes?.[0];
+      if(!first || !boxes || row<2 || intactTopRows.has(row) || first.pageIndex<1 ||
+        own.length!==dims.colCount || Math.abs(first.y-(ends.get(first.pageIndex)??Infinity))>sourceCellBoundsTolerance)continue;
+      const prior=boxesByRow.get(row-1),previous=sourceBody(first.pageIndex-1);
+      if(previous.columns!==1 || prior?.length!==own.length || prior.some(box=>box.pageIndex!==first.pageIndex-1 ||
+        Math.abs(box.y-prior[0].y)>.1 || Math.abs(box.h-prior[0].h)>.1))continue;
+      const room=previous.bottom-prior[0].y-prior[0].h;
+      if(room< -sourceCellBoundsTolerance || room>=first.h-sourceCellBoundsTolerance)continue;
+      const proof=sourceIntactTopRow(doc,section,para,control,own,boxes,rows[row],splitCellLines,
+        sourceBody(first.pageIndex),own.every(cell => cell.verticalAlign === 1),false,true);
+      if(proof)intactTopRows.set(row,{...proof,paintedBoundary:true});
+    }
+  }
   const compactFaceCells = new Map<number, { box: typeof pageBoxes[number]; position: CompactCellFacePosition }>();
   if (!tableProperties.treatAsChar && tableProperties.pageBreak === 1 && tableProperties.repeatHeader &&
       tableProperties.restrictInPage && !tableProperties.allowOverlap && !tableProperties.hasCaption &&

@@ -1,4 +1,4 @@
-import documentLimits from '../electron/document-limits.json';
+import documentLimits from '../electron/document-limits.json' with { type: 'json' };
 
 export const hwpCellRasterFillAttribute = 'data-hwp-cell-raster-fill';
 export const hwpCellRasterFillNamespace = 'urn:wordstudio:hwp-cell-raster-fill:1';

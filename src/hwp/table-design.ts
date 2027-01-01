@@ -1,3 +1,5 @@
+import { tableAnchor } from '../table-anchor-data';
+import { entities } from './cell-content';
 import type { HwpDocument } from '@rhwp/core';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import documentLimits from '../../electron/document-limits.json';
@@ -51,6 +53,15 @@ function border(source: string, tag: string) {
   return source.replace(/<hh:diagonal\b[^>]*\/>/g, '').replace(/<hh:bottomBorder\b[^>]*\/>/, match => match + pen);
 }
 
+// A wide flowing grid acquires a paragraph-relative margin anchor when
+// read back from Hancom. Its size alone must not turn a second save into
+// independent per-page grids. Retain calibrated and wrapping anchors.
+function flowAnchor(raw?:string) {
+  const anchor=tableAnchor(raw);
+  return anchor?.reference==='paragraph' && anchor.horizontal==='margin' && !anchor.wrap &&
+    !anchor.nativeFirstFragment && !anchor.y && anchor.x*75<=32767 && anchor.bottom*75<=32767?anchor:undefined;
+}
+
 type Grid = { rows: string[][]; allow: boolean; nested: boolean; repeat: boolean; flowing: boolean;
   left: number; bottom: number; skip: boolean };
 function tables(html: string) {
@@ -62,9 +73,11 @@ function tables(html: string) {
         const px = Number(new RegExp(field + ':\\s*(-?[\\d.]+)px').exec(tag)?.[1] ?? 0);
         return Number.isFinite(px) ? Math.max(0, Math.min(32767, Math.round(px * 75))) : 0;
       };
+      const raw=/\sdata-table-anchor="([^"]+)"/.exec(tag)?.[1];
+      const anchor=flowAnchor(raw&&entities(raw));
       const grid: Grid = { rows: [], allow: false, nested: stack.length > 0, repeat: false, flowing: false,
-        left: pixels('margin-left'), bottom: pixels('margin-bottom'),
-        skip: /data-table-anchor=|data-hwp-(?:inline-table|table-continuation|centered-borders|native-grid)/.test(tag) };
+        left: anchor?Math.round(anchor.x*75):pixels('margin-left'), bottom: anchor?Math.round(anchor.bottom*75):pixels('margin-bottom'),
+        skip: (!!raw&&!anchor) || /data-hwp-(?:inline-table|table-continuation|centered-borders|native-grid)/.test(tag) };
       grids.push(grid); stack.push(grid);
     } else {
       const grid = stack.at(-1);
@@ -189,7 +202,8 @@ export function captureNativeTables() {
   return {
     capture(table: HTMLTableElement) {
       if (table.closest('td,th,[data-column-count],[data-document-textbox]') ||
-          table.matches('[data-table-anchor],[data-hwp-table-continuation],[data-hwp-inline-table-top],[data-hwp-native-grid]') ||
+          (table.hasAttribute('data-table-anchor') && !flowAnchor(table.dataset.tableAnchor)) ||
+          table.matches('[data-hwp-table-continuation],[data-hwp-inline-table-top],[data-hwp-native-grid]') ||
           table.querySelector('[data-image-floating],[data-note-reference],[data-section-page],[data-page-break]')) return;
       const copy = table.cloneNode(true) as HTMLTableElement;
       table.dataset.exportGrid = String(snapshots.length);
