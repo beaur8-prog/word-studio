@@ -203,6 +203,9 @@ test('side-by-side tall tables share the original line in either format, with a 
       '<hp:ctrl><hp:footer id="42" applyPageType="EVEN"><hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="BOTTOM" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="3035" hasTextRef="0" hasNumRef="0"><hp:p id="72" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"></hp:p></hp:subList></hp:footer></hp:ctrl>';
     const inline = left + blank + right;
     const empty = await get(run(footer + inline, lines));
+    const emptyRun = await get(
+      run(footer.replace('</hp:p>', '<hp:run charPrIDRef="0"><hp:t></hp:t></hp:run></hp:p>') + inline, lines),
+    );
     const present = await get(
       run(footer.replace('</hp:p>', '<hp:run charPrIDRef="0"><hp:t>NOTE</hp:t></hp:run></hp:p>') + inline, lines),
     );
@@ -211,6 +214,9 @@ test('side-by-side tall tables share the original line in either format, with a 
         ?.controlIdx;
     if (!readFlowGrids(empty)(0, 1, control(empty), 0) || readFlowGrids(present)(0, 1, control(present), 0))
       throw Error('footer presence changed the body grid classification');
+    if (!readFlowGrids(emptyRun)(0, 1, control(emptyRun), 0))
+      throw Error('a binary writer placeholder was mistaken for an authored footer');
+    emptyRun.free();
     empty.free();
     present.free();
     const source = await get(run(left + blank + right, lines));
@@ -253,4 +259,56 @@ test('side-by-side tall tables share the original line in either format, with a 
     'skipped',
     'skipped',
   ]);
+});
+
+test('a retained Word extension never overrides external text, padding, indent, split or spacing edits', async ({
+  page,
+}) => {
+  await page.goto('/');
+  const result = await page.evaluate(async (raw) => {
+    const { exportDocx, importFile } = await import('/src/document-io.ts');
+    const { parseDocumentHtml } = await import('/src/extensions.ts');
+    const { default: JSZip } = await import('/node_modules/.vite/deps/jszip.js');
+    const { defaultPage } = await import('/src/types.ts');
+    const { paragraphTableNamespace: ws } = await import('/src/table-anchor-data.ts');
+    const source = await exportDocx({
+      format: 'word-studio',
+      version: 1,
+      title: 'editable',
+      comments: [],
+      updatedAt: new Date().toISOString(),
+      page: defaultPage,
+      content: parseDocumentHtml(
+        '<table data-hwp-flow-grid="' +
+          raw +
+          '"><tr><th><p>Head</p></th></tr>' +
+          '<tr><td style="padding-left: 4px"><p>Different</p></td></tr></table>',
+      ),
+    });
+    const zip = await JSZip.loadAsync(await source.arrayBuffer());
+    const key = 'word/document.xml';
+    const xml = await zip.file(key).async('string');
+    const table = new DOMParser().parseFromString(xml, 'application/xml').getElementsByTagNameNS('*', 'tbl')[0];
+    if (!table.getAttributeNS(ws, 'tableProjection')) throw Error('missing table projection');
+    const cases = [
+      xml,
+      xml.replace('<w:tbl ', '<w:tbl w:rsidR="01020304" '),
+      xml.replace('Different', 'DIFFERENT'),
+      xml.replace('</w:tcPr>', '<w:tcMar><w:left w:type="dxa" w:w="183"/></w:tcMar></w:tcPr>'),
+      xml.replace('</w:tblPr>', '<w:tblInd w:w="123" w:type="dxa"/></w:tblPr>'),
+      xml.replace('</w:trPr>', '<w:cantSplit w:val="1"/></w:trPr>'),
+      xml.replace('</w:pPr>', '<w:spacing w:after="311"/></w:pPr>'),
+    ];
+    const out = [];
+    if (new Set(cases).size !== cases.length) throw Error('unmodified XML fixture');
+    for (const body of cases) {
+      zip.file(key, body);
+      const doc = await importFile(new File([await zip.generateAsync({ type: 'uint8array' })], 'outside.docx'));
+      const model = doc.html ? parseDocumentHtml(doc.html) : doc.document.content;
+      if (model.content[0]?.type !== 'table') throw Error('live grid missing');
+      out.push(model.content[0].attrs.hwpFlowGrid === raw);
+    }
+    return out;
+  }, packed);
+  expect(result).toEqual([true, true, false, false, false, false, false]);
 });

@@ -263,7 +263,7 @@ export function readFlowGrids(doc: HwpDocument, source = layoutSource(doc)) {
       // Ignore just empty control wrappers when measuring the body line.
       // The actual stories stay attached to their unmodified owner.
       const inner = owner.inner.replace(
-        /<hp:ctrl><hp:(header|footer)\b[^>]*><hp:subList\b[^>]*><hp:p\b[^>]*><\/hp:p><\/hp:subList><\/hp:\1><\/hp:ctrl>/g,
+        /<hp:ctrl><hp:(header|footer)\b[^>]*><hp:subList\b[^>]*><hp:p\b[^>]*>(?:<hp:run\b[^>]*><hp:t><\/hp:t><\/hp:run>)?<\/hp:p><\/hp:subList><\/hp:\1><\/hp:ctrl>/g,
         '',
       );
       const grids = elementRanges(inner, 'hp:tbl');

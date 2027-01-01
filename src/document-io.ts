@@ -42,6 +42,7 @@ import { HwpCellParagraph } from './docx-hwp-cell-line';
 import { measureHwpExportLayout } from './hwp-cell-line-export';
 import { projectHwpWordTracking } from './hwp-word-cell-tracking';
 import { projectHwpGridInsets } from './hwp-word-grid-insets';
+import { recordTableProjections, retireChangedTableMeasurements } from './docx-flow-table';
 import { columnEndRuns } from './hwp-column-runs';
 import { hwpWrapFingerprint, parseHwpSourceWrap } from './hwp-text-advances';
 import { parseHwpCellRasterFill } from './hwp-cell-raster-fill';
@@ -920,6 +921,7 @@ export async function importFile(file: File): Promise<ImportResult> {
   const signed = entries.some(entry => !entry.dir && /^_xmlsignatures\//i.test(entry.name));
   if (objects) warnings.push('수식, 첨부 개체 또는 도형은 완전히 변환되지 않을 수 있습니다.');
   const doc = makeDocument(file.name);
+  retireChangedTableMeasurements(body);
   const repairedTables = normalizeDocxTables(body);
   if (repairedTables) warnings.push(`생략된 표 격자 또는 가로 병합 ${repairedTables}개를 편집 가능한 셀로 보완했습니다.`);
   const sections = elements(body, 'sectPr');
@@ -1557,7 +1559,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
     bookmarkNames.add(alias); bookmarkAliases.set(name, alias); return alias;
   };
   const opened = new Set<string>();
-  let wroteUnanchored = false, hasMeasuredWrap = false, hasHwpFrame = false;
+  let wroteUnanchored = false, hasMeasuredWrap = false, hasHwpFrame = false, hasMeasuredTable = false;
   const inline = async (nodes: JSONContent[], width: number, defaults: IRunOptions = {}): Promise<ParagraphChild[]> => {
     const runs: ParagraphChild[] = [];
     if (!wroteUnanchored) {
@@ -1908,6 +1910,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
           if (!columnWidths[i]) columnWidths[i] = fallback;
         const total = columnWidths.reduce((a, b) => a + b, 0);
         if (node.attrs?.hwpInlineTableTop != null) hasHwpFrame = true;
+        if (node.attrs?.hwpFlowGrid || node.attrs?.hwpColumnLines) hasMeasuredTable = true;
         const measured = context.bodyTableOffsets && node.attrs?.wordTableWidthAuto !== true && total <= width + rightMarginTwips && measuredGridFits(node.attrs?.hwpMeasuredGrid, total, width) ? node.attrs!.hwpMeasuredGrid : undefined;
         if (total > width && !measured)
           for (let i = 0; i < columnWidths.length; i++)
@@ -2339,7 +2342,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
   ]));
   const hasExactMargins = exactMargins.some(Boolean);
   if (!bookmarkNames.size && !document.comments.length && !geometries.size && !textBoxes.length &&
-      groups.length === 1 && !page.wordBackground && !explicitNoWrapTrailSpaces && !expandShiftReturn && !hasExactPaper && !hasExactMargins && !hasMeasuredWrap && !hasHwpFrame && !hwpFootnoteLayouts.size) return blob;
+      groups.length === 1 && !page.wordBackground && !explicitNoWrapTrailSpaces && !expandShiftReturn && !hasExactPaper && !hasExactMargins && !hasMeasuredWrap && !hasHwpFrame && !hasMeasuredTable && !hwpFootnoteLayouts.size) return blob;
   // docx 9.12 emits resolution metadata only for replies. Standalone comments
   // need the same standard OOXML part; use its generated paragraph IDs.
   const zip = await JSZip.loadAsync(await blob.arrayBuffer());
@@ -2405,7 +2408,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
       if (changed) zip.file(name, new XMLSerializer().serializeToString(part));
     }
   }
-  if (groups.length > 1 || hasExactPaper || hasExactMargins || hasMeasuredWrap || hasHwpFrame) {
+  if (groups.length > 1 || hasExactPaper || hasExactMargins || hasMeasuredWrap || hasHwpFrame || hasMeasuredTable) {
     const body = xml(await zip.file('word/document.xml')!.async('string'));
     if (hasHwpFrame) projectHwpGridInsets(body);
     if (hasMeasuredWrap) await projectHwpWordTracking(body);
@@ -2461,6 +2464,7 @@ export async function exportDocx(document: StudioDocument, { interactive = false
       for (const [name, value] of Object.entries({ before: '0', after: '0', line: '1', lineRule: 'exact' })) spacing.setAttributeNS(W, `w:${name}`, value);
       properties.insertBefore(spacing, properties.lastElementChild);
     }
+    if (hasMeasuredTable) recordTableProjections(body);
     zip.file('word/document.xml', new XMLSerializer().serializeToString(body));
   }
   await writeTextBoxes(zip, textBoxes);
