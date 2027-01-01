@@ -4,7 +4,7 @@ import { flowLineAttribute, parseFlowLine, type FlowLine } from '../hwp-flow-lin
 import { hwpWrapFingerprint } from '../hwp-text-advances';
 import { attributes, bodyLines, metrics, paragraphText, readParts, restoreParagraph } from './native-column-lines';
 import { elementRanges } from './markup-ranges';
-import { layoutSource, paper, flowShape, editSpacings, binaryProfile } from './native-flow-grid';
+import { layoutSource, paper, flowShape, editSpacings, binaryProfile, restoreFlowGrids } from './native-flow-grid';
 import { nativeBodyRuns, nativePaintedControls } from './export-binary-pages';
 
 type Owner = ReturnType<typeof elementRanges>[number];
@@ -193,6 +193,7 @@ export function restoreFlowLines(
   doc: HwpDocument,
   samples: readonly FlowLine[] | undefined,
   format: 'hwp' | 'hwpx',
+  pageCeiling = doc.pageCount(),
 ) {
   if (!samples?.length || doc.pageCount() > 512) return doc;
   const target = samples[0][2];
@@ -223,7 +224,7 @@ export function restoreFlowLines(
     const acceptable = (actual: HwpDocument) => {
       if (
         actual.pageCount() < target ||
-        actual.pageCount() >= doc.pageCount() ||
+        actual.pageCount() >= Math.min(doc.pageCount(), pageCeiling) ||
         actual.getSectionCount() !== doc.getSectionCount()
       )
         return false;
@@ -255,4 +256,51 @@ export function restoreFlowLines(
   } finally {
     candidate?.free();
   }
+}
+
+/**
+ * Grid height and paragraph spacing interact at a page edge. Measure
+ * short inline tables separately, so a bad fit can never discard the
+ * verified split rows or the body-only correction. A neutral first step
+ * can make the line restoration possible, but keep only a net improvement.
+ */
+export function fitSingleGrids(
+  Core: typeof HwpDocument,
+  doc: HwpDocument,
+  html: string,
+  samples: readonly FlowLine[] | undefined,
+  format: 'hwp' | 'hwpx',
+  retryLines: boolean,
+) {
+  if (!samples?.length || doc.pageCount() > 512 || !html.includes('data-hwp-flow-grid=')) return doc;
+  const target = samples[0][2],
+    current = doc.pageCount();
+  if (current <= target || samples.some((x) => x[2] !== target)) return doc;
+  let before: ReturnType<typeof observe> | undefined;
+  let verifiedPages = 0;
+  const tables = restoreFlowGrids(Core, doc, html, format, {
+    scope: 'single',
+    verify(actual) {
+      const pages = actual.pageCount();
+      if (pages < target || (!retryLines && pages >= current)) return false;
+      before ??= observe(doc, []);
+      const after = observe(actual, []);
+      if (after.texts !== before.texts || after.objects !== before.objects || after.overflow > before.overflow)
+        return false;
+      verifiedPages = pages;
+      return true;
+    },
+  });
+  if (tables === doc) return doc;
+
+  if (retryLines && verifiedPages > target && tables.pageCount() === verifiedPages) {
+    const result = restoreFlowLines(Core, tables, samples, format, current);
+    if (result !== tables) {
+      tables.free();
+      return result;
+    }
+  }
+  if (verifiedPages < current) return tables;
+  tables.free();
+  return doc;
 }

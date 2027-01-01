@@ -3,6 +3,7 @@ import type { HwpDocument } from '@rhwp/core';
 import { strFromU8, strToU8, zipSync } from 'fflate';
 import {
   flowGridAttribute,
+  gridAlignment,
   packFlowGrid,
   parseFlowGrid,
   type FlowCell,
@@ -123,6 +124,7 @@ function inlineInfo(
   ordinal: number,
   definitions: Map<number, string>,
   bodyHeight: number,
+  allowSingle: boolean,
 ): FlowInline | undefined {
   const t = grids[ordinal];
   if (
@@ -132,7 +134,8 @@ function inlineInfo(
   )
     return;
   const carrier = metrics(owner.inner, true)[2];
-  if (carrier.length !== 1 || carrier[0][2] < bodyHeight * 0.55) return;
+  const standalone = allowSingle && grids.length === 1;
+  if (carrier.length !== 1 || (!standalone && carrier[0][2] < bodyHeight * 0.55)) return;
   const whitespace = (s: string) => s.replace(/<hp:t\s*\/>/g, '').replace(/<\/?hp:(?:t|run)\b[^>]*>/g, '');
   const prefix = owner.inner
     .slice(0, grids[0].start)
@@ -162,7 +165,7 @@ function inlineInfo(
   const { columnCount, spacing } = JSON.parse(doc.getColumnDef(section));
   const [box] = JSON.parse(doc.getTableCellBboxes(section, paragraph, control));
   if (!box) return;
-  return [
+  const info: FlowInline = [
     ordinal,
     grids.length === 2 ? between.length : -1,
     columnCount,
@@ -176,6 +179,12 @@ function inlineInfo(
     Math.round(box.x * 75),
     Math.round(box.y * 75),
   ];
+  if (standalone && columnCount === 1) {
+    const index = gridAlignment.findIndex((k) => shape.includes('horizontal="' + k + '"'));
+    if (index < 0) return;
+    info[13] = index;
+  } else if (carrier[0][2] < bodyHeight * 0.55) return;
+  return info;
 }
 function read(
   owner: string,
@@ -249,7 +258,7 @@ export function layoutSource(doc: HwpDocument) {
  * No per-page copies of titles or hidden cell payloads. */
 export function readFlowGrids(doc: HwpDocument, source = layoutSource(doc)) {
   let total = 0;
-  return (s: number, p: number, c: number, ordinal?: number) => {
+  return (s: number, p: number, c: number, ordinal?: number, allowSingle = false) => {
     if (total > 2 * 1024 * 1024) return;
     try {
       const cuts = pageCuts(doc, s, p, c);
@@ -269,7 +278,7 @@ export function readFlowGrids(doc: HwpDocument, source = layoutSource(doc)) {
       const grids = elementRanges(inner, 'hp:tbl');
       const inline =
         !multiple && ordinal !== undefined
-          ? inlineInfo(doc, s, p, c, { open: owner.open, inner }, grids, ordinal, definitions, size[1])
+          ? inlineInfo(doc, s, p, c, { open: owner.open, inner }, grids, ordinal, definitions, size[1], allowSingle)
           : undefined;
       if (!inline && (grids.length !== 1 || /<hp:(?:secPr|header|footer|pic|footNote|endNote)\b/.test(inner)))
         return;
@@ -322,6 +331,7 @@ export function editSpacings(header: string) {
       after: number,
       sides?: number[],
       layout?: { hard: number; kind: number; value: number },
+      alignment?: number,
     ) {
       const id = integer(open, 'paraPrIDRef');
       const original = definitions.get(id);
@@ -339,7 +349,9 @@ export function editSpacings(header: string) {
         open = attributes(open, { pageBreak: 0 });
       }
       if (!Number.isFinite(prev + next)) throw Error('문단 간격을 확인할 수 없습니다.');
-      const key = [id, before, after, ...(sides ?? []), layout?.hard, layout?.kind, layout?.value].join(':');
+      const key = [id, before, after, ...(sides ?? []), layout?.hard, layout?.kind, layout?.value, alignment].join(
+        ':',
+      );
       let output = known.get(key);
       if (output === undefined) {
         output = definitions.size + add.length;
@@ -368,6 +380,10 @@ export function editSpacings(header: string) {
           if (!updated.includes('pageBreakBefore="' + layout.hard + '"'))
             throw Error('쪽 나눔을 복원하지 못했습니다.');
         }
+        if (alignment !== undefined)
+          updated = updated.replace(/<hh:align\b[^>]*>/g, (tag) =>
+            attributes(tag, { horizontal: gridAlignment[alignment] }),
+          );
         add.push(updated);
         known.set(key, output);
       }
@@ -391,7 +407,7 @@ function restoreFrames(source: string, grid: FlowGrid) {
       !stored ||
       stored[0] !== current[0] ||
       stored[1] !== current[1] ||
-      (grid[7]
+      (grid[7] && grid[7][13] === undefined
         ? stored[2] > grid[0] + 750 || stored[2] < current[2] * 0.4 || stored[2] > current[2] * 2
         : Math.abs(stored[2] - current[2]) > 75 * Math.max(1, current[1]))
     )
@@ -447,7 +463,9 @@ function editGrid(inner: string, grid: FlowGrid, styles: ReturnType<typeof editS
     if (
       !record ||
       now.slice(0, 4).some((n, k) => n !== record[k]) ||
-      (grid[7] ? record[4] > grid[0] + 750 : Math.abs(now[4] - record[4]) > 75 * record[3])
+      (grid[7] && grid[7][13] === undefined
+        ? record[4] > grid[0] + 750
+        : Math.abs(now[4] - record[4]) > 75 * record[3])
     )
       throw Error('셀의 병합이나 너비가 바뀌었습니다.');
     const updated = tail
@@ -460,6 +478,7 @@ function editGrid(inner: string, grid: FlowGrid, styles: ReturnType<typeof editS
   // paragraph. Word has to carry that prefix in a separate block. Rejoin
   // only when both the source paragraph count and every text key agree.
   const count = (cells.xml.match(/<hp:p\b/g) ?? []).length;
+  if (grid[7]?.[13] !== undefined && count !== grid[5].length) return;
   const normalized =
     count > grid[5].length
       ? cells.xml.replace(
@@ -611,7 +630,10 @@ function restoreLine(
     body += before + edited + after.replace(bodyLines, '');
   }
   const host = inline ? (inline.slice(4, 9) as number[]) : grid[3][0].slice(14);
-  const open = host.length === 5 ? styles.apply(first.open, host[3], host[4], host.slice(0, 3)) : first.open;
+  const open =
+    host.length === 5
+      ? styles.apply(first.open, host[3], host[4], host.slice(0, 3), undefined, inline?.[13])
+      : first.open;
   return { last, open, body: body + lineArray(grid[2][2]), plans, used };
 }
 
@@ -676,7 +698,7 @@ export function restoreFlowGrids(
   doc: HwpDocument,
   html: string,
   format: 'hwp' | 'hwpx',
-  continuedOnly = false,
+  options: { scope?: 'continued' | 'single'; target?: number; verify?: (check: HwpDocument) => boolean } = {},
 ): HwpDocument {
   if (!html.includes(flowGridAttribute + '=')) return doc;
   let candidate: HwpDocument | undefined;
@@ -687,7 +709,13 @@ export function restoreFlowGrids(
       const raw = /\bdata-hwp-flow-grid="([^"]+)"/.exec(tag)?.[1];
       if (!raw || (total += raw.length) > 2300000) continue;
       const grid = parseFlowGrid(raw);
-      if (grid && (grid[7] ? !continuedOnly : tag.includes('data-export-flow-grid='))) grids.push(grid);
+      if (!grid) continue;
+      const inline = grid[7];
+      if (options.scope === 'single') {
+        if (inline?.[13] !== undefined) grids.push(grid);
+      } else if (inline) {
+        if (!options.scope && (inline[13] === undefined || grid[2][2][0][2] >= grid[1] * 0.55)) grids.push(grid);
+      } else if (tag.includes('data-export-flow-grid=')) grids.push(grid);
     }
     if (!grids.length) return doc;
     const files = readParts(doc),
@@ -743,19 +771,25 @@ export function restoreFlowGrids(
     candidate = new Core(zipSync(files, { level: 1 }));
     const bytes = format === 'hwp' ? candidate.exportHwp() : candidate.exportHwpx();
     const check = new Core(bytes);
+    const scoreOf = (next: HwpDocument) => {
+      const target = options.target;
+      if (target && Math.abs(next.pageCount() - target) > Math.abs(doc.pageCount() - target)) return Infinity;
+      const value = evaluateGridLayout(next, doc, touched);
+      return Number.isFinite(value) && options.verify && !options.verify(next) ? Infinity : value;
+    };
     let score: number;
     try {
-      score = evaluateGridLayout(check, doc, touched);
+      score = scoreOf(check);
     } finally {
       check.free();
     }
     if (format === 'hwp' && score > 0) {
-      const alternate = binaryProfile(Core, bytes, (check) => evaluateGridLayout(check, doc, touched) < score);
+      const alternate = binaryProfile(Core, bytes, (check) => scoreOf(check) < score);
       if (alternate) return alternate;
     }
     if (!Number.isFinite(score))
-      return !continuedOnly && touched.some((p) => p.grid[7])
-        ? restoreFlowGrids(Core, doc, html, format, true)
+      return !options.scope && touched.some((p) => p.grid[7])
+        ? restoreFlowGrids(Core, doc, html, format, { ...options, scope: 'continued' })
         : doc;
     const out = candidate;
     candidate = undefined;

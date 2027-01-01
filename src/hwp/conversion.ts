@@ -38,7 +38,7 @@ import { fitPageNumberFooter, headerDefinitions, headerPreviewPage, headerLayer,
 import { stageHwpFields } from './export-fields';
 import { importHwpNotes, stageHwpNotes } from './note-stories';
 import { hwpFootnoteLayoutAttribute, hwpFootnoteMarkAttribute, parseHwpFootnoteLayout } from '../hwp-footnote-layout';
-import { readFlowLines, restoreFlowLines } from './native-flow-lines';
+import { readFlowLines, restoreFlowLines, fitSingleGrids } from './native-flow-lines';
 import { layoutSource, readFlowGrids, restoreFlowGrids } from './native-flow-grid';
 import { readColumnLines, restoreColumnLines } from './native-column-lines';
 import { stageHwpColumns } from './export-columns';
@@ -3397,6 +3397,7 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
   }
   const layout = !noteStory && !captionDepth ? layoutSource(doc) : undefined;
   const flowGrids = layout && readFlowGrids(doc,layout);
+  const singleGrids = !!layout && doc.pageCount()>1 && doc.pageCount()<=512;
   const flowLines = layout && readFlowLines(doc,layout);
   const columnLines = !noteStory && !captionDepth ? readColumnLines(doc) : undefined;
   const byParagraph = new Map<number, Control[]>();
@@ -4372,9 +4373,9 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
               controlHtml = controlHtml.replace(/^<table\b/, `<table data-hwp-scan-sheet="${sheet.join(' ')}"`);
           }
           if (c.ctrlId === 'tbl' && flowGrids && (columnCount === 1 && controlHtml.includes('data-hwp-table-continuation=') ||
-              inlineTable && (c.props.Height ?? 0) >= 15000 && !fullWidth)) {
+              inlineTable && (singleGrids && columnCount===1 || (c.props.Height ?? 0) >= 15000 && !fullWidth))) {
             const ordinal = paragraphControls.filter(item=>item.ctrlId==='tbl').indexOf(c);
-            const flow = flowGrids(section,para,c.controlIndex,inlineTable ? ordinal : undefined);
+            const flow = flowGrids(section,para,c.controlIndex,inlineTable ? ordinal : undefined,singleGrids && columnCount===1);
             if (flow) controlHtml=controlHtml.replace(/^<table\b/, '<table data-hwp-flow-grid="'+flow+'"');
           }
           if (c.ctrlId === 'tbl' && columnCount > 1 && columnLines && !columnBalance && !fullWidth &&
@@ -4889,10 +4890,13 @@ export function serializeHwp(Core: typeof HwpDocument, html: string, page: PageS
       const withTableFragment = restoreNativeTableFragment(Core, doc, nativePrint?.authoredTableFragments, nativePrint?.pages);
       if (withTableFragment !== doc) { doc.free(); doc = withTableFragment; }
     }
-    const withFlowGrids = restoreFlowGrids(Core, doc, html, format);
+    const withFlowGrids = restoreFlowGrids(Core, doc, html, format, {target:nativePrint?.flowLines?.[0]?.[2]});
     if (withFlowGrids !== doc) { doc.free(); doc = withFlowGrids; }
     const withFlowLines = restoreFlowLines(Core,doc,nativePrint?.flowLines,format);
-    if (withFlowLines !== doc) { doc.free(); doc = withFlowLines; }
+    const fittedLines = withFlowLines !== doc;
+    if (fittedLines) { doc.free(); doc = withFlowLines; }
+    const withSingleGrids = fitSingleGrids(Core, doc, html, nativePrint?.flowLines, format, !fittedLines);
+    if (withSingleGrids !== doc) { doc.free(); doc = withSingleGrids; }
     const withColumnLines = restoreColumnLines(Core,doc,html,nativePrint?.pages,format);
     if (withColumnLines !== doc) { doc.free(); doc = withColumnLines; }
     onProgress?.({ label: `${format.toUpperCase()} 파일을 만드는 중…` });

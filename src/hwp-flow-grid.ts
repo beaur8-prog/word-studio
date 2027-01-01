@@ -40,6 +40,7 @@ export type FlowCell = [
 export type FlowParagraph = [metrics: ParagraphLines, before: number, after: number];
 // Two inline grids can share a single tall line in the original. The
 // editable Word version has separate table blocks and a blank separator.
+export const gridAlignment = ['JUSTIFY', 'LEFT', 'CENTER', 'RIGHT', 'DISTRIBUTE', 'DISTRIBUTE_SPACE'] as const;
 export type FlowInline = [
   ordinal: number,
   spaces: number,
@@ -54,6 +55,9 @@ export type FlowInline = [
   group: string,
   x: number,
   y: number,
+  // A short, non-splitting table also needs its empty host's alignment.
+  // Older tall and paired grids have no extra slot.
+  alignment?: number,
 ];
 export type FlowGrid = [
   bodyWidth: number,
@@ -88,7 +92,12 @@ function valid(input: unknown): input is FlowGrid {
   if (input.length === 8) {
     if (
       !Array.isArray(inline) ||
-      inline.length !== 13 ||
+      (inline.length !== 13 &&
+        (inline.length !== 14 ||
+          inline[0] !== 0 ||
+          inline[1] !== -1 ||
+          inline[2] !== 1 ||
+          !int(inline[13], 0, gridAlignment.length - 1))) ||
       !int(inline[0], 0, 1) ||
       !int(inline[1], inline[0] ? 0 : -1, 256) ||
       !int(inline[2], 1, 16) ||
