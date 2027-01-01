@@ -92,8 +92,15 @@ async function renderedBody(root: HTMLElement, doc: StudioDocument, checkpoint?:
       // the editable document or at each subsequent re-open.
       const indent = parseFloat(computed.textIndent) || 0;
       const left = (parseFloat(computed.marginLeft) || 0) - Math.max(0, indent);
+      // An authored empty line is a spacer of exactly its own height.
+      // Never turn the editor's default paragraph gap into another 10 px
+      // of native spacing. Explicit before/after values still round-trip.
+      const blankLine = element.tagName === 'P' && !element.childNodes.length && element.style.fontSize &&
+        element.style.lineHeight && font > 0 && line > 0;
+      const before = blankLine && !element.style.marginTop ? '0px' : computed.marginTop;
+      const after = blankLine && !element.style.marginBottom ? '0px' : computed.marginBottom;
       const insets = 'margin-left:' + left + 'px;margin-right:' + computed.marginRight +
-        ';margin-top:' + computed.marginTop + ';margin-bottom:' + computed.marginBottom + ';';
+        ';margin-top:' + before + ';margin-bottom:' + after + ';';
       paragraph.setAttribute('style', paragraph.style.cssText.replace(/(?:^|;)\s*margin(?:-(?:left|right|top|bottom))?\s*:[^;]*/gi, '') + ';' + insets);
       if (element.tagName === 'P' && !element.childNodes.length && element.style.fontSize && font > 0 && line > 0) {
         const parent = element.parentElement;

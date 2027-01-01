@@ -2651,6 +2651,7 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
     return `<img data-inline-image="true" data-hwp-svg="${escape(svg)}" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==" width="${width}" height="${height}" alt="${escape('수식: ' + equation.script)}" />`;
   };
   let controlPositions: Map<string, any> | undefined;
+  const ambiguousCellControls = new Set<string>();
   const positionKey = (section: number, para: number, control: number, path: CellPath = []) => `${section}:${para}:${control}:${JSON.stringify(path)}`;
   const bodyShapes = new Map<string, any>();
   const bodyTables = new Map<string, { page: number; type: string; x: number; y: number; h: number; w: number }>();
@@ -2712,10 +2713,33 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
           // drawing candidate without changing table lookup or guessing ties.
           if (c.type === 'shape' && !c.cellPath?.length) bodyShapes.set(key, bodyShapes.has(key) ? null : { ...c, page });
           if (!controlPositions.has(key)) controlPositions.set(key, { ...c, page });
+          else if (c.cellPath?.length) ambiguousCellControls.add(key);
         }
       }
     }
     return controlPositions.get(positionKey(section, para, control, path));
+  };
+  // A top-aligned, close-fitting single-cell wrapper can be omitted from
+  // the reader's paint tree while it remains in the editable table tree.
+  // Recover an abbreviated path only for a *unique* ancestor image that
+  // agrees with both the authored paper coordinates and the full extent.
+  const nestedPicturePosition = (section: number, para: number, index: number, path: CellPath, props: any) => {
+    const exact = controlPosition(section, para, index, path);
+    if (exact?.type === 'image') return exact;
+    if (path.length < 2 || props.vertRelTo !== 'Paper' || props.horzRelTo !== 'Paper' ||
+        props.vertAlign !== 'Top' || props.horzAlign !== 'Left' || props.rotationAngle) return;
+    const x = (props.horzOffset + props.outerMarginLeft) / 75;
+    const y = (props.vertOffset + props.outerMarginTop) / 75;
+    let hit;
+    for (let depth = path.length - 1; depth > 0; depth--) {
+      const key = positionKey(section, para, index, path.slice(0, depth));
+      const box = controlPositions?.get(key);
+      if (!box || box.type !== 'image' || !(Math.abs(box.x - x) < .08 && Math.abs(box.y - y) < .08 &&
+          Math.abs(box.w - props.width / 75) < .08 && Math.abs(box.h - props.height / 75) < .08)) continue;
+      if (hit || ambiguousCellControls.has(key)) return;
+      hit = box;
+    }
+    return hit;
   };
   const floatingGeometry = (position: any, props: any) => ({
     horizontalPosition: { relative: 'page', offset: Math.round(position.x * 9525) },
@@ -3988,7 +4012,7 @@ export function editableHwp(doc: HwpDocument, onProgress?: HwpProgressReporter, 
               let picture = html.replace(/\s(?:alt|data-image-floating)="[^"]*"/g, '')
                 .replace(/\s*\/?>$/, ` alt="${escape(props.description || '')}" />`);
               if (!props.treatAsChar) {
-                const position = controlPosition(section, para, index, path);
+                const position = nestedPicturePosition(section, para, index, path, props);
                 if (position) picture = picture.replace(/<img\b/, `<img data-image-floating="${escape(JSON.stringify(cellPictureGeometry(section, para, path, position, props)))}"`);
                 else warnings.add('셀 안의 떠 있는 그림 위치를 확인하지 못해 일반 그림으로 가져왔습니다. 원본 배치를 확인하세요.');
               }
