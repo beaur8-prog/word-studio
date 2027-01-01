@@ -1732,3 +1732,46 @@ test('only a stored full-sheet HWPX object line can replace the missing page con
   assert.equal(from('hwpx', 498, false), undefined);
   assert.equal(from('hwpx', 498, true, { allowOverlap: true }), undefined);
 });
+
+test('an interior merged border and its photo survive native width inference on a table that already fits', async () => {
+  const { HwpDocument, serializeHwp, planHwpGridRows } = await setup;
+  const photo = '<img width="44" height="15" src="data:image/png;base64,' + png + '">';
+  const rows = '<table style="width:340px"><tr><td rowspan="2" colwidth="140" style="width:140px"><p>LEFT</p></td>' +
+    '<td colspan="2" colwidth="80,120" style="width:200px"><p>' + photo + '</p></td></tr>' +
+    '<tr><td colwidth="80" style="width:80px"><p>ONE</p></td><td colwidth="120" style="width:120px"><p>TWO</p></td></tr></table>';
+  const input = serializeHwp(HwpDocument, rows, { ...paper, header:'', footer:'' }, 'hwpx');
+  const zip = await JSZip.loadAsync(input.bytes), file = 'Contents/section0.xml';
+  const image = doc => JSON.parse(doc.getPageControlLayout(0)).controls.filter(c => c.type === 'image')
+    .map(c => [c.cellIdx, c.w, c.h]);
+  const grid = doc => {
+    const table = JSON.parse(doc.getControls()).find(c => c.list === 0 && c.ctrlId === 'tbl');
+    return JSON.parse(doc.getTableCellBboxes(0, table.para, table.controlIndex)).map(c => Math.round(c.w));
+  };
+  const xml = await zip.file(file).async('string');
+  let i = 0;
+  // Keep the outer width constant and move the left border of the merged picture.
+  zip.file(file, xml.replace(/(<hp:cellSz\b[^>]*\bwidth=")\d+"/g, (_,prefix) =>
+    prefix + [12000,13500,4500,9000][i++] + '"'));
+  assert.equal(i,4);
+  const original = new HwpDocument(await zip.generateAsync({type:'uint8array'}));
+  try {
+    assert.deepEqual(grid(original), [160,180,60,120]);
+    assert.deepEqual(image(original), [[1,44,15]]);
+    assert.equal(planHwpGridRows(rows.replace('colwidth="80"', 'colwidth="81"'))(HwpDocument, original), original);
+    const clip = rows.replace('colwidth="140"', 'colwidth="310"').replace('colwidth="80,120"', 'colwidth="15,15"')
+      .replace('colwidth="80"', 'colwidth="15"').replace('colwidth="120"', 'colwidth="15"');
+    assert.equal(planHwpGridRows(clip)(HwpDocument, original), original);
+    const restored = planHwpGridRows(rows)(HwpDocument, original);
+    assert.notEqual(restored, original);
+    try {
+      for (const bytes of [restored.exportHwp(), restored.exportHwpx()]) {
+        const reopened = new HwpDocument(bytes);
+        try {
+          assert.deepEqual(grid(reopened), [140,200,80,120]);
+          assert.deepEqual(image(reopened), image(original));
+          assert.equal(planHwpGridRows(rows)(HwpDocument, reopened), reopened);
+        } finally { reopened.free(); }
+      }
+    } finally { restored.free(); }
+  } finally { original.free(); }
+});

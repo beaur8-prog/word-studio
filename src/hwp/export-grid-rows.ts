@@ -53,7 +53,7 @@ function explicitMergedGrid(cells: readonly Cell[], declared: readonly number[][
 }
 
 function sourcePlan(table: string, body: string, preserveCompact: boolean, nested = false) {
-  if (/<(?:table|img|svg)\b|\bdata-(?:note-reference|document-field|page-number)\b/.test(body)) return;
+  if (nested && /<img\b/.test(body) || /<(?:table|svg)\b|\bdata-(?:note-reference|document-field|page-number)\b/.test(body)) return;
   const hasMergedWidths = body.includes('colwidth=') && body.includes('colspan=') && (nested || body.includes('rowspan='));
   if (!hasMergedWidths && !body.includes('data-hwp-grid-row="true"')) return;
   const rows = elementRanges(body, 'tr');
@@ -86,6 +86,9 @@ function sourcePlan(table: string, body: string, preserveCompact: boolean, neste
     }
   }
   if (hasMergedWidths) plan.grid = explicitMergedGrid(plan.cells, declared, table, nested);
+  // A picture must keep its own geometry. Only a complete measured grid
+  // is eligible for the illustrated-table correction.
+  if (/<img\b/.test(body) && !plan.grid) return;
   if ((plan.grid || plan.heights.some(height => height !== undefined)) && plan.cells.some(cell => cell.text)) return { plan, rows: rows.length };
 }
 
@@ -126,7 +129,7 @@ function paintedTable(doc: HwpDocument, controls: readonly Control[], address: T
   const body = { x: info.marginLeft, y: info.marginTop + info.marginHeader,
     w: info.width - info.marginLeft - info.marginRight,
     h: info.height - info.marginTop - info.marginHeader - info.marginBottom - info.marginFooter };
-  type Run = Box & { secIdx: number; parentParaIdx: number; controlIdx: number; cellIdx: number; cellPath?: unknown[]; text: string };
+  type Run = Box & { secIdx: number; parentParaIdx: number; controlIdx: number; cellIdx: number; cellPath?: unknown[]; text: string; charX?: number[] };
   const nativeRuns: Run[] = JSON.parse(doc.getPageTextLayout(cells[0].pageIndex)).runs;
   const shapes = new Map(cells.map(cell => [cell.cellIdx,cell])), glyphs = new Map<number,string>();
   const overflow = new Map<string, number>();
@@ -136,28 +139,49 @@ function paintedTable(doc: HwpDocument, controls: readonly Control[], address: T
     const cell = shapes.get(run.cellIdx);
     if (!cell || ![run.x, run.y, run.w, run.h].every(Number.isFinite) || !(run.w > 0 && run.h > 0)) return;
     glyphs.set(run.cellIdx, (glyphs.get(run.cellIdx) ?? '') + run.text.replace(/\s/gu,''));
+    // Native justification includes a trailing space in the run advance
+    // even when there is no ink beyond the right border. Keep the full
+    // advance unless the font engine gives a boundary for each code unit.
+    const end = run.text.trimEnd().length;
+    const edge = run.charX?.length === run.text.length + 1 ? run.charX[end] : undefined;
+    const ink = end < run.text.length && edge !== undefined && edge > 0 && edge < run.w ? { ...run, w: edge } : run;
     for (const [kind, bounds] of [['cell', cell], ['body', body], ['paper', paper]] as const) {
       const id = kind + ':' + run.cellIdx;
-      const extra = overhang(run, bounds);
+      const extra = overhang(ink, bounds);
       overflow.set(id, Math.max(overflow.get(id) ?? 0, extra));
     }
   }
   if (!glyphs.size) return;
+  const pictures: number[][] = [];
+  for (const item of nativePaintedControls(doc,cells[0].pageIndex)) {
+    if (item.secIdx !== address.section || item.paraIdx !== address.paragraph || !item.cellPath?.length) continue;
+    const where = item.cellPath[0] as { controlIndex: number; cellIndex: number; cellParaIndex: number };
+    if (where.controlIndex !== control) continue;
+    const cell = shapes.get(where.cellIndex);
+    if (!cell || item.type !== 'image' || item.cellPath.length !== 1 || !(item.w > 0 && item.h > 0)) return;
+    pictures.push([where.cellIndex, where.cellParaIndex, item.w, item.h]);
+    overflow.set('image:' + pictures.length, Math.max(overhang(item,cell), overhang(item,paper)));
+  }
   const right = cells.reduce((edge, cell) => Math.max(edge, cell.x + cell.w), -Infinity);
   const left = cells.reduce((edge, cell) => Math.min(edge, cell.x), Infinity);
   const compactCells = compact ? cells.filter(cell => cell.row === compact.row && cell.rowSpan === 1) : [];
   const compactHeight = compact && compactCells.length === 2 && compactCells.every(cell => glyphs.has(cell.cellIdx) &&
     Math.abs(cell.h - compact.height) <= .14);
-  return { literal: JSON.stringify([...glyphs].sort((a,b) => a[0]-b[0])), overflow,
+  return { literal: JSON.stringify([[...glyphs].sort((a,b) => a[0]-b[0]),pictures]), overflow,
     rightExcess: right - paper.w, width: right - left, page: cells[0].pageIndex, compactHeight };
 }
 
-function gridWidths(table: string, grid: Grid, columns: readonly number[]): string | undefined {
+function gridWidths(table: string, grid: Grid, columns: readonly number[], interior = false): string | undefined {
   if (grid.cells.length !== columns.length || !grid.cells.every((cell, i) => cell.column === columns[i])) return;
   const size = /^<hp:sz\b[^>]*\/>/.exec(table)?.[0];
-  if (!size || Number(attribute(size, 'width')) <= grid.width + 75) return;
+  if (!size) return;
+  const delta = Number(attribute(size, 'width')) - grid.width;
   const cells = elementRanges(table, 'hp:tc');
   if (cells.length !== columns.length || cells.some(cell => !/<hp:cellSz\b[^>]*\bwidth="\d+"/.test(cell.inner))) return;
+  if (!(delta > 75) && !(interior && Math.abs(delta) <= 75 && cells.some((cell, i) => {
+    const width = Number(/<hp:cellSz\b[^>]*\bwidth="(\d+)"/.exec(cell.inner)?.[1]);
+    return Math.abs(width - grid.cells[i].width) > 75;
+  }))) return;
   let adjusted = table;
   for (const [i, cell] of [...cells.entries()].reverse()) {
     const next = cell.inner.replace(/<hp:cellSz\b[^>]*\/>/, tag =>
@@ -225,7 +249,7 @@ export function planHwpGridRows(html: string, preserveCompact = true) {
             const start = owner.start + owner.open.length + table.start;
             const found = matches.get(signature) ?? [];
             const grid = expected.grid && expected.grid.columns === Number(attribute(table.open, 'colCnt'))
-              ? gridWidths(next, expected.grid, native.columns) : undefined;
+              ? gridWidths(next, expected.grid, native.columns, true) : undefined;
             found.push({ address: { section, paragraph, global: global + paragraph, cells: native.cells.length },
               file, start, end: start + table.end - table.start, compact, xml: table.open + next + '</hp:tbl>',
               grid: grid && expected.grid ? { xml: table.open + grid + '</hp:tbl>', width: expected.grid.width / 75 } : undefined });
@@ -242,9 +266,10 @@ export function planHwpGridRows(html: string, preserveCompact = true) {
         if (original === entry.xml && !entry.grid) return [];
         const before = paintedTable(doc, controls, entry.address);
         if (!before) return [];
-        // A merged-only column can inherit a guessed width in the native
-        // paste. Recover the declared grid if that guess runs off the paper.
-        const grid = before.rightExcess > .65 ? entry.grid : undefined;
+        // A guessed width can steal space from a neighbour even when
+        // the outer border is still on the paper. Validate every affected
+        // cell and image after applying the live, complete column grid.
+        const grid = entry.grid;
         return original !== entry.xml || grid ? [{ ...entry, original, before, grid }] : [];
       });
       if (!affected.length) return usual();
