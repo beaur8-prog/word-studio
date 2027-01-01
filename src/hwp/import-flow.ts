@@ -1,3 +1,4 @@
+import { terminalGuide } from '../hwp-flow-line';
 import { markCondensedLines } from './condensed-lines';
 import { parseHwpBodyLine } from '../hwp-body-line';
 import { hwpWrapFingerprint, parseHwpSourceWrap } from '../hwp-text-advances';
@@ -950,6 +951,8 @@ export function applyHwpFlow(root: DocumentFragment, windowsMetrics = useWindows
           el.before(anchor);
         }
       }
+      const key = terminalGuide(el.previousElementSibling, el);
+      if (key) cut.dataset.hwpMeasuredCut = key;
       el.before(cut);
       cuts.set(cut, box.page + 1);
     }

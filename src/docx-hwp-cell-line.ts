@@ -101,3 +101,25 @@ export class HwpCellParagraph extends Paragraph {
     return result;
   }
 }
+
+/** Only the otherwise empty break carrier gets the optional extension.
+ * Word sees the same w:br even when a different editor drops the guide. */
+export class MeasuredPageBreak extends Paragraph {
+  constructor(options: IParagraphOptions, private readonly key: string) {
+    super(options);
+  }
+  prepForXml(context: Parameters<Paragraph['prepForXml']>[0]) {
+    const result = super.prepForXml(context);
+    const children = result?.['w:p'];
+    if (Array.isArray(children)) {
+      let attrs = children.find((item: any) => item && '_attr' in item)?._attr;
+      if (!attrs) { attrs = {}; children.unshift({ _attr: attrs }); }
+      Object.assign(attrs, {
+        'xmlns:mc': 'http://schemas.openxmlformats.org/markup-compatibility/2006',
+        'xmlns:wsa': hwpSourceSpacesNamespace, 'mc:Ignorable': 'wsa',
+        'mc:PreserveAttributes': 'wsa:measuredCut', 'wsa:measuredCut': this.key,
+      });
+    }
+    return result;
+  }
+}

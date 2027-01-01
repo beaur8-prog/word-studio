@@ -43,7 +43,7 @@ import { restoreHwpWordTracking } from './hwp-word-cell-tracking';
 import { restoreHwpGridInsets } from './hwp-word-grid-insets';
 import { hwpSourceSpacesAttribute, hwpSourceSpacesNamespace, hwpSourceWrapAttribute, parseHwpSourceWrap } from './hwp-text-advances';
 import { parseFlowGrid } from './hwp-flow-grid';
-import { parseFlowLine, projectedFlowKey } from './hwp-flow-line';
+import { measuredCut, parseFlowLine, projectedFlowKey } from './hwp-flow-line';
 import { parseColumnLines } from './hwp-column-lines';
 import { encodeHwpBodyLine, hwpBodyLineNamespace, parseHwpBodyLine } from './hwp-body-line';
 const parse = (text: string) => new DOMParser().parseFromString(text, 'application/xml');
@@ -163,7 +163,7 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
   let sequence = 900000;
   const numbering = new WeakMap<Element, ReturnType<typeof format.numbering>>();
   for (const p of all(body, 'p')) numbering.set(p, format.numbering(p));
-  const markers = new Map<string, { kind: string; revision?: {encoded:string; deleted:boolean}; id?: string; parts?: string[]; paragraph?: Element; cell?: Element; style?: string; eastAsianStyle?: string; page?: PageSettings; nextPage?: PageSettings; boundaryCarrier?: boolean; width?: number; height?: number; alt?: string; inlinePosition?: number | null; floating?: string; reflection?: string; reflectionEnd?: string; wordSpace?: string; latinFont?: string }>();
+  const markers = new Map<string, { kind: string; measuredCut?: string; revision?: {encoded:string; deleted:boolean}; id?: string; parts?: string[]; paragraph?: Element; cell?: Element; style?: string; eastAsianStyle?: string; page?: PageSettings; nextPage?: PageSettings; boundaryCarrier?: boolean; width?: number; height?: number; alt?: string; inlinePosition?: number | null; floating?: string; reflection?: string; reflectionEnd?: string; wordSpace?: string; latinFont?: string }>();
   const bookmark = (name: string) => {
     const fragment = body.createDocumentFragment();
     const id = String(++sequence);
@@ -283,7 +283,9 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
   }
   for (const br of all(body, 'br').filter(el => ['page', 'column'].includes(val(el, 'type')))) {
     const name = `ws_marker_${sequence}`;
-    markers.set(name, { kind: val(br, 'type') === 'column' ? 'columnBreak' : 'pageBreak' }); br.replaceWith(bookmark(name));
+    const guide = measuredCut(br.parentElement?.parentElement?.getAttributeNS(hwpSourceSpacesNamespace, 'measuredCut'));
+    markers.set(name, { kind: val(br, 'type') === 'column' ? 'columnBreak' : 'pageBreak', measuredCut: guide });
+    br.replaceWith(bookmark(name));
   }
   let section = 0;
   for (const paragraph of all(body, 'p')) {
@@ -995,6 +997,9 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
         const range = document.createRange(); range.selectNodeContents(p); range.setStartAfter(anchor);
         const after = p.cloneNode(false); after.appendChild(range.extractContents()); anchor.remove();
         const pageBreak = document.createElement('div'); pageBreak.setAttribute(kind === 'columnBreak' ? 'data-column-break' : 'data-page-break', 'true');
+        const guide = markers.get(anchor.getAttribute('data-ws-marker')!)?.measuredCut;
+        if (kind === 'pageBreak' && guide && !p.textContent && !after.textContent)
+          pageBreak.dataset.hwpMeasuredCut = guide;
         p.after(pageBreak);
         if (after.textContent || (after as Element).querySelector('img,br')) {
           p.removeAttribute(wordParagraphReflectionAttribute);

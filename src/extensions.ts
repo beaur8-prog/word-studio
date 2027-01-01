@@ -1,3 +1,4 @@
+import { measuredCut } from './hwp-flow-line';
 import { hwpBoxedDigitAttribute, parseHwpBoxedDigit } from './hwp-boxed-digit';
 import {DocumentDrawingAnchor} from './drawing-group-anchor';
 import { Node, Extension, Mark } from "@tiptap/core";
@@ -71,10 +72,18 @@ export const PageBreak = Node.create({
   group: "block",
   atom: true,
   selectable: true,
+  addAttributes: () => ({
+    hwpMeasuredCut: {
+      default: null, keepOnSplit: false,
+      parseHTML: (el: HTMLElement) => measuredCut(el.dataset.hwpMeasuredCut) ?? null,
+      renderHTML: (attrs: Record<string, unknown>) => measuredCut(attrs.hwpMeasuredCut)
+        ? { 'data-hwp-measured-cut': attrs.hwpMeasuredCut } : {},
+    },
+  }),
   parseHTML: () => [{ tag: "div[data-page-break]" }],
-  renderHTML: () => [
+  renderHTML: ({HTMLAttributes}) => [
     "div",
-    { "data-page-break": "true", class: "page-break" },
+    { ...HTMLAttributes, "data-page-break": "true", class: "page-break" },
     ["span", {}, "페이지 나누기"],
   ],
 });

@@ -38,7 +38,7 @@ import { paragraphBorderBoxOOXML, parseParagraphBorderBox } from './paragraph-bo
 import { parseWordReflection, wordReflectionXmlAttributes } from './word-reflection';
 import { sanitizeImportedHtml, validImage, safeLink, RASTER_DATA } from "./document-html";
 import { activeHwpCellLine, cssPixels, encodeHwpCellLine, hwpCellFont, parseHwpCellLine } from './hwp-cell-line';
-import { HwpCellParagraph } from './docx-hwp-cell-line';
+import { HwpCellParagraph, MeasuredPageBreak } from './docx-hwp-cell-line';
 import { measureHwpExportLayout } from './hwp-cell-line-export';
 import { projectHwpWordTracking } from './hwp-word-cell-tracking';
 import { projectHwpGridInsets } from './hwp-word-grid-insets';
@@ -119,7 +119,7 @@ import { projectedHwpQuestionSpacing } from './hwp-question-pair';
 import { cellTablePosition } from './cell-table-position';
 import { tableAnchor, tableWrapFits } from './table-anchor';
 import { parseFlowGrid } from './hwp-flow-grid';
-import { parseFlowLine } from './hwp-flow-line';
+import { measuredCut, parseFlowLine } from './hwp-flow-line';
 import { parseColumnLines } from './hwp-column-lines';
 import { hwpInlineTableBottom, hwpInlineTableTop, hwpKeptTablePage, hwpTableTopGap } from './table-anchor-data';
 import { encodeHwpBodyLine, hwpBodyEmptyLine, hwpBodyTextLine, hwpBodyFallback, type HwpBodyLine } from './hwp-body-line';
@@ -401,6 +401,8 @@ export function validateDocument(input: unknown): StudioDocument {
       fail('한글 표 셀의 배치 정보가 올바르지 않습니다.');
     if (attrs?.hwpCellRasterFill != null && (type !== 'tableCell' || !parseHwpCellRasterFill(attrs.hwpCellRasterFill)))
       fail('한글 표 셀의 그림 채우기 정보가 올바르지 않습니다.');
+    if (attrs?.hwpMeasuredCut != null && (type !== 'pageBreak' || !measuredCut(attrs.hwpMeasuredCut)))
+      fail('한글 문서의 쪽 경계 정보가 올바르지 않습니다.');
     if (attrs?.hwpFlowLine != null && (!['paragraph','heading'].includes(type) || !parseFlowLine(attrs.hwpFlowLine)))
       fail('한글 본문의 줄 위치 정보가 올바르지 않습니다.');
     if (attrs?.hwpColumnLines != null && (!['paragraph','heading','table'].includes(type) ||
@@ -1837,8 +1839,11 @@ export async function exportDocx(document: StudioDocument, { interactive = false
             alignment: alignment(node.attrs?.textAlign),
           }),
         );
-      else if (node.type === "pageBreak")
-        output.push(new Paragraph({ children: [new PageBreak()], spacing: { before: 0, after: 0, line: 1, lineRule: LineRuleType.EXACT } }));
+      else if (node.type === "pageBreak") {
+        const guide = measuredCut(node.attrs?.hwpMeasuredCut);
+        const options = { children: [new PageBreak()], spacing: { before: 0, after: 0, line: 1, lineRule: LineRuleType.EXACT } };
+        output.push(guide ? new MeasuredPageBreak(options, guide) : new Paragraph(options));
+      }
       else if (node.type === 'columnBreak')
         output.push(new Paragraph({ children: [new ColumnBreak()], spacing: { before: 0, after: 0, line: 1, lineRule: LineRuleType.EXACT } }));
       else if (node.type === "horizontalRule")

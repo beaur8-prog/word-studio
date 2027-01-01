@@ -391,6 +391,26 @@ export function editSpacings(header: string) {
       }
       return attributes(open, { paraPrIDRef: output });
     },
+    soft(open: string) {
+      const id = integer(open, 'paraPrIDRef'),
+        original = definitions.get(id);
+      if (!original) return;
+      let output = id;
+      if (/<hh:breakSetting\b[^>]*\bpageBreakBefore="1"/.test(original)) {
+        const key = 'soft:' + id;
+        output = known.get(key) ?? -1;
+        if (output === -1) {
+          output = definitions.size + add.length;
+          if (output > 65534 || add.length >= 4096) return;
+          const updated = original
+            .replace(/<hh:paraPr\b[^>]*>/, (tag) => attributes(tag, { id: output }))
+            .replace(/<hh:breakSetting\b[^>]*>/g, (tag) => attributes(tag, { pageBreakBefore: 0 }));
+          add.push(updated);
+          known.set(key, output);
+        }
+      }
+      return attributes(open, { paraPrIDRef: output, pageBreak: 0 });
+    },
     hard(owner: Owner) {
       const shape = definitions.get(integer(owner.open, 'paraPrIDRef')) ?? '';
       return owner.open.includes(' pageBreak="1"') || /<hh:breakSetting\b[^>]*\bpageBreakBefore="1"/.test(shape);

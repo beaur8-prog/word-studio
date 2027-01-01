@@ -38,6 +38,7 @@ import { fitPageNumberFooter, headerDefinitions, headerPreviewPage, headerLayer,
 import { stageHwpFields } from './export-fields';
 import { importHwpNotes, stageHwpNotes } from './note-stories';
 import { hwpFootnoteLayoutAttribute, hwpFootnoteMarkAttribute, parseHwpFootnoteLayout } from '../hwp-footnote-layout';
+import { reclaimTerminalSheets } from './export-terminal-sheets';
 import { readFlowLines, restoreFlowLines, fitSingleGrids } from './native-flow-lines';
 import { layoutSource, readFlowGrids, restoreFlowGrids } from './native-flow-grid';
 import { readColumnLines, restoreColumnLines } from './native-column-lines';
@@ -4950,6 +4951,8 @@ export function serializeHwp(Core: typeof HwpDocument, html: string, page: PageS
     if (withSingleGrids !== doc) { doc.free(); doc = withSingleGrids; }
     const withColumnLines = restoreColumnLines(Core,doc,html,nativePrint?.pages,format);
     if (withColumnLines !== doc) { doc.free(); doc = withColumnLines; }
+    const compactSheets = reclaimTerminalSheets(Core, doc, nativePrint, format);
+    if (compactSheets !== doc) { doc.free(); doc = compactSheets; }
     onProgress?.({ label: `${format.toUpperCase()} 파일을 만드는 중…` });
     const output = format === 'hwp' ? doc.exportHwpWithReport() : doc.exportHwpxWithReport();
     try {

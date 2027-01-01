@@ -131,7 +131,39 @@ export const flowLineFormat = {
   renderHTML: (attrs: Record<string, unknown>) =>
     parseFlowLine(attrs.hwpFlowLine) ? { [flowLineAttribute]: String(attrs.hwpFlowLine) } : {},
 };
-export function captureFlowLines(root: HTMLElement) {
+
+// A measured cut is still a normal Word page break. Remember which ones
+// Studio added at an otherwise natural boundary, so that an empty terminal
+// line falling onto the next sheet does not create *another* page in HWP.
+// Nothing inferred about a paragraph alone makes a user break optional.
+export function terminalGuide(prev?: Element | null, next?: Element | null) {
+  if (!prev?.matches('p:empty') || !next?.matches('p')) return;
+  const left = parseFlowLine(prev.getAttribute(flowLineAttribute));
+  const right = parseFlowLine(next.getAttribute(flowLineAttribute));
+  if (
+    !left ||
+    !right ||
+    left[5] ||
+    left[6] ||
+    right[6] ||
+    !right[5] ||
+    right[7][1].length ||
+    !left.slice(0, 4).every((v, i) => v === right[i]) ||
+    left[4] + 1 !== right[4] ||
+    left[7][2].length !== 1 ||
+    !right[7][2].length
+  )
+    return;
+  const tail = left[7][2][0],
+    head = right[7][2][0];
+  const free = left[1] - tail[1] - tail[2];
+  if (free < -10 || free > tail[2] || head[1] > head[2] + right[8][3]) return;
+  return hwpWrapFingerprint(JSON.stringify([left.slice(0, 5), right[7][0], tail, head]));
+}
+export function measuredCut(value: unknown) {
+  return typeof value === 'string' && /^[0-9a-f]{16}$/.test(value) ? value : undefined;
+}
+export function captureFlowLines(root: HTMLElement, soft?: string[]) {
   if (!root.hasAttribute(flowLineAttribute) && !root.querySelector('[' + flowLineAttribute + ']')) return;
   const samples: FlowLine[] = [];
   let total = 0;
@@ -154,8 +186,11 @@ export function captureFlowLines(root: HTMLElement) {
     // An explicit editor break is part of the document. The print pass
     // below also emits breaks, including between pieces of one paragraph.
     const prior = p.previousElementSibling;
-    if (prior?.hasAttribute('data-page-break')) proof[6] = 1;
-    else if (prior?.hasAttribute('data-section-page')) {
+    if (prior?.hasAttribute('data-page-break')) {
+      const key = measuredCut(prior.getAttribute('data-hwp-measured-cut'));
+      if (key && soft && key === terminalGuide(prior.previousElementSibling, p)) soft.push(proof[7][0]);
+      proof[6] = 1;
+    } else if (prior?.hasAttribute('data-section-page')) {
       // Continuous sections can update the footer halfway down a page.
       // They do not introduce a physical break before this paragraph.
       try {

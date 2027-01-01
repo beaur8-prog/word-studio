@@ -101,7 +101,7 @@ export function sanitizeImportedHtml(source: string): {
       "data-type",
       "data-color",
       "data-colwidth",
-      "data-page-break",
+      "data-page-break", "data-hwp-measured-cut",
       "data-column-break",
       "data-section-page",
       "data-comment-ids",
