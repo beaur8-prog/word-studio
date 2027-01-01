@@ -971,6 +971,29 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
             page.columns === 1 && fragment.y >= page.top - tolerance && fragment.y + fragment.h <= bottom + tolerance;
         });
       const alignedFragments = alignedWithin(false);
+      // A grid that already has a continuation after the first page
+      // can have later cuts at whole paragraphs. Check both painted
+      // stories and all repeated bands instead of extrapolating a gap
+      // from one cell to the other or from the first page alone.
+      if (alignedFragments && repeatedBand && own.length === dims.colCount &&
+          (firstCell.length === 3 || firstCell.length === 2 && Math.abs(usedHeight - storedHeight) <= tolerance) &&
+          firstCell.slice(1).every(part => Math.abs((repeatedBand.get(part.pageIndex) ?? Infinity) - part.y) <= tolerance)) {
+        const profiles = own.map((cell, index) => sourcePaintedCellBefore(doc, [section, para, control, cell.index],
+          splitCellLines, pitches, index ? otherCell : firstCell, px(cell.paddingTop), px(cell.paddingBottom), true));
+        const gap = profiles[0]?.before[0];
+        const full = profiles.find(p => p?.fillsRow && p.cuts.length === firstCell.length - 1);
+        if (full && profiles.every(p => p && !p.terminalBlank &&
+            p.before.every(value => value === gap) && p.cuts.every(cut => !cut.continuedLine))) {
+          // A single last paragraph contributes only its painted band.
+          // Retaining the unsplit minimum here would add its leading
+          // again and displace the first ordinary row on the third sheet.
+          if (firstCell.length === 3 && full.cuts[1].paragraph === full.before.length - 1 &&
+              usedHeight < storedHeight && usedHeight >= storedHeight * .85 && usedHeight <= 2000)
+            paintedRows.set(row, Math.round(usedHeight * 100) / 100);
+          own.forEach((cell, index) => beforeByCell.set(cell.index, profiles[index]!.before));
+          continue;
+        }
+      }
       const startsAtBand = firstCell.length === 2 && repeatedBand &&
         firstCell[0].y > (repeatedBand.get(firstCell[0].pageIndex) ?? Infinity) + tolerance &&
         Math.abs((repeatedBand.get(firstCell[1].pageIndex) ?? Infinity) - firstCell[1].y) <= tolerance;

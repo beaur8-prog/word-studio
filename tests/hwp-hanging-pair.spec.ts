@@ -57,7 +57,7 @@ test('a proved manual break consumes only its ink at a page edge and a scaled la
   }
   await page.getByRole('button', { name: '파일', exact: true }).click();
   await page.locator('.backstage-nav button').filter({ hasText: '인쇄 미리보기' }).click();
-  const sheets = page.locator('.print-page .print-content');
+  const sheets = page.locator('.print-layout.preview .print-page .print-content');
   await expect(sheets).toHaveCount(11, { timeout: 20_000 });
   const result = await layout(sheets.first().locator('xpath=../..'));
   expect(result.titles).toEqual([1]);
@@ -102,7 +102,7 @@ test('centred grid labels and nested inline illustrations keep their source shee
   }
   await page.getByRole('button', { name: '파일', exact: true }).click();
   await page.locator('.backstage-nav button').filter({ hasText: '인쇄 미리보기' }).click();
-  const sheets = page.locator('.print-page .print-content');
+  const sheets = page.locator('.print-layout.preview .print-page .print-content');
   await expect(sheets).toHaveCount(48, { timeout: 50_000 });
   expect(await sizes(sheets.nth(45))).toEqual(expected);
 });
@@ -130,8 +130,20 @@ test('a headerless grid only defers its intact source row while the text and geo
   }
   await page.getByRole('button', { name: '파일', exact: true }).click();
   await page.locator('.backstage-nav button').filter({ hasText: '인쇄 미리보기' }).click();
-  const sheets = page.locator('.print-page .print-content');
+  const sheets = page.locator('.print-layout.preview .print-page .print-content');
   await expect(sheets).toHaveCount(35, { timeout: 45_000 });
+  // A transparent empty paragraph above a mixed title contributes height,
+  // but no ink. Keep all three originals' line ends after the second save.
+  for (const [sheet, ends] of [[20, [34, 64, 90]], [23, [32, 65, 94]], [26, [28, 54]]] as const) {
+    const item = sheets.nth(sheet-1).locator('p[data-hwp-source-wrap*="'+JSON.stringify(ends)+'"]');
+    await expect(item).toHaveCount(1);
+    expect(await item.evaluate(async p => {
+      const { paragraphLineOffsets } = await import('/src/paragraph-fragments.ts');
+      const { normalizeHwpWrapText } = await import('/src/hwp-text-advances.ts');
+      const text = p.textContent!;
+      return [...paragraphLineOffsets(p as HTMLElement),text.length].map(i => normalizeHwpWrapText(text.slice(0,i)).length);
+    }), 'wraps on sheet '+sheet).toEqual(ends);
+  }
   const row = sheets.nth(31).locator(selector).first();
   await expect(row).toBeAttached();
   expect(await row.evaluate(async r => {

@@ -525,7 +525,22 @@ function terminalInkBottom(paragraph: HTMLElement, range: Range): number | null 
 
 function retainedFirstLineTop(paragraph: HTMLElement, range: Range, body: DOMRect, paragraphBox: DOMRect): number {
   const normalTop = paragraphBox.top - .5;
-  const previous = paragraph.previousElementSibling;
+  let previous = paragraph.previousElementSibling;
+  // A blank spacer still occupies its full line. It has no painted text
+  // (the editor supplies a zero-width ::after). Retain the existing
+  // first-line envelope only above a plain spacer, still checking the
+  // last real line before the spacer as well as the page edge.
+  if (previous instanceof HTMLParagraphElement && previous.matches(':empty[data-exact-line-height]') &&
+      !previous.matches('[data-paragraph-border-box],[data-word-paragraph-bottom-border]')) {
+    const style = getComputedStyle(previous);
+    const tail = getComputedStyle(previous, '::after').content;
+    if (style.backgroundColor !== 'rgba(0, 0, 0, 0)' || style.backgroundImage !== 'none' ||
+        style.boxShadow !== 'none' || style.outlineStyle !== 'none' || style.borderStyle !== 'none' ||
+        style.display !== 'block' || !previous.getBoundingClientRect().height ||
+        getComputedStyle(previous, '::before').content !== 'none' ||
+        tail !== 'none' && tail !== '"\u200b"') return normalTop;
+    previous = previous.previousElementSibling;
+  }
   if (!(previous instanceof HTMLParagraphElement) || !previous.textContent?.trim() ||
       previous.matches('[data-paragraph-border-box],[data-word-paragraph-bottom-border]') ||
       previous.querySelector('img,svg,table,mark,[data-note-reference],[data-document-field],[data-word-overlap],' +

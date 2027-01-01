@@ -68,7 +68,7 @@ for (const [name, pages] of [['standard-lease', 6], ['deposit-guarantee-consent'
     }
     await page.getByRole('button', { name: '파일', exact: true }).click();
     await page.locator('.backstage-nav button').filter({ hasText: '인쇄 미리보기' }).click();
-    const sheets = page.locator('.print-page .print-content');
+    const sheets = page.locator('.print-layout.preview .print-page .print-content');
     await expect(sheets).toHaveCount(pages, { timeout: 20_000 });
     expect(await storedLines(sheets.first().locator('xpath=../..'))).toEqual({ measured: count, differences: [] });
   });
