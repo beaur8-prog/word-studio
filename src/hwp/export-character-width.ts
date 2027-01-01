@@ -65,10 +65,13 @@ export function stageHwpCharacterStyles(html: string, includeLatin = true) {
     let nextColor = crypto.getRandomValues(new Uint32Array(1))[0] % 0x1000000;
     // The print tree can wrap the terminal spaces of an otherwise uniform
     // run in a plain span. It inherits the same color and glyph width.
-    staged = html.replace(/<span\b([^>]*)>([^<>]+)(?:<span>(?:\s|&nbsp;)+<\/span>)?<\/span>/gi, (whole, attributes: string, content: string) => {
+    // Tiptap nests emphasis inside the text-style span. These marks
+    // inherit its width and script fonts. Restrict descendants to plain
+    // formatting tags so another authored color can never be replaced.
+    staged = html.replace(/<span\b([^>]*)>((?:[^<>]|<\/?(?:strong|em|b|i|s|u|sub|sup)>)+)(?:<span>(?:\s|&nbsp;)+<\/span>)?<\/span>/gi, (whole, attributes: string, content: string) => {
       const css = /(?:^|\s)style="([^"]*)"/i.exec(attributes);
       if (!css) return whole;
-      const text = literal(content);
+      const text = literal(content.replace(/<[^>]*>/g, ''));
       if (!text) return whole;
       const width = [...css[1].matchAll(widthDeclaration)].at(-1);
       const declaredRatio = parseCharacterScale(width?.[1]);

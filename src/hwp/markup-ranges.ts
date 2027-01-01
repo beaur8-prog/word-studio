@@ -3,6 +3,12 @@ type Range = { start: number; end: number; open: string; inner: string };
  * quoted family at the semicolon in &quot;. Keep the same encoding in the
  * body and stories, leaving section JSON and escaped text untouched. */
 export function nativePasteHtml(source: string) {
+  // Word's four-per-em space is the editable representation of
+  // hp:fwSpace. The native paste API uses U+2007 for that control,
+  // while a literal U+2005 there is painted as a full glyph. Translate
+  // only visible text, never a URL, inline style or section definition.
+  if (source.includes('\u2005')) source = source.replace(/<[^>]*>|[^<]+/g,
+    token => token.startsWith('<') ? token : token.replaceAll('\u2005', '\u2007'));
   return source.replaceAll('&nbsp;', '\u00a0')
     .replace(/(?<=\s)style="([^"]*)"/g, (_, css: string) => `style="${css.replace(/&quot;/g, "'")}"`);
 }

@@ -1,6 +1,8 @@
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 const fixture = createRequire(import.meta.url)('./hwp-fixed-spaces-fixture.cjs');
 for (const placement of ['body', 'cell', 'nested']) for (const format of ['hwp', 'hwpx']) test(`${format} ${placement} fwSpace keeps native quarter-em width without deleting spaces through two DOCX saves`, async ({ page }, info) => {
   const input = (await fixture())[`${format}-${placement}`];
@@ -8,7 +10,7 @@ for (const placement of ['body', 'cell', 'nested']) for (const format of ['hwp',
   await page.getByRole('textbox', { name: '문서 편집 영역', exact: true }).waitFor();
   const result = await page.evaluate(async ({ bytes, format }) => {
     const { HwpReaderSession } = await import('/src/hwp/reader.ts');
-    const { importEditableHwp } = await import('/src/hwp/editing.ts');
+    const { importEditableHwp, exportEditableHwp } = await import('/src/hwp/editing.ts');
     const { exportDocx, importFile } = await import('/src/document-io.ts');
     const { parseDocumentHtml, editorExtensions } = await import('/src/extensions.ts');
     const { generateHTML } = await import('/node_modules/.vite/deps/@tiptap_react.js');
@@ -34,7 +36,16 @@ for (const placement of ['body', 'cell', 'nested']) for (const format of ['hwp',
       const model = { ...literal.document, content: parseDocumentHtml(literal.html!) };
       const blob = await exportDocx(model), back = await importFile(new File([blob], 'literal.docx'));
       const holder = document.createElement('div'); holder.innerHTML = back.html!;
-      return { states, files, literal: holder.textContent };
+      const native = await exportEditableHwp(doc, format);
+      const reopened = new HwpReaderSession();
+      try {
+        await reopened.open(new File([native.blob], 'again.' + format));
+        const edited = importEditableHwp(await reopened.editable(), 'again.' + format);
+        const root = document.createElement('div');
+        root.innerHTML = generateHTML(edited.content, editorExtensions);
+        const restored = [...root.querySelectorAll('p')].find(p => p.textContent?.includes('본문'))?.textContent;
+        return { states, files, restored, literal: holder.textContent, native: [...new Uint8Array(await native.blob.arrayBuffer())] };
+      } finally { reopened.close(); }
     } finally { session.close(); }
   }, { bytes: [...input.bytes], format });
   await fs.writeFile(info.outputPath('fixed-space-states.json'), JSON.stringify({ native: input.widths, states: result.states }, null, 2));
@@ -44,6 +55,20 @@ for (const placement of ['body', 'cell', 'nested']) for (const format of ['hwp',
     expect(state.widths).toHaveLength(4);
     for (const space of state.widths) { expect(space.font).toBeCloseTo(20, 2); expect(space.width).toBeCloseTo(space.font / 4, 1); }
   }
+  expect(result.restored).toBe(input.text.replaceAll('\u2007', '\u2005'));
+  const core = dirname(createRequire(import.meta.url).resolve('@rhwp/core'));
+  const { default: init, HwpDocument } = await import(pathToFileURL(join(core, 'rhwp.js')).href);
+  await init({ module_or_path: await fs.readFile(join(core, 'rhwp_bg.wasm')) });
+  const native = new HwpDocument(Uint8Array.from(result.native));
+  try {
+    let controls = 0;
+    for (const run of JSON.parse(native.getPageTextLayout(0)).runs)
+      for (const [i, ch] of [...run.text].entries()) if (ch === '\u2007') {
+        controls++;
+        expect(Math.abs(run.charX[i + 1] - run.charX[i] - run.fontSize / 4)).toBeLessThan(.11);
+      }
+    expect(controls).toBe(4);
+  } finally { native.free(); }
   expect(result.literal).toBe('LITERAL END');
 });
 

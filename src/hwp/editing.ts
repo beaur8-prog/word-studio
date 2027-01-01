@@ -81,8 +81,12 @@ async function renderedBody(root: HTMLElement, doc: StudioDocument, checkpoint?:
   document.body.append(root);
   try {
     const textBoxes = prepareHwpExportTextBoxes(root);
-    const latinRuns = [...root.querySelectorAll<HTMLElement>(`span[${hwpLatinFontAttribute}]`)]
-      .filter(span => activeHwpLatinFont(span.getAttribute(hwpLatinFontAttribute), span.style.fontFamily))
+    // The native style bridge temporarily tags complete text-style
+    // runs by color. Preserve the inherited ink on scaled Word text too.
+    const styledRuns = [...root.querySelectorAll<HTMLElement>(
+      `span[${hwpLatinFontAttribute}],span[style*="${characterScaleProperty}"]`)]
+      .filter(span => activeHwpLatinFont(span.getAttribute(hwpLatinFontAttribute), span.style.fontFamily) ||
+        !span.style.color && span.style.getPropertyValue(characterScaleProperty))
       .map(span => ({ span, color: getComputedStyle(span).color }));
     const emptyText = 'WORDSTUDIO-EMPTY-PARAGRAPH-' + crypto.randomUUID();
     const literal = root.textContent ?? '';
@@ -197,7 +201,7 @@ async function renderedBody(root: HTMLElement, doc: StudioDocument, checkpoint?:
       const pause = checkpoint?.();
       if (pause) await pause;
     }
-    for (const { span, color } of latinRuns) span.style.color = color;
+    for (const { span, color } of styledRuns) span.style.color = color;
     // The Hancom parser reads cell dimensions, rather than Tiptap's grid attrs
     // and TR heights. Materialize the same grid in TD CSS before serialization.
     // Read all sizes before any writes. A plain table created in Studio has
