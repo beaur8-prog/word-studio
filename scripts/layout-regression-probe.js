@@ -10,7 +10,7 @@ import { createPrintLayout } from '../src/print-layout.ts';
 import { wordLayoutOptions } from '../src/word-trailing-spaces.ts';
 import { defaultPage } from '../src/types.ts';
 import { paragraphLineOffsets, paragraphTextWalker } from '../src/paragraph-fragments.ts';
-import { compareLayouts, failedChecks, normalize } from './layout-comparison.mjs';
+import { compareLayouts, failedChecks, normalize, firstVisible, visibleRunX } from './layout-comparison.mjs';
 
 function paragraphs(groups) {
   const entries=[];
@@ -75,7 +75,7 @@ async function hancom(file,signal) {
         const lines=entry(groups,key,path.length>0,page,!run.charStart);
         const mid=run.y+run.h/2, last=lines.at(-1);
         if(last && Math.abs(last.mid-mid)<Math.max(2,Math.min(last.h,run.h)*.45))last.text+=text;
-        else lines.push({x:run.x,y:run.y,h:run.h,mid,page,text});
+        else lines.push({x:visibleRunX(run),y:run.y,h:run.h,mid,page,text});
       }
       const keys=pageTableKeys(grids,page);
       for(const t of grids){
@@ -120,7 +120,7 @@ function lineFragments(p,origin,page) {
       const text=normalize(raw.slice(i,end));
       if(text){
         if(!lines[line]){
-          range.setStart(node,i);range.setEnd(node,end);
+          range.setStart(node,i+firstVisible(raw.slice(i,end)));range.setEnd(node,end);
           const box=Array.from(range.getClientRects()).find(r=>r.height>=1 && r.width>.05);
           lines[line]={page,x:box?box.left-origin.left:null,y:box?box.top-origin.top:null,text:''};
         }

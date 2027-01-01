@@ -1,6 +1,24 @@
 // Inputs include normalized text only while the probe is running. Reports
 // use source positions, not excerpts. Repeated labels cannot earn a match.
 export const normalize = text => (text || '').normalize('NFKC').replace(/[\s\u0000-\u001f\u00ad\u200b\u2060\ufeff\ufffc]/gu,'');
+// Character positions are compared at the first visible character. A
+// whitespace-only run may become part of its neighbour during a DOCX save.
+// The viewer indexes Unicode scalars. DOM Range indexes UTF-16 code units.
+export function firstVisible(text) {
+  for (let offset = 0; offset < text.length;) {
+    const char = String.fromCodePoint(text.codePointAt(offset));
+    if (normalize(char)) return offset;
+    offset += char.length;
+  }
+  return text.length;
+}
+export function visibleRunX(run) {
+  const first = firstVisible(run.text);
+  if (first === run.text.length) return null;
+  if (first === 0) return run.x;
+  const distance = run.charX?.[Array.from(run.text.slice(0,first)).length];
+  return Number.isFinite(distance) && Number.isFinite(run.x) ? run.x + distance : null;
+}
 const mm = n => Math.round(n*25.4/96*1000)/1000;
 const stats = values => {
   if(!values.length)return {measured:0,mean:null,p95:null,max:null};

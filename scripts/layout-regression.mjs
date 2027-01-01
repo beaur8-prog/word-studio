@@ -31,7 +31,7 @@ if(!formats.every(x=>x==='hwp'||x==='hwpx') || !Number.isInteger(options.maxPage
   !Number.isSafeInteger(timeout) || timeout<1000 || timeout>2147483647)throw Error(help);
 const out=path.resolve(flags.out||path.join(root,'analysis','layout-'+new Date().toISOString().replace(/[:.]/g,'-')));
 const baseline=flags.baseline && JSON.parse(await readFile(flags.baseline,'utf8'));
-if(baseline && (baseline.schema!==1||!Array.isArray(baseline.files)))throw Error('이전 레이아웃 보고서 형식을 확인하세요.');
+if(baseline && (baseline.schema!==1||baseline.coordinates!=='first-visible'||!Array.isArray(baseline.files)))throw Error('이전 레이아웃 보고서 형식을 확인하세요.');
 const baselineKey=file=>file.fixture||file.sha256;
 const previous=new Map((baseline?.files||[]).map(f=>[baselineKey(f),f]));
 const pending=new Set(previous.keys());
@@ -57,7 +57,7 @@ async function sha256(file) {
   for await(const chunk of createReadStream(file))hash.update(chunk);
   return hash.digest('hex');
 }
-const report={schema:1,generatedAt:new Date().toISOString(),platform:process.platform,options,files:[],missingBaseline:[]};
+const report={schema:1,coordinates:'first-visible',generatedAt:new Date().toISOString(),platform:process.platform,options,files:[],missingBaseline:[]};
 const safe=value=>String(value).replace(/[|\r\n<>\\[\]\x00-\x1f]/g,' ');
 const fraction=(n,d)=>d?n+'/'+d:'—';
 const metric=n=>n==null?'—':n.toFixed(2);
@@ -67,7 +67,7 @@ function markdown(){
     report.generatedAt+' · '+report.platform+' · Chromium '+report.browser,'',
     '한글 형식의 기준은 내장 HWP 뷰어이고, DOCX의 기준은 Word Studio 인쇄입니다. 외부 Word와 한컴오피스는 측정하지 않았습니다.',
     '동일한 본문 또는 셀 안에서 공백을 제외한 텍스트가 양쪽에 한 번씩 나타나는 문단만 위치와 줄바꿈을 비교했습니다. 반복 문구와 미대응 문단은 일치로 세지 않습니다.',
-    '시작점은 같은 쪽에서 첫 글줄의 좌상단을 비교합니다. 표는 논리 표 수가 같을 때 원본 순서와 행·열·반복 순번으로 대응합니다. 셀 경계는 네 변 중 최대 오차입니다.',
+    '시작점은 같은 쪽에서 공백과 제어 문자를 제외한 첫 글자 영역의 좌상단을 비교합니다. 표는 논리 표 수가 같을 때 원본 순서와 행·열·반복 순번으로 대응합니다. 셀 경계는 네 변 중 최대 오차입니다.',
     '허용치로 쪽수 차이 '+options.maxPages+'쪽, 위치 '+options.tolerance+'mm, 최소 문단 대응률 '+options.coverage+'%를 사용했습니다.',
     '','| 문서 | 단계 | 쪽수 | 대응/원본 | 같은 쪽/대응 | 같은 줄바꿈/대응 | 시작점 p95 (mm) | 같은 분할/표 | 같은 병합/셀 | 셀 경계 p95 (mm) | 회귀 |',
     '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',

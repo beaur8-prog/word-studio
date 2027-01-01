@@ -77,7 +77,7 @@ scope.onmessage = async ({ data }) => {
         if(action==='geometry') {
           const runs = (layout.runs ?? []).filter((run: {headerFooter?:boolean;paraIdx:number})=>!run.headerFooter && run.paraIdx!==0xffffffff)
             .map((run: Record<string,unknown>)=>({text:run.text,secIdx:run.secIdx,paraIdx:run.parentParaIdx??run.paraIdx,
-              cellPath:run.cellPath,charStart:run.charStart,x:run.x,y:run.y,h:run.h,w:run.w}));
+              cellPath:run.cellPath,charStart:run.charStart,charX:run.charX,x:run.x,y:run.y,h:run.h,w:run.w}));
           const tables=(JSON.parse(document.getPageControlLayout(page)).controls ?? [])
             .filter((item:{type:string;headerFooter?:boolean})=>item.type==='table' && !item.headerFooter);
           result={runs,tables};

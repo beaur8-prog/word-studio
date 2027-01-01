@@ -57,3 +57,13 @@ test('fixed-key comparison catches a lost correct page even if the net score ris
   assert.equal(current.paragraphs.samePages,old.paragraphs.samePages+1);
   assert.deepEqual(regressions(old,current,1),['p2:page','p2:offset']);
 });
+
+test('first visible positions do not depend on whitespace-only run boundaries', async () => {
+  const { firstVisible, visibleRunX } = await tools;
+  assert.equal(firstVisible('\t \u00a0\u200b가'), 4);
+  assert.equal(firstVisible('\u200b𝓐'), 1);
+  assert.equal(visibleRunX({text:'   ', x:43}), null);
+  assert.equal(visibleRunX({text:'    한글',x:42,charX:[0,7,14,21,28,42,56]}), 70);
+  assert.equal(visibleRunX({text:'한글',x:70}), 70);
+  assert.equal(visibleRunX({text:'    한글',x:42}), null);
+});
