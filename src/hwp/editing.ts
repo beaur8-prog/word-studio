@@ -549,6 +549,21 @@ function fitPageTables(root: HTMLElement) {
       const fitRows = kind === 'grid' || kind === 'form' || kind === 'inline' || !!copy.querySelector('table');
       const lines = paragraphs.map(p => ({ p, line: parseFloat(p.style.lineHeight),
         font: parseFloat(getComputedStyle(p).fontSize) }));
+      // A narrow proportional fallback can hide lines the HWP reader
+      // painted in a fixed-pitch cell. Measure the full authored line
+      // budget for this grid, without adding any breaks or heights to it.
+      const fixedLines = !useWindowsHwpMetrics() && measuredCells ? lines.flatMap(({p,line}) => {
+        if (!p.matches('td > p[data-hwp-source-wrap]') || !(line > 0) ||
+            !/^(?:돋움체|DotumChe)$/i.test(p.style.fontFamily.replace(/["']/g,''))) return [];
+        const wrap = parseHwpSourceWrap(p.dataset.hwpSourceWrap);
+        if (!wrap || !(wrap.cellWidth || wrap.nestedMeasure) || wrap.ends.length < 2 ||
+            wrap.fingerprint !== hwpWrapFingerprint(p.textContent || '')) return [];
+        return [{p, count: wrap.ends.length, minHeight:p.style.minHeight}];
+      }) : [];
+      const reserveLines = () => {
+        for (const {p,count} of fixedLines) p.style.minHeight = parseFloat(p.style.lineHeight) * count + 'px';
+      };
+      reserveLines();
       const images = [...copy.querySelectorAll('img:not([data-image-floating])')].map(img =>
         ({ img, width: Number(img.getAttribute('width')), height: Number(img.getAttribute('height')) }));
       const rows = [...copy.querySelectorAll<HTMLElement>('tr,td,th')].map(row => ({ row, height: parseFloat(row.style.height) }));
@@ -565,6 +580,7 @@ function fitPageTables(root: HTMLElement) {
         }
         if (fitRows) for (const {row, height} of rows) if (height > 0)
           row.style.height = (height * (1 - Math.min(amount, .1))) + 'px';
+        reserveLines();
         return copy.getBoundingClientRect().height / scale;
       };
       const natural = copy.getBoundingClientRect().height / scale;
@@ -577,6 +593,7 @@ function fitPageTables(root: HTMLElement) {
         if (adjust(mid) <= target + 1) hi = mid; else lo = mid;
       }
       adjust(hi);
+      for (const {p,minHeight} of fixedLines) p.style.minHeight = minHeight;
       columns?.remove();
       spacers.forEach(br => br.remove());
       paragraphs.forEach((p, i) => {

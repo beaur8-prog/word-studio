@@ -40,6 +40,7 @@ import { layoutCellCharacterScale } from './cell-character-scale';
 import { layoutHwpInlineTextBoxLines } from './hwp-inline-textbox-print';
 import { hwpFloatingBoxFontFallback, hwpFloatingBoxProofSelector, layoutHwpFloatingTextBoxLines } from './hwp-floating-textbox-print';
 import { layoutNestedHwpHangingScale } from './hwp-nested-hanging-layout';
+import { layoutFixedCells, prepareFixedCellFace } from './hwp-fixed-cell-fallback';
 import { layoutHwpSourceAdvances, layoutShortHwpCellWidths, layoutMixedHwpCellRuns, prepareHwpSourceFlow } from './hwp-text-advance-layout';
 import { hwpPrintBodyCandidates, prepareHwpPrintBodies } from './hwp-print-body-density';
 import { layoutHwpPaintedHangingLines, layoutHwpAuthoredHangingCellScale, layoutHwpCellWidthFallbacks, layoutHwpCompactCellFaces, layoutHwpExpandedCellRows, layoutHwpFittedCellLineEnds, layoutHwpScaledCellLines, layoutHwpSingleCellLines, layoutHwpSourceCellLines, markHwpSourceCellLineGroups, preserveHwpCellLinesBeforeSplit, restoreHwpContinuedTableLines, sourceLineBoundaries } from './hwp-source-cell-lines';
@@ -165,6 +166,7 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
     noteBodies.set(note.dataset.documentNote!, note); note.remove();
   }
   const keepChains = wordKeepChains(source), protectedKeeps = new WeakSet<HTMLElement>();
+  let fixedFallback: ReadonlySet<string> | undefined;
   let hwpSourceFlow: Awaited<ReturnType<typeof prepareHwpSourceFlow>>;
   let settings = initialPage, pageNumber = 0, content: HTMLElement, footnotes: HTMLElement;
   let deferredNotes = new Set<string>();
@@ -488,6 +490,7 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
     layoutMixedHwpCellRuns(table);
     layoutJustifiedCellRuns(table);
     if (wordLayout.paintHwpCellLines !== false) {
+      if (fixedFallback?.size) layoutFixedCells(table, fixedFallback);
       layoutNestedHwpHangingScale(table);
       layoutHwpSingleCellLines(table);
       layoutHwpScaledCellLines(table);
@@ -1135,6 +1138,8 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
     }));
     signal?.throwIfAborted();
     hwpSourceFlow = await prepareHwpSourceFlow(source);
+    if (wordLayout.paintHwpCellLines !== false)
+      fixedFallback = await prepareFixedCellFace(source.querySelectorAll<HTMLElement>('td > p[data-hwp-source-wrap*="cellWidth"],td > p[data-hwp-source-wrap*="nestedMeasure"]'));
     newPage();
     const children = [...source.children]; let processed = 0, yieldedAt = performance.now();
     const checkRows = wordLayout.interactive ? layoutCheckpoint(() => signal?.throwIfAborted()) : undefined;

@@ -333,7 +333,14 @@ export const HwpCellLineMetrics = Extension.create({
           }
           if (terminal) Object.assign(attributes, { 'data-hwp-cell-terminal': 'true', 'data-hwp-cell-advance': String(advance), 'data-hwp-cell-end': String(end) });
           decorations.push(Decoration.node(pos, pos + node.nodeSize, attributes, fixed ? { terminalOwner: node } : undefined));
-          const prefixEnd = terminal ? view.posAtDOM(terminal.node, terminal.offset) : pos + 1;
+          // A restoration can re-wrap a paragraph while the previous prefix
+          // still raises part of the new last line. Such a run looks like a
+          // separate line in the live Range. Use the boundary measured in
+          // the undecorated clone, only for its verified advance projection.
+          const measured = Number(dom.dataset.hwpMeasuredTerminal);
+          const prefixEnd = !terminal ? pos + 1 :
+            measured > 0 && measured < node.content.size && Number.isInteger(measured)
+              ? pos + 1 + measured : view.posAtDOM(terminal.node, terminal.offset);
           if (terminal && prefixEnd > pos + 1) decorations.push(Decoration.inline(pos + 1, prefixEnd,
             { 'data-hwp-cell-prefix': 'true', style: hwpCellPrefixStyle(advance, end) }));
           values.push(`${pos}:${font}:${height}:${face || ''}:${prefixEnd}:${terminal ? terminal.shift : ''}:${fixed}:${gridStrut}`);

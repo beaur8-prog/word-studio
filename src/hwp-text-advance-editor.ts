@@ -1,3 +1,5 @@
+import { missingFixedCellCandidate, prepareFixedCellFace, projectFixedCell } from './hwp-fixed-cell-fallback';
+import { familyName } from './hwp/source-fonts';
 import { editorPaperRects } from './editor-visible-pages';
 import { fitWindowsSplitInk, windowsSplitInkCandidate } from './hwp-cell-ink-layout';
 import { dispatchLayoutDecorations } from './editor-layout-decorations';
@@ -28,7 +30,7 @@ type EditorAdvanceProbe = {
   paragraph: HTMLElement; node: ModelNode; start: number; width: number; height: number;
   marginRight: number; signature: string; lang: string;
   styles: readonly (readonly [typeof measuredStyles[number], string])[];
-  mixed: boolean; splitInk?: boolean; column?: boolean; justifiedWidth?: number; allowance?: HwpFlowAllowance; widthAdjustment?: HwpCellWidthAdjustment;
+  fixed: boolean; mixed: boolean; splitInk?: boolean; column?: boolean; justifiedWidth?: number; allowance?: HwpFlowAllowance; widthAdjustment?: HwpCellWidthAdjustment;
   hasCellGap?: boolean;
 };
 const probesPerBatch = 64;
@@ -48,6 +50,7 @@ async function editorAdvances(view: EditorView, cache: WeakMap<ModelNode, Cached
     if (plan.baseHeight || plan.widthDelta) {
       const attributes: Record<string, string> = {};
       if (plan.baseHeight) attributes[sourceFlowDecoration] = String(plan.baseHeight);
+      if (plan.terminalStart) attributes['data-hwp-measured-terminal'] = String(plan.terminalStart);
       if (plan.widthDelta) {
         attributes[sourceWidthDecoration] = String(plan.widthDelta);
         const proof = parseHwpSourceWrap(node.attrs.hwpSourceWrap);
@@ -64,9 +67,12 @@ async function editorAdvances(view: EditorView, cache: WeakMap<ModelNode, Cached
       decorations.push(Decoration.inline(start + from, start + to,
         { nodeName: 'span', [hwpSourceAdvanceRun]: 'true', style }, { style }));
   };
+  const missing = await prepareFixedCellFace(view.dom.querySelectorAll<HTMLElement>(
+    'td > p[data-hwp-source-wrap*="cellWidth"],td > p[data-hwp-source-wrap*="nestedMeasure"]'));
+  if (!isCurrent()) return;
   view.state.doc.descendants((node, pos) => {
     if (node.type.name !== 'paragraph' || !node.attrs.hwpSourceWrap && node.attrs.hwpSourceSpaces !== true ||
-        node.content.content.some(child => !child.isText)) return;
+        node.content.content.some(child => !child.isText && child.type.name !== 'hardBreak')) return;
     const actual = view.nodeDOM(pos);
     if (!(actual instanceof HTMLElement)) return;
     if (actual.dataset.hwpSourceWrap?.includes('"intactRow"') && editorHwpIntactTail(actual, scale ??= documentScale(stack ?? view.dom))) {
@@ -98,6 +104,9 @@ async function editorAdvances(view: EditorView, cache: WeakMap<ModelNode, Cached
         return;
       }
     }
+    const fixed = missing.size > 0 && missing.has(familyName(actual.style.fontFamily)) &&
+      missingFixedCellCandidate(actual, scale ??= documentScale(stack ?? view.dom));
+    if (!fixed && node.content.content.some(child => !child.isText)) return;
     const short = shortHwpCellWidthParagraph(actual);
     const mixed = actual.hasAttribute('data-hwp-source-wrap') &&
       mixedHwpCellRunParagraph(actual, scale ??= documentScale(stack ?? view.dom));
@@ -108,7 +117,7 @@ async function editorAdvances(view: EditorView, cache: WeakMap<ModelNode, Cached
       ? justifiedCellRunWidth(actual, scale ??= documentScale(stack ?? view.dom), activeWidth) : undefined;
     const splitInk = actual.dataset.hwpSourceWrap?.includes('"cellInk"') === true &&
       windowsSplitInkCandidate(actual, scale ??= documentScale(stack ?? view.dom));
-    if (!splitInk && justifiedWidth === undefined && !column && !short && !mixed && !hwpSourceAdvanceParagraph(actual)) return;
+    if (!fixed && !splitInk && justifiedWidth === undefined && !column && !short && !mixed && !hwpSourceAdvanceParagraph(actual)) return;
     const css = getComputedStyle(actual);
     const marginRight = (parseFloat(css.marginRight) || 0) + activeWidth;
     const factor = justifiedWidth === undefined ? 1 : new DOMMatrixReadOnly(css.transform).a;
@@ -153,12 +162,12 @@ async function editorAdvances(view: EditorView, cache: WeakMap<ModelNode, Cached
     // Restoring text may restore the terminal-space mark one frame later.
     // It selects a different fallback font, even when the model is unchanged.
     const columnTail = column && actual.querySelector('[data-hwp-column-tail]') !== null;
-    const signature = [lang, mixed, splitInk, justifiedWidth, splitInk || column ? columnTail : justifiedWidth === undefined ? height : null, width, widthAdjustment?.delta ?? 0, allowance || 0,
+    const signature = [lang, fixed, mixed, splitInk, justifiedWidth, splitInk || column ? columnTail : justifiedWidth === undefined ? height : null, width, widthAdjustment?.delta ?? 0, allowance || 0,
       ...measuredStyles.slice(1).map(property => css[property])].join('|');
     const previous = cache.get(node);
     if (previous?.signature === signature) { append(node, pos + 1, previous.plan, marginRight); return; }
     probes.push({ paragraph: actual, node, start: pos + 1, width, height, marginRight, signature, lang,
-      styles: measuredStyles.map(property => [property, css[property]] as const), mixed, splitInk, column, justifiedWidth, allowance, widthAdjustment });
+      fixed, styles: measuredStyles.map(property => [property, css[property]] as const), mixed, splitInk, column, justifiedWidth, allowance, widthAdjustment });
   });
   // The editor probes are independent, absolutely positioned paragraphs. They
   // can be measured in bounded batches without changing their context or the
@@ -177,7 +186,7 @@ async function editorAdvances(view: EditorView, cache: WeakMap<ModelNode, Cached
       // editor's page gutter in a measurement of the unbroken source.
       // Otherwise the next pass can retract the line, lose the gutter,
       // and repeat. The live widget and every authored break stay in place.
-      if (allowance === 'container' || measurement.splitInk) {
+      if (allowance === 'container' || measurement.splitInk || measurement.fixed) {
         for (const gap of probe.querySelectorAll('span.pagination-cell-gap.ProseMirror-widget')) {
           measurement.hasCellGap = true;
           gap.remove();
@@ -187,7 +196,7 @@ async function editorAdvances(view: EditorView, cache: WeakMap<ModelNode, Cached
       // Undo can restore the two source runs after the terminal-line painter
       // has already marked the former line break. Measure the authored runs
       // on the clone. The live editor keeps those marks until the line fits.
-      if ((measurement.splitInk || measurement.justifiedWidth !== undefined || widthAdjustment) && probe.dataset.hwpCellTerminal === 'true')
+      if ((measurement.fixed || measurement.splitInk || measurement.justifiedWidth !== undefined || widthAdjustment) && probe.dataset.hwpCellTerminal === 'true')
         unwrapHwpCellPrefixes(probe);
       probe.normalize();
       if (node.textContent !== probe.textContent) continue;
@@ -206,7 +215,17 @@ async function editorAdvances(view: EditorView, cache: WeakMap<ModelNode, Cached
     if (!addresses.size) continue;
     document.body.append(host);
     try {
-      for (const [probe, { node, start, width, height, signature, splitInk, column, justifiedWidth, marginRight, hasCellGap }] of addresses) {
+      for (const [probe, { node, start, width, height, signature, fixed, splitInk, column, justifiedWidth, marginRight, hasCellGap }] of addresses) {
+        if (fixed && Math.abs(probe.getBoundingClientRect().width - width) <= 1 / 64) {
+          const plan = projectFixedCell(probe);
+          if (plan) {
+            cache.set(node, { signature, width, plan });
+            append(node, start, plan, marginRight);
+            addresses.delete(probe);
+            probe.remove();
+            continue;
+          }
+        }
         if (splitInk || column || justifiedWidth !== undefined) {
           const tracking = splitInk ? fitWindowsSplitInk(probe) : justifiedWidth === undefined ? measureHwpColumnRuns(probe) : fitJustifiedCellRuns(probe, justifiedWidth);
           let from = 0;

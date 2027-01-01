@@ -825,7 +825,7 @@ export async function layoutHwpSourceAdvances(root: HTMLElement, checkpoint?: La
 }
 
 export type HwpSourceAdvanceRun = { from: number; to: number; style: string };
-export type HwpSourceAdvancePlan = { runs: HwpSourceAdvanceRun[]; baseHeight?: number; widthDelta?: number };
+export type HwpSourceAdvancePlan = { runs: HwpSourceAdvanceRun[]; terminalStart?: number; baseHeight?: number; widthDelta?: number };
 
 // A one-cell container may flow onto the next sheet, but the nested
 // boxes make it unsafe to accept a different set of line endings.
