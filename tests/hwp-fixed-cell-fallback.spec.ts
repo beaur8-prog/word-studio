@@ -73,3 +73,36 @@ for (const [name, pages] of [['standard-lease', 6], ['deposit-guarantee-consent'
     expect(await storedLines(sheets.first().locator('xpath=../..'))).toEqual({ measured: count, differences: [] });
   });
 }
+
+test('the continued hanging list keeps two source lines beside an article number even after undo', async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.goto('/');
+  await page.locator('input[type=file]').first().setInputFiles(path.resolve('tests/fixtures/hwp/public/02-work-rules.hwp'));
+  await expect(page.getByTestId('hwp-page-count')).toHaveText('/ 163', { timeout: 40_000 });
+  await page.getByRole('button', { name: 'Word 화면에서 편집' }).click();
+  const editor = page.getByRole('textbox', { name: '문서 편집 영역', exact: true });
+  const item = editor.locator('tr[data-hwp-split-row-minimum] > td:nth-child(2) > p:first-child[data-hwp-source-wrap*="splitCell"][data-hwp-source-wrap*="[22,43]"]').last();
+  await expect(item).toBeAttached({ timeout: 50_000 });
+  const lines = () => item.evaluate(async p => {
+    const { paragraphLineOffsets } = await import('/src/paragraph-fragments.ts');
+    return paragraphLineOffsets(p).length + 1;
+  });
+  await expect.poll(lines, { timeout: 50_000 }).toBe(2);
+  await expect(page.locator('.document-stack')).toHaveAttribute('data-pages', '163');
+  await expect(item).toHaveAttribute('data-hwp-measured-terminal', /[1-9]/);
+  const before = await item.textContent();
+  await item.evaluate(p => {
+    const root = p.closest('.ProseMirror') as HTMLElement & { editor: import('@tiptap/core').Editor };
+    const at = root.editor.view.posAtDOM(p, 0);
+    root.editor.commands.insertContentAt(at, 'QA-EDIT '.repeat(15));
+  });
+  await expect(item).toContainText('QA-EDIT');
+  // Generic missing-font spacing still applies to the new text, but the
+  // two-line plan and the measured terminal from the source must disappear.
+  await expect(item).not.toHaveAttribute('data-hwp-measured-terminal', /./, { timeout: 30_000 });
+  await expect.poll(lines).toBeGreaterThan(2);
+  await editor.evaluate(el => (el as HTMLElement & { editor: import('@tiptap/core').Editor }).editor.commands.undo());
+  await expect.poll(() => item.textContent()).toBe(before);
+  await expect.poll(lines, { timeout: 45_000 }).toBe(2);
+  await expect(page.locator('.document-stack')).toHaveAttribute('data-pages', '163', { timeout: 20_000 });
+});

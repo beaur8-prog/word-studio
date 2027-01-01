@@ -34,7 +34,7 @@ export function missingFixedCellCandidate(p: HTMLElement, scale = 1) {
       hwpWrapFingerprint(text) !== proof.fingerprint || normalizeHwpWrapText(text).length !== proof.ends.at(-1)) return false;
   const style = getComputedStyle(p), c = getComputedStyle(cell);
   if (familyName(style.fontFamily) === '휴먼명조' &&
-      (!proof.nestedMeasure || parseFloat(style.textIndent) >= 0 || p.querySelector('[style*="--word-character-scale"]'))) return false;
+      (!(proof.nestedMeasure || proof.splitCell) || parseFloat(style.textIndent) >= 0 || p.querySelector('[style*="--word-character-scale"]'))) return false;
   if (!faces.has(familyName(style.fontFamily)) || style.writingMode !== 'horizontal-tb' || style.direction !== 'ltr' ||
       style.transform !== 'none' || !['justify', 'left', 'start', 'center'].includes(style.textAlign)) return false;
   const outer = cell.getBoundingClientRect().width / scale;
@@ -97,6 +97,9 @@ export function projectFixedCell(p: HTMLElement): HwpSourceAdvancePlan | undefin
     const runFace = familyName(css.fontFamily);
     const companion = face === '휴먼명조' && (
       runFace === '한양신명조' && !/[가-힣a-z0-9]/iu.test(leaf.data) ||
+      // Hanyang's heavy serif is also used for article numbers in
+      // hanging lists. Its digits are a separate, proportional run.
+      runFace === 'hy견명조' && /^[\d.()\u0020\u00a0]+$/.test(leaf.data) ||
       (runFace === 'palatino linotype' || runFace === 'times new roman') && /^[\u0020-\u007e\u00a0]+$/.test(leaf.data)
     );
     if ((!companion && runFace !== face) || !(size >= 6 && size <= 100) ||
