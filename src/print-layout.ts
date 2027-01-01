@@ -765,8 +765,8 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
       let fitsIntactOnFreshPage = false;
       const intactMerge = headers.length > 0 && prefersIntactHwpMerge(group);
       if (!groupFits && i > 0 && (intactMerge || group.length === 1 && (prefersIntactCenteredRow(group[0]) ||
-          wordLayout.paintHwpCellLines !== false && (!firstFragment || atFirstCut || verifiedPrior) && headers.length > 0 &&
-          matchesHwpIntactTopRow(group[0], group[0].getBoundingClientRect().height, 1)))) {
+          wordLayout.paintHwpCellLines !== false && (!headers.length || !firstFragment || atFirstCut || verifiedPrior) &&
+          matchesHwpIntactTopRow(group[0], group[0].getBoundingClientRect().height, 1, !headers.length)))) {
         const tableBox = part.table.getBoundingClientRect();
         const headerBottom = headers.length ? part.body.rows[headers.length - 1].getBoundingClientRect().bottom
           : part.body.rows[0].getBoundingClientRect().top;

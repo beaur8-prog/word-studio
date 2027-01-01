@@ -450,7 +450,7 @@ export const Pagination = Extension.create({
                 }
                 if (piece.cellRow && y + piece.height > end + .5 &&
                   !(piece.height <= usable && (prefersIntactCenteredRow(piece.cellRow) || deferHwpFrameStart(piece.cellRow, end - y, scale) ||
-                    piece.header && matchesHwpIntactTopRow(piece.cellRow, piece.height, scale) &&
+                    matchesHwpIntactTopRow(piece.cellRow, piece.height, scale, !piece.header) &&
                     (view.state.doc.resolve(piece.pos).parent.attrs.hwpTableContinuation ||
                       parseHwpIntactRow(piece.cellRow.dataset.hwpIntactTopRow)?.paintedBoundary)) &&
                     piece.height + measureRepeatAt(page + 1) + reserve(page + 1, []) <= usable + .5)) {

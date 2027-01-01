@@ -106,3 +106,42 @@ test('centred grid labels and nested inline illustrations keep their source shee
   await expect(sheets).toHaveCount(48, { timeout: 50_000 });
   expect(await sizes(sheets.nth(45))).toEqual(expected);
 });
+
+test('a headerless grid only defers its intact source row while the text and geometry still match', async ({ page }, info) => {
+  test.setTimeout(310_000);
+  await page.goto('/');
+  const open = page.locator('input[type=file]').first();
+  await open.setInputFiles(path.resolve('tests/fixtures/hwp/public/04-language-plan.hwp'));
+  await expect(page.getByTestId('hwp-page-count')).toHaveText('/ 35', { timeout: 30_000 });
+  await page.getByRole('button', { name: 'Word 화면에서 편집' }).click();
+  const editor = page.getByRole('textbox', { name: '문서 편집 영역' });
+  const selector = 'table:not(:has(th)) tr[data-hwp-intact-top-row*="paintedBoundary"][data-row-split="allow"]';
+  for (let save = 0; save <= 2; save++) {
+    await expect(editor.locator(selector).first()).toBeAttached({ timeout: 50_000 });
+    await expect(page.getByRole('button', { name: /\/35 페이지$/ })).toBeVisible({ timeout: 40_000 });
+    if (save === 2) break;
+    const download = page.waitForEvent('download', { timeout: 55_000 });
+    await page.keyboard.press('ControlOrMeta+s');
+    const id = 'row-evidence-' + (save + 1);
+    const output = info.outputPath(id + '.docx');
+    await (await download).saveAs(output);
+    await open.setInputFiles(output);
+    await expect(page.getByRole('textbox', { name: '문서 제목' })).toHaveValue(id, { timeout: 45_000 });
+  }
+  await page.getByRole('button', { name: '파일', exact: true }).click();
+  await page.locator('.backstage-nav button').filter({ hasText: '인쇄 미리보기' }).click();
+  const sheets = page.locator('.print-page .print-content');
+  await expect(sheets).toHaveCount(35, { timeout: 45_000 });
+  const row = sheets.nth(31).locator(selector).first();
+  await expect(row).toBeAttached();
+  expect(await row.evaluate(async r => {
+    const { matchesHwpIntactTopRow } = await import('/src/hwp-intact-row.ts');
+    const tr = r as HTMLTableRowElement;
+    const fits = () => matchesHwpIntactTopRow(tr, tr.getBoundingClientRect().height, 1, true);
+    const intact = fits();
+    const more = tr.cells[0].querySelector('p')!.appendChild(document.createTextNode('edit'));
+    const edited = fits();
+    more.remove();
+    return [intact, edited, fits(), tr.cells.length];
+  })).toEqual([true, false, true, 5]);
+});

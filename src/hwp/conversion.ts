@@ -716,6 +716,32 @@ function tableGeometry(doc: HwpDocument, section: number, para: number, control:
     }
   }
   const intactTopRows = new Map<number, HwpIntactRow>();
+  // Some anchored grids name no header cells. Respect an actual fresh
+  // page start only when both adjacent rows are present in full. A text
+  // edit, a resize or a real cell continuation invalidates the proof.
+  if (declaredCellBreak && !tableProperties.hasCaption && !tableProperties.cellSpacing &&
+      tableProperties.restrictInPage && !tableProperties.allowOverlap &&
+      tableProperties.textWrap === 'TopAndBottom' && tableProperties.vertRelTo === 'Para' &&
+      tableProperties.vertAlign === 'Top' && dims.colCount >= 2 && dims.colCount <= 6 &&
+      !cells.some(cell => cell.isHeader) && !repeatEntireRow) {
+    for (const [row, own] of cellsByRow) {
+      const boxes = boxesByRow.get(row), prior = boxesByRow.get(row - 1), first = boxes?.[0];
+      if (row < 1 || !boxes || !first || !prior || first.pageIndex < 1 ||
+          own.length !== dims.colCount || prior.length !== dims.colCount ||
+          mergesByRow.has(row) || mergesByRow.has(row - 1) || observedSplitRows.has(row) ||
+          prior.some(box => box.pageIndex !== first.pageIndex - 1 ||
+            Math.abs(box.y - prior[0].y) > .1 || Math.abs(box.h - prior[0].h) > .1)) continue;
+      const page = sourceBody(first.pageIndex), previous = sourceBody(first.pageIndex - 1);
+      const room = previous.bottom - prior[0].y - prior[0].h;
+      if (previous.columns !== 1 || Math.abs(first.y - page.top) > sourceCellBoundsTolerance ||
+          room < -sourceCellBoundsTolerance || room >= first.h - sourceCellBoundsTolerance) continue;
+      const proof = sourceIntactTopRow(doc, section, para, control, own, boxes, rows[row], splitCellLines, page, true);
+      if (proof) {
+        intactTopRows.set(row, { ...proof, paintedBoundary: true });
+        paintedRows.set(row, proof.height);
+      }
+    }
+  }
   const measuredRepeat = !firstTableFragment && declaredCellBreak && tableProperties.repeatHeader &&
     !tableProperties.hasCaption && tableProperties.textWrap === 'TopAndBottom' &&
     tableProperties.horzRelTo === 'Column' && tableProperties.vertRelTo === 'Para' && tableProperties.vertAlign === 'Top' &&

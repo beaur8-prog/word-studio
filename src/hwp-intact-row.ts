@@ -30,10 +30,10 @@ export function parseHwpIntactRow(value: unknown): HwpIntactRow | undefined {
 
 /** The original row was intact. Only use that placement while the editable
  * row still has the same text and fits the measured source geometry. */
-export function matchesHwpIntactTopRow(row: HTMLTableRowElement, height: number, scale: number) {
+export function matchesHwpIntactTopRow(row: HTMLTableRowElement, height: number, scale: number, requireBoundary = false) {
   const proof = parseHwpIntactRow(row.getAttribute(hwpIntactRowAttribute));
   const minimum = cssPixels(row.style.height);
-  if (!proof || row.dataset.rowSplit !== 'allow' || row.dataset.wordRowRule === 'exact' || minimum === null ||
+  if (!proof || requireBoundary && !proof.paintedBoundary || row.dataset.rowSplit !== 'allow' || row.dataset.wordRowRule === 'exact' || minimum === null ||
       Math.abs(height - proof.height) > .2 || Math.abs(minimum - (proof.minimum ?? proof.height)) > .16 ||
       row.cells.length !== proof.widths.length ||
       row.querySelector('img,table,svg,br:not(.ProseMirror-trailingBreak),[data-note-reference],[data-document-field],[data-document-textbox]')) return false;
