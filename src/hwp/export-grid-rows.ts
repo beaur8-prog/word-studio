@@ -110,7 +110,13 @@ function paintedTable(doc: HwpDocument, controls: readonly Control[], address: T
   const candidates = controls.filter(c => c.list === 0 && c.para === address.global && c.ctrlId === 'tbl');
   if (candidates.length !== 1) return;
   const control = candidates[0].controlIndex, args = [address.section,address.paragraph,control] as const;
-  if (JSON.parse(doc.getTableProperties(...args)).treatAsChar !== true) return;
+  const properties = JSON.parse(doc.getTableProperties(...args));
+  // The editable exporter also writes top-and-bottom flowing grids. They
+  // are safe to check here only in the same unshifted, single-page case.
+  const flow = properties.textWrap === 'TopAndBottom' && properties.horzRelTo === 'Column' &&
+    properties.vertRelTo === 'Para' && properties.vertAlign === 'Top' && !properties.vertOffset &&
+    !properties.allowOverlap && !properties.hasCaption && !properties.cellSpacing;
+  if (properties.treatAsChar !== true && !flow) return;
   const cells: CellBox[] = JSON.parse(doc.getTableCellBboxes(...args));
   if (cells.length !== address.cells || !cells.every(cell => cell.pageIndex === cells[0].pageIndex)) return;
   const info = JSON.parse(doc.getPageInfo(cells[0].pageIndex));
