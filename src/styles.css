@@ -2012,3 +2012,7 @@ table[data-hwp-grid-origin-active] { translate: var(--hwp-grid-origin-shift) 0; 
 @media print {
   .print-layout > .print-page { content-visibility: visible; }
 }
+.print-content .hwp-print-line-end::before {
+  content: '\A';
+  white-space: pre;
+}

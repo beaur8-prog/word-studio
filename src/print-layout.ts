@@ -1,3 +1,4 @@
+import { layoutRetainedHwpLines } from './hwp-retained-lines';
 import { printFlowSpacing } from './hwp-flow-spacing';
 import { parseReference, referenceAttribute } from './reference-data';
 import { layoutHwpReservedHeader } from './hwp-reserved-header';
@@ -1251,6 +1252,8 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
       for (const box of host.querySelectorAll<HTMLElement>('.print-content > [data-document-textbox][data-textbox-position="floating"]'))
         layoutHwpFloatingTextBoxLines(box);
       layoutHwpFittedCellLineEnds(host);
+      if (!wordLayout.hwpNativeExport)
+        await layoutRetainedHwpLines(host, wordLayout.interactive ? layoutCheckpoint(() => signal?.throwIfAborted()) : undefined);
     }
     signal?.throwIfAborted();
     layoutHwpBottomTableLines(host);
