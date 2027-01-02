@@ -85,7 +85,10 @@ async function run() {
     await window.getByRole('button', { name: '내보내기', exact: true }).click();
     let formats = window.getByRole('region', { name: '저장 및 PDF 인쇄', exact: true });
     await expect(formats).toBeVisible();
-    await expect(formats.getByRole('button')).toHaveCount(2);
+    await expect(formats.getByRole('button')).toHaveCount(5);
+    await expect(formats.locator('button strong')).toHaveText([
+      'Word 문서 (.docx)', 'PDF 문서 (.pdf)', '한글 표준 문서 (.hwpx)', '한글 문서 (.hwp)', '폴더 일괄 변환',
+    ]);
     await window.screenshot({ path: path.join(directory, 'save-formats.png') });
     await formats.getByRole('button', { name: /^Word 문서 \(\.docx\)/ }).click();
     await expect(window.getByText('DOCX 파일을 저장했습니다', { exact: true })).toBeVisible();
