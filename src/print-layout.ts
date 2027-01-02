@@ -1,3 +1,4 @@
+import { printFlowSpacing } from './hwp-flow-spacing';
 import { parseReference, referenceAttribute } from './reference-data';
 import { layoutHwpReservedHeader } from './hwp-reserved-header';
 import { layoutHwpMergedTails } from './hwp-row-reserve';
@@ -148,6 +149,7 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
     for (const paragraph of source.querySelectorAll<HTMLParagraphElement>('[data-textbox-content] > p[data-word-paragraph-style]'))
       if (isWordGroupedTextBoxParagraph(paragraph)) paragraph.dataset.wordHangingSpaces = 'true';
   }
+  const fitFlowSpacing = printFlowSpacing(source);
   prepareParagraphEnds(source);
   if (wordLayout.paintHwpCellLines !== false) markHwpSourceCellLineGroups(source);
   layoutWordParagraphBottomBorders(source);
@@ -292,6 +294,7 @@ export async function createPrintLayout(html: string, initialPage: PageSettings,
     layoutTableAnchors(content);
     layoutTextBoxes(content);
     applyFloatingLayout(content, wordFloatingSpaces);
+    fitFlowSpacing?.(content);
     layoutTextBoxes(content);
     const last = content.lastElementChild as HTMLElement | null;
     const nativeEmptyLine = settings.hideEmptyLines === true && hiddenEmptyLines === 2;

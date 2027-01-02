@@ -39,7 +39,12 @@ test('bounded grid measurements contain numeric geometry and text keys only', ()
       ]),
     )?.[7]?.[14],
   ).toEqual([[7200, 3600]]);
+  const continued = (mode: number) =>
+    untrusted([...example.slice(0, 3), [[...example[3][0], 0, 0, 0, 0, 0, mode]], ...example.slice(4)]);
+  expect(parseFlowGrid(continued(5))?.[3][0][19]).toBe(5);
   for (const bad of [
+    continued(-1),
+    continued(6),
     untrusted([...example, [...frame, [[0, 3600]]]]),
     untrusted([...example, [...frame, [[7200, 1e8]]]]),
     untrusted([...example, [...frame, Array.from({ length: 33 }, () => [100, 200])]]),
@@ -154,22 +159,31 @@ test('native grid recovery checks every cell and never reuses line starts for ed
     const changed = body.replaceAll('ROW-01-COLUMN-1', 'EDITED-ROW-01');
     if (changed === body) throw Error('edit failed');
     const cases = [];
-    for (const xml of [body, changed]) {
+    // A continued table's repeat flag also applies when no particular
+    // cell is marked as a header. Keep the original split mode as well.
+    const missing = body.replace('repeatHeader="1"', 'repeatHeader="0"');
+    if (missing === body) throw Error('missing repeat flag');
+    for (const xml of [body, changed, missing]) {
       const input = await get(xml);
       const output = restoreFlowGrids(HwpDocument, input, tag, 'hwpx');
-      cases.push(output !== input);
+      const props = JSON.parse(output.getTableProperties(0, 1, 0));
+      cases.push([output !== input, props.pageBreak, props.repeatHeader]);
       if (input !== output) output.free();
       input.free();
     }
     return {
       cases,
-      host: lines[3][0].slice(14),
+      host: lines[3][0].slice(14, 19),
+      mode: lines[3][0][19],
       paragraphs: lines[5].length,
       cells: lines[4].length,
       pages: lines[6][0][3] + 1,
     };
   }, template.toString('base64'));
-  expect(result).toEqual({ cases: [true, false], host: [0, 0, 0, 0, 0], paragraphs: 50, cells: 50, pages: 4 });
+  expect(result).toEqual({
+    cases: [[true, 2, true], [false, 2, true], [true, 2, true]],
+    host: [0, 0, 0, 0, 0], mode: 5, paragraphs: 50, cells: 50, pages: 4,
+  });
 });
 
 test('side-by-side tall tables share the original line in either format, with a live separator and cell edit veto', async ({
@@ -236,6 +250,29 @@ test('side-by-side tall tables share the original line in either format, with a 
     emptyRun.free();
     empty.free();
     present.free();
+    // A short pair occupies the same single line even when it is
+    // nowhere near a full sheet. The ordinary column mode still opts out.
+    const short = (value:string) => value.replaceAll('36000"', '12000"').replaceAll('30600"', '10200"');
+    const row = await get(short(run(left + blank + right,lines)));
+    const readPair = readFlowGrids(row);
+    if (readPair(0,1,0,0) || !readPair(0,1,0,0,true) || !readPair(0,1,1,1,true))
+      throw Error('missing single-column pair measurements');
+    const shortProofs = [readPair(0,1,0,0,true),readPair(0,1,1,1,true)];
+    const shortHtml = shortProofs.map(p=>'<table data-hwp-flow-grid="'+p+'"></table>').join('');
+    row.free();
+    const blocks = await get(short(run(left) + run(blank) + run(right)));
+    for(const fmt of ['hwp','hwpx'] as const){
+      const joined = restoreFlowGrids(HwpDocument,blocks,shortHtml,fmt);
+      if(joined===blocks) throw Error('short tables remained stacked');
+      const again = new HwpDocument(fmt==='hwp'?joined.exportHwp():joined.exportHwpx());
+      const [first,second]=[0,1].map(i=>JSON.parse(again.getTableCellBboxes(0,1,i))[0]);
+      if(!first || !second || Math.abs(first.y-second.y)>1 || first.x>=second.x ||
+          first.pageIndex!==second.pageIndex || again.getTextRange(0,1,0,0xffffffff)!=='   ')
+        throw Error('short table positions or editable separator changed');
+      again.free();
+      joined.free();
+    }
+    blocks.free();
     const source = await get(run(left + blank + right, lines));
     const read = readFlowGrids(source);
     const proofs = [read(0, 1, 0, 0), read(0, 1, 1, 1)];
@@ -533,12 +570,12 @@ test('a bad default width for a merged parent cannot send its nested grid off th
   expect(result).toEqual([[2, 2, 800], [2, 2, 800], null, null, null, null]);
 });
 
-test('a non-splitting paragraph table preserves live widths, header repetition and the terminal seal', async ({
+for (const split of ['NONE', 'TABLE'] as const) test(`paragraph table (${split}) preserves live widths, header repetition and the terminal seal`, async ({
   page,
 }) => {
   const template = await readFile('tests/fixtures/hwp/landscape-pagination.hwp');
   await page.goto('/');
-  const result = await page.evaluate(async (data) => {
+  const result = await page.evaluate(async ({ data, split }) => {
     const { default: init, HwpDocument } = await import('/node_modules/@rhwp/core/rhwp.js');
     await init({ module_or_path: new URL('/node_modules/@rhwp/core/rhwp_bg.wasm', location.origin) });
     const { strFromU8, strToU8, zipSync, unzipSync } = await import('/node_modules/.vite/deps/fflate.js');
@@ -554,7 +591,7 @@ test('a non-splitting paragraph table preserves live widths, header repetition a
       const table = (full.slice(0, full.indexOf('</hp:tr>')) + '</hp:tr></hp:tbl>')
         .replace('rowCnt="25"', 'rowCnt="1"')
         .replace('height="156000"', 'height="3000"')
-        .replace('pageBreak="CELL"', source ? 'pageBreak="NONE"' : 'pageBreak="TABLE"')
+        .replace('pageBreak="CELL"', source ? 'pageBreak="' + split + '"' : 'pageBreak="TABLE"')
         .replace('repeatHeader="1"', source ? 'repeatHeader="1"' : 'repeatHeader="0"')
         .replace('horzRelTo="COLUMN"', source ? 'horzRelTo="PARA"' : 'horzRelTo="COLUMN"')
         .replace('horzOffset="0"', 'horzOffset="' + off + '"')
@@ -595,8 +632,140 @@ test('a non-splitting paragraph table preserves live widths, header repetition a
       doc.free();
     }
     return { accepted: proof?.[8], results };
-  }, template.toString('base64'));
+  }, { data: template.toString('base64'), split });
   expect(result.accepted).toBe(1);
-  const allowed = [false, 'Para', 0, true, true];
+  const allowed = [false, 'Para', split === 'NONE' ? 0 : 1, true, true];
   expect(result.results).toEqual([allowed, allowed, null, null, null, null]);
+});
+
+test('reunite a continued table and its editable title only while the adjacent title and cells still match', async ({page}) => {
+  const template = await readFile('tests/fixtures/hwp/landscape-pagination.hwp');
+  await page.goto('/');
+  const result=await page.evaluate(async data=>{
+    const {default:init,HwpDocument}=await import('/node_modules/@rhwp/core/rhwp.js');
+    await init({module_or_path:new URL('/node_modules/@rhwp/core/rhwp_bg.wasm',location.origin)});
+    const {readFlowGrids,restoreFlowGrids}=await import('/src/hwp/native-flow-grid.ts');
+    const {strFromU8,strToU8,unzipSync,zipSync}=await import('/node_modules/.vite/deps/fflate.js');
+    const original=new HwpDocument(Uint8Array.from(atob(data),c=>c.charCodeAt(0)));
+    const files=unzipSync(original.exportHwpx());
+    original.free();
+    const key='Contents/section0.xml', xml=strFromU8(files[key]);
+    const table=xml.match(/<hp:tbl\b[\s\S]*?<\/hp:tbl>/)?.[0];
+    if(!table)throw Error('missing table');
+    const frame=table.replace(/<hp:tbl\b[^>]*>/,tag=>tag.replace(/textWrap="[^"]*"/,'textWrap="TOP_AND_BOTTOM"'))
+      .replace(/<hp:pos\b[^>]*>/,tag=>tag.replace(/horzRelTo="[^"]*"/,'horzRelTo="COLUMN"')
+        .replace(/vertRelTo="[^"]*"/,'vertRelTo="PARA"').replace(/vertOffset="\d+"/,'vertOffset="2200"')
+        .replace(/allowOverlap="1"/,'allowOverlap="0"').replace(/treatAsChar="1"/,'treatAsChar="0"')
+        .replace(/horzAlign="[^"]*"/,'horzAlign="LEFT"').replace(/vertAlign="[^"]*"/,'vertAlign="TOP"'));
+    const title='<hp:t>March totals</hp:t>';
+    const p=(s:string,hard=0)=>'<hp:p id="11" paraPrIDRef="0" styleIDRef="0" pageBreak="'+hard+'" columnBreak="0" merged="0"><hp:run charPrIDRef="0">'+s+
+      '</hp:run><hp:linesegarray><hp:lineseg textpos="0" vertpos="0" vertsize="1000" textheight="1000" baseline="850" spacing="400" horzpos="0" horzsize="42520" flags="393216"/></hp:linesegarray></hp:p>';
+    const get=(text:string)=>new HwpDocument(zipSync({...files,[key]:strToU8(xml.replace(table,'').replace('</hs:sec>',text+'</hs:sec>'))}));
+    const src=get(p(frame+title));
+    const hint=readFlowGrids(src)(0,1,0,undefined,true);
+    src.free();
+    if(!hint)throw Error('no titled-table measurement');
+    const html='<table data-export-flow-grid="true" data-hwp-flow-grid="'+hint+'"></table>';
+    const cases=[
+      p(title)+p(frame),p(frame)+p(title),
+      p(title.replace('March','April'))+p(frame),p(title)+p(frame,1),
+      p(title)+p(frame)+p(title),p(title)+p(frame.replace('ROW-01-COLUMN-1','EDITED-ROW')),
+      p(title)+p('<hp:t>Keep this</hp:t>')+p(frame)
+    ];
+    const outcomes=[];
+    for(const format of ['hwpx','hwp'] as const){
+      const saved=[];
+      for(const input of cases){
+        const live=get(input);
+        const doc=restoreFlowGrids(HwpDocument,live,html,format);
+        const actual=new HwpDocument(format==='hwp'?doc.exportHwp():doc.exportHwpx());
+        try{
+          saved.push({restored:doc!==live,title:actual.getTextRange(0,1,0,0xffffffff),count:actual.getParagraphCount(0)});
+        } finally {
+          actual.free();if(doc!==live)doc.free();live.free();
+        }
+      }
+      outcomes.push(saved);
+    }
+    return outcomes;
+  },template.toString('base64'));
+  for(const saved of result){
+    expect(saved.map(s=>s.restored)).toEqual([true,true,false,false,false,false,false]);
+    expect(saved.slice(0,2)).toEqual(Array(2).fill({restored:true,title:'March totals',count:2}));
+    expect(saved[2].title).toBe('April totals');
+    expect(saved.at(-1)?.count).toBe(4);
+  }
+});
+test('a paragraph starts on the sheet following the last painted row, only with matching page and text proof', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async grid => {
+    const { applyHwpFlow } = await import('/src/hwp/import-flow.ts');
+    const { hwpWrapFingerprint } = await import('/src/hwp-text-advances.ts');
+    return ['measured', 'edited', 'gap', 'missing', 'explicit', 'displaced'].map(mode => {
+      const root = document.createDocumentFragment();
+      const table = document.createElement('table');
+      table.innerHTML = '<tbody><tr><td><p>A</p></td></tr><tr><td><p>B</p></td></tr></tbody>';
+      table.dataset.hwpGuide = '0 80 780 600 0 70 613.33';
+      if (mode !== 'missing') table.dataset.hwpFlowGrid = grid;
+      const p = document.createElement('p');
+      p.textContent = mode === 'edited' ? 'Revised' : 'Heading';
+      p.dataset.hwpGuide = (mode === 'gap' ? 3 : 2) + ' 70 16 80 1 70 613.33';
+      p.dataset.hwpFlowLine = JSON.stringify([46000,66500,4,0,2,7,Number(mode === 'explicit'),
+        [hwpWrapFingerprint('Heading'),[],[[0,mode === 'displaced' ? 200 : 0,1200,1200,1020,720,0,46000,393216]]],
+        [0,0,0,0,0,0,160]]);
+      root.append(table,p);
+      return applyHwpFlow(root, false) || [];
+    });
+  }, packed);
+  expect(result).toEqual([[3], [], [], [], [], []]);
+});
+
+test('a repeated header needs the measured cut even when the total page count was correct', async ({ page }) => {
+  const template = await readFile('tests/fixtures/hwp/landscape-pagination.hwp');
+  await page.goto('/');
+  const result = await page.evaluate(async data => {
+    const { default: init, HwpDocument } = await import('/node_modules/@rhwp/core/rhwp.js');
+    await init({ module_or_path: new URL('/node_modules/@rhwp/core/rhwp_bg.wasm', location.origin) });
+    const { strFromU8, strToU8, zipSync, unzipSync } = await import('/node_modules/.vite/deps/fflate.js');
+    const { readFlowGrids, restoreFlowGrids } = await import('/src/hwp/native-flow-grid.ts');
+    const { alignRepeatedRows } = await import('/src/hwp/native-continued-rows.ts');
+    const original = new HwpDocument(Uint8Array.from(atob(data), c => c.charCodeAt(0)));
+    const files = unzipSync(original.exportHwpx()), key = 'Contents/section0.xml', xml = strFromU8(files[key]);
+    original.free();
+    const table = xml.match(/<hp:tbl\b[^]*?<\/hp:tbl>/)![0];
+    const repeated = table.replace('pageBreak="CELL"', 'pageBreak="TABLE"').replace('vertOffset="0"', 'vertOffset="56"')
+      .replace(/<hp:outMargin[^>]*>/, (v: string) => v.replace('top="0" bottom="0"', 'top="300" bottom="300"'))
+      .replaceAll(/height="(?:6000|6750)"/g, 'height="6270"');
+    files[key] = strToU8(xml.replace(table, '').replace('</hs:sec>',
+      '<hp:p id="11" paraPrIDRef="0" styleIDRef="0" pageBreak="1" columnBreak="0" merged="0">' +
+      '<hp:run charPrIDRef="0">' + repeated + '</hp:run><hp:linesegarray><hp:lineseg textpos="0" vertpos="0" ' +
+      'vertsize="1000" textheight="1000" baseline="850" spacing="400" horzpos="0" horzsize="0" flags="393216"/></hp:linesegarray></hp:p></hs:sec>'));
+    const input = new HwpDocument(zipSync(files));
+    // Model equal table XML in the two layout profiles of the native reader.
+    delete files['META-INF/rhwp-hwp5-origin'];
+    const source = new HwpDocument(zipSync(files));
+    const counts = (doc: typeof input) => {
+      const boxes = JSON.parse(doc.getTableCellBboxes(0, 1, 0));
+      return Array.from({ length: doc.pageCount() }, (_, i) =>
+        boxes.filter((box: {pageIndex: number}) => box.pageIndex === i).length);
+    };
+    const record = readFlowGrids(source)(0, 1, 0);
+    const tag = '<table data-export-flow-grid="true" data-hwp-flow-grid="' + record + '"></table>';
+    const confirmed: any[] = [];
+    const measured = restoreFlowGrids(HwpDocument, input, tag, 'hwpx', { confirmed });
+    const wrong = alignRepeatedRows(HwpDocument, measured, confirmed.map(m => ({ ...m, id: m.id + 1 })));
+    const aligned = alignRepeatedRows(HwpDocument, measured, confirmed);
+    const saved = new HwpDocument(aligned.exportHwpx());
+    const answer = {
+      expected: counts(source), first: counts(input), actual: counts(saved), measured: confirmed.length,
+      wrongId: wrong === measured, stable: alignRepeatedRows(HwpDocument, saved, confirmed) === saved,
+      text: saved.getTextInCell(0,1,0,2,0,0,0xffffffff) === source.getTextInCell(0,1,0,2,0,0,0xffffffff),
+    };
+    for (const d of new Set([source, input, measured, wrong, aligned, saved])) d.free();
+    return answer;
+  }, template.toString('base64'));
+  expect(result).toEqual({
+    expected: [0, 16, 16, 16, 8], first: [0, 14, 16, 16, 10], actual: [0, 16, 16, 16, 8],
+    measured: 1, wrongId: true, stable: true, text: true,
+  });
 });

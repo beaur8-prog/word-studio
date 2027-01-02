@@ -13,6 +13,7 @@ import { measuredGridFits, validMeasuredGrid } from './hwp-measured-grid';
 import { parseHwpNativeGrid } from './hwp-native-grid';
 import { parseHwpRelatedTableLayout } from './hwp-related-table-layout';
 import { parseHwpNestedTableLayout } from './hwp-nested-table-layout';
+import { parseHwpInsets, retainedHwpInsets } from './hwp-cell-insets';
 import { parseHwpCenteredCellLabels } from './hwp-centered-cell-labels';
 import { parseHwpTableContinuation } from './hwp-table-continuation';
 import { cssPoints } from './css-length';
@@ -397,6 +398,8 @@ export function validateDocument(input: unknown): StudioDocument {
         (!['paragraph', 'heading'].includes(type) || !parseWordReflection(attrs.wordParagraphReflection)))
       fail('문단 반사 효과 정보가 올바르지 않습니다.');
     if (attrs?.wordTextAlignment != null && !paragraphTextAlignment(attrs.wordTextAlignment)) fail('문단 글줄 정렬이 올바르지 않습니다.');
+    if (attrs?.hwpCellInsets != null && (!['tableCell','tableHeader'].includes(type) || !parseHwpInsets(attrs.hwpCellInsets)))
+      fail('한글 표 셀의 여백 정보가 올바르지 않습니다.');
     if (attrs?.hwpCenteredCellLabels != null && (type !== 'tableCell' || !parseHwpCenteredCellLabels(attrs.hwpCenteredCellLabels)))
       fail('한글 표 셀의 배치 정보가 올바르지 않습니다.');
     if (attrs?.hwpCellRasterFill != null && (type !== 'tableCell' || !parseHwpCellRasterFill(attrs.hwpCellRasterFill)))
@@ -2039,7 +2042,8 @@ export async function exportDocx(document: StudioDocument, { interactive = false
               }, cell.attrs?.whiteSpace === 'nowrap',
               cell.type === 'tableCell' && cell.attrs?.verticalAlign === 'middle' && span === 1 && (Number(cell.attrs?.rowspan) || 1) === 1 &&
                 parseHwpCenteredCellLabels(cell.attrs?.hwpCenteredCellLabels) ? cell.attrs?.hwpCenteredCellLabels : undefined,
-              cell.attrs?.tl2br || cell.attrs?.tr2bl ? cell.attrs : undefined, topLeading),
+              cell.attrs?.tl2br || cell.attrs?.tr2bl ? cell.attrs : undefined, topLeading,
+              retainedHwpInsets(cell.attrs?.hwpCellInsets, cell.attrs ?? {})),
             );
           }
           occupied = nextOccupied;
@@ -2231,7 +2235,8 @@ export async function exportDocx(document: StudioDocument, { interactive = false
   let storyDrawingId = 2000000;
   const richBlocks = async (html: string) => {
     const clean = sanitizeImportedHtml(html).html;
-    const story = await blocks(parseDocumentHtml(clean).content || [], { tableGap: 0 });
+    // A running story spans the text area, even above a multi-column body.
+    const story = await blocks(parseDocumentHtml(clean).content || [], { tableGap: 0, width: Math.max(1, fullWidth) });
     if (story.length === 1 && story[0] instanceof Paragraph && clean.includes(storyRuleAttribute)) {
       const template = globalThis.document.createElement('template');
       template.innerHTML = clean;

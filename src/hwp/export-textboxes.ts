@@ -14,10 +14,11 @@ export type HwpExportTextBox = {
   border?: string; stroke?: number; paragraphs: NativeParagraph[];
   fill?: string; cornerRadius?: number; before?: number;
   anchor?: { x: number; y: number; centered: boolean };
+  square?: { margins: [number,number,number,number]; align: 'center' | 'top' };
   nested?: { slot: number; child: HwpExportTextBox };
 };
 
-export type NativeBoxPaint = Map<string, { paragraphs: NativeParagraph[]; child: NonNullable<HwpExportTextBox['nested']> }>;
+export type NativeBoxPaint = Map<string, { paragraphs: NativeParagraph[]; child?: NonNullable<HwpExportTextBox['nested']>; transparent?: boolean }>;
 const toUnits = (value: number) => Math.round(value * 75);
 
 function result(raw: string): {ok: boolean; controlIdx: number} {
@@ -34,14 +35,18 @@ function restoreHwpExportTextBox(doc: HwpDocument, p: number, box: HwpExportText
   const anchor = box.anchor, x = anchor?.centered ? 0 : anchor?.x ?? 0, y = anchor?.centered ? 0 : anchor?.y ?? 0;
   const { controlIdx: control } = result(doc.createShapeControl(JSON.stringify({sectionIdx:0, paraIdx:p,
     charOffset:0, width:toUnits(box.width), height:toUnits(box.height), horzOffset:toUnits(x),
-    vertOffset:toUnits(y), treatAsChar:!box.anchor, textWrap:box.anchor ? 'InFrontOfText' : 'TopAndBottom'})));
+    vertOffset:toUnits(y), treatAsChar:!box.anchor, textWrap:box.square ? 'Square' : box.anchor ? 'InFrontOfText' : 'TopAndBottom'})));
   result(doc.setTextBoxAt(p, control, true));
   const [top, right, bottom, left] = box.padding.map(toUnits);
   const decoration = box.border ? { borderColor:nativeBorder(box.border), borderWidth:toUnits(box.stroke!) } :
     { borderWidth:33, lineType:0 };
   const fill = box.fill ? { fillType:'solid', fillBgColor:nativeBorder(box.fill) } : { fillType:'none' };
   result(doc.setShapeProperties(0, p, control, JSON.stringify({
-    ...decoration, ...fill, tbMarginLeft:left, tbMarginRight:right, tbMarginTop:top, tbMarginBottom:bottom, tbVerticalAlign:'Center',
+    ...decoration, ...fill, tbMarginLeft:left, tbMarginRight:right, tbMarginTop:top, tbMarginBottom:bottom, tbVerticalAlign:box.square?.align === 'top' ? 'Top' : 'Center',
+    ...(box.square ? {
+      outerMarginTop:toUnits(box.square.margins[0]), outerMarginRight:toUnits(box.square.margins[1]),
+      outerMarginBottom:toUnits(box.square.margins[2]), outerMarginLeft:toUnits(box.square.margins[3]),
+    } : {}),
     ...(anchor ? { horzRelTo:'Paper', vertRelTo:'Paper', horzAlign:anchor.centered ? 'Center' : 'Left',
       vertAlign:anchor.centered ? 'Center' : 'Top', horzOffset:toUnits(x), vertOffset:toUnits(y), allowOverlap:true } : {}),
     ...(box.before !== undefined ? { outerMarginTop:toUnits(box.before) } : {}),
@@ -184,6 +189,19 @@ export function restoreHwpExportTextBoxes(Core: typeof HwpDocument, doc: HwpDocu
     pending.delete(marker);
   }
   if (pending.size) throw new Error('한글 글상자의 본문 위치를 확인하지 못했습니다.');
+  if (boxes.some(box=>box.square)) {
+    // Bind the print lines to the generated control ID before section
+    // splitting, which can change both paragraph and control numbers.
+    const xml = strFromU8(nativeBoxFiles(doc)['Contents/section0.xml']);
+    const owners = elementRanges(xml,'hp:p');
+    for (const box of boxes) if (box.square) {
+      const owner = owners[locations.get(box.marker)!];
+      const rects = owner && elementRanges(owner.inner,'hp:rect');
+      const id = rects?.length === 1 && /\bid="(\d+)"/.exec(rects[0].open)?.[1];
+      if (!id || paint.has(id)) throw Error('한글 글상자 위치를 확인하지 못했습니다.');
+      paint.set(id,{paragraphs:box.paragraphs, transparent:!box.fill});
+    }
+  }
   return boxes.some(box => box.nested) ? nestExportTextBoxes(Core, doc, boxes, locations, paint) : doc;
 }
 
@@ -231,8 +249,10 @@ export function restoreNativeBoxPaint(Core: typeof HwpDocument, doc: HwpDocument
       if (!box || !id) continue;
       if (matched.has(id)) throw Error('한글 글상자의 저장 ID가 중복되었습니다.');
       matched.add(id);
-      xml = xml.slice(0, shape.start) + renderBoxStories(xml.slice(shape.start, shape.end), box.paragraphs, box.child) +
-        xml.slice(shape.end);
+      let story = xml.slice(shape.start, shape.end);
+      const fill = box.transparent && elementRanges(story,'hc:fillBrush')[0];
+      if (fill && fill.end < story.indexOf('<hp:drawText')) story = story.slice(0,fill.start) + story.slice(fill.end);
+      xml = xml.slice(0, shape.start) + renderBoxStories(story, box.paragraphs, box.child) + xml.slice(shape.end);
     }
     if (xml !== original) files[key] = strToU8(xml);
   }

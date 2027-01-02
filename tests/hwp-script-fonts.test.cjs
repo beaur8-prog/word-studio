@@ -324,3 +324,21 @@ test('mixed HWP line advances require consistent stored heights and percentage s
   lines[2].spacing++;
   assert.equal(read().mixedBodyPitches, undefined);
 });
+
+test('scaled runs retain an exact native twip across clipboard rounding without replacing a Latin override', () => {
+  const text = '본문 Test';
+  const html = '<p><span style="font-size:14pt;letter-spacing:-0.9px">' + text + '</span></p>';
+  const shape = { fontFamilies: Array(7).fill('Test'), fontSize: 1400,
+    relativeSizes: Array(7).fill(100), ratios: Array(7).fill(95), spacings: [-5, 0, -5, -5, -5, -5, -5] };
+  const make = () => sourceFontRuns(JSON.stringify([{ startOffset: 0, endOffset: text.length, charShapeId: 0 }]),
+    0, text, () => shape, undefined, true);
+  const out = restoreScriptFonts(html, text, make());
+  assert.match(out, /letter-spacing:-0\.7pt;--word-character-scale:95;">본문/);
+  assert.match(out, /letter-spacing:0pt;--word-character-scale:95;">Test/);
+  assert.doesNotMatch(restoreScriptFonts(html, text, make(), true), /letter-spacing:-0\.7pt/);
+  shape.spacings.fill(-3);
+  assert.doesNotMatch(restoreScriptFonts(html, text, make()), /letter-spacing:-0\.4pt/);
+  shape.spacings.fill(-5);
+  shape.ratios.fill(100);
+  assert.equal(restoreScriptFonts(html, text, make()), html);
+});

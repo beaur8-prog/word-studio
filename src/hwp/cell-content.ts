@@ -15,7 +15,7 @@ export type CellPath = { controlIndex: number; cellIndex: number; cellParaIndex:
 type Equation = { script: string; fontSize: number; color: number; width: number; height: number };
 type PageReference = { target: string; start: number; end: number };
 export type SerializedControl = { offset: number; kind: string; numberType?: string; number?: number; referenceCode?: string; fieldName?: string; emptyHeader?: boolean; binaryItem?: string; textFlow?: string; noteId?: string; noteLabel?: string; bookmarkName?: string; fieldType?: string; fieldId?: string; boxedDigit?: string; circledNumber?: string; fieldArgument?: string };
-export type SerializedTablePolicy = { pageBreak: 'NONE' | 'TABLE' | 'CELL'; repeatHeader: boolean; treatAsChar?: boolean; outerLeft?: number };
+export type SerializedTablePolicy = { pageBreak: 'NONE' | 'TABLE' | 'CELL'; repeatHeader: boolean; treatAsChar?: boolean; outerLeft?: number; noWrap?: Set<number> };
 type CellContent = { equations: Equation[]; controls: SerializedControl[]; breaks: number[]; pageReference?: PageReference; fixedSpaces?: number[]; tabStops?: DocumentTabStop[]; tablePolicies?: (SerializedTablePolicy | undefined)[] };
 type Paragraph = { key: string; tables: number; cell: boolean; offset: number; tabRef: string; width: number; tabCell?: Cell };
 type Cell = { key: string; paragraphs: number; width?: number };
@@ -230,6 +230,8 @@ export function cellContents(doc: HwpDocument, files = serializedParts(doc)): Ma
         if (Number.isSafeInteger(left) && left > 0) frame.table.policy.outerLeft = left;
       } else if (name === 'tc' && frame.table) {
         frame.cell = { key: `${frame.table.key}/c${frame.table.cells++}`, paragraphs: 0 };
+      } else if (name === 'subList' && parent?.name === 'tc' && frame.table?.policy && attr('lineWrap') === 'KEEP') {
+        (frame.table.policy.noWrap ??= new Set()).add(frame.table.cells - 1);
       } else if (name === 'cellSz' && frame.cell) {
         frame.cell.width = Number(attr('width')) / 75;
       } else if (name === 'equation' && frame.paragraph?.cell) {

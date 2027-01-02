@@ -39,7 +39,15 @@ export function restorePastedEmptyParagraphs(Core: typeof HwpDocument, doc: HwpD
     if (!/^Contents\/section\d+\.xml$/.test(name)) continue;
     const xml = strFromU8(bytes);
     if (!xml.includes(cells.text)) continue;
-    const cleaned = xml.replace(/<hp:t>([\s\S]*?)<\/hp:t>/g, (whole, value: string) => {
+    // The paste engine can prepend a default run to a centred blank.
+    // Even with zero characters that run contributes its 10 pt line box,
+    // which can push the last row of a nested grid out of the frame.
+    // Drop it only when the whole paragraph is our own empty-cell marker.
+    const styled = xml.replace(
+      /(<hp:p\b[^>]*>)(?:<hp:run charPrIDRef="0"><hp:t><\/hp:t><\/hp:run>)+(<hp:run charPrIDRef="\d+"><hp:t>(.)<\/hp:t><\/hp:run>)(?=<\/hp:p>|<hp:linesegarray>)/g,
+      (all, p, run, char) => char === cells.text ? p + run : all,
+    );
+    const cleaned = styled.replace(/<hp:t>([\s\S]*?)<\/hp:t>/g, (whole, value: string) => {
       if (!value.endsWith(cells.text)) return whole;
       const before = value.slice(0, -cells.text.length);
       if (before.replace(/<hp:(?:tab|nbSpace|fwSpace)\b[^>]*\/>/g, '').trim()) return whole;

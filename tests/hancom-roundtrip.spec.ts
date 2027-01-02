@@ -153,6 +153,10 @@ test('link controls refuse mismatched ranges, credentials and active content', a
   expect(await page.evaluate(async () => {
     const { hancomLinkTarget, hancomLinkStart } = await import('/src/hwp/hyperlinks.ts');
     return [hancomLinkTarget('https://good.example/', 'https://other.example/;1;0;0;'),
+      hancomLinkTarget('www.good.example', 'https://www.good.example.evil/;1;0;0;'),
+      hancomLinkTarget('www.good.example/path', 'https://www.good.example/path?p;1;0;0;'),
+      hancomLinkTarget('https://www.good.example', 'http://www.good.example;1;0;0;'),
+      hancomLinkTarget('www.good.example/path', 'https://www.good.example/path;1;0;0;') !== 'https://www.good.example/path',
       hancomLinkTarget('label', 'javascript:alert(1);1;0;0;'), hancomLinkStart('https://user:pass@example.com', 1),
       hancomLinkStart('file:///a', 2), hancomLinkStart('https://example.com\nbad', 3)].some(Boolean);
   })).toBe(false);

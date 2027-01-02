@@ -489,7 +489,14 @@ export function hwpBodyTextAtLineTop(doc: HwpDocument, section: number, paragrap
   } catch { return false; }
 }
 
-/** A natural page end can fit the last line's em, but not its unused leading. */
+// HWP stores line positions in 1/75 px while page margins and painted
+// boxes are rounded to tenths. Only tolerate the accumulated rounding
+// when the neighbouring line shows the same translation.
+function sharedBodyOffset(...offsets: number[]) {
+  return offsets.every(offset => Math.abs(offset) <= .3) &&
+    Math.max(...offsets) - Math.min(...offsets) <= .10001;
+}
+
 /** A one-line mixed-size paragraph can reserve the original physical
  * pitch when the stored advance naturally leads to its next paragraph. */
 export function sourceStoredMixedLine(doc: HwpDocument, section: number, paragraph: number,
@@ -538,9 +545,13 @@ export function sourceMixedBodyLinePair(doc: HwpDocument, section: number, parag
           [first, second].every(line => line.baseline > 0 && line.baseline <= line.height &&
             Math.abs(line.height - line.textHeight) <= .06 && Math.abs(line.height * (percent / 100 - 1) - line.spacing) <= .06))) return;
     const y = (at: string) => pitches.get(`top:${at}`) ?? Infinity;
-    if (Math.abs(bodyTop + prior.lines[0].verticalPosition - y(before)) > .15 ||
-        Math.abs(bodyTop + first.verticalPosition - y(key)) > .15 ||
-        Math.abs(bodyTop + following.verticalPosition - y(after)) > .15 ||
+    // A binary save can round the whole block's origin. Require the same
+    // translation on both neighbours before trusting the stored line pitches.
+    const offsets = [bodyTop + prior.lines[0].verticalPosition - y(before),
+      bodyTop + first.verticalPosition - y(key), bodyTop + following.verticalPosition - y(after)];
+    const aligned = offsets.every(offset => Math.abs(offset) <= .15) ||
+      sharedBodyOffset(...offsets);
+    if (!aligned ||
         Math.abs(previous.verticalPosition + previous.height + previous.spacing - first.verticalPosition) > .08 ||
         Math.abs(first.verticalPosition + firstPitch - second.verticalPosition) > .08 ||
         Math.abs(second.verticalPosition + secondPitch - following.verticalPosition) > .08) return;
@@ -584,6 +595,7 @@ export function sourceUniformMixedLinePair(doc: HwpDocument, section: number, pa
   } catch { return false; }
 }
 
+/** A page end can fit the last line's em, but not its unused leading. */
 export function sourceTerminalTextAtLineTop(doc: HwpDocument, section: number, paragraph: number,
   pitches: Map<string, number>, font: number, advance: number): boolean {
   if (!(font > 0 && advance > font && advance <= font * 2)) return false;
@@ -596,20 +608,33 @@ export function sourceTerminalTextAtLineTop(doc: HwpDocument, section: number, p
   try {
     const paper = JSON.parse(doc.getPageInfo(page)), following = JSON.parse(doc.getPageInfo(page + 1));
     if (paper.columns?.length !== 1 || following.columns?.length !== 1 ||
-        Math.abs(nextY - following.marginTop - following.marginHeader) > sourceCellBoundsTolerance ||
-        JSON.parse(doc.getParaPropertiesAt(section, paragraph + 1)).pageBreakBefore) return false;
+        Math.abs(nextY - following.marginTop - following.marginHeader) > sourceCellBoundsTolerance) return false;
+    if (JSON.parse(doc.getParaPropertiesAt(section, paragraph + 1)).pageBreakBefore) {
+      // A DOCX round trip can make an observed page boundary explicit.
+      // Require the next stored line to restart at exactly the painted
+      // body origin. A break alone says nothing about preceding ink.
+      const next = JSON.parse(doc.getParagraphLineMetrics(section, paragraph + 1, '[]'));
+      const start = next.lines?.[0];
+      if (!next.stored || next.controlCount !== 0 || start?.textStart !== 0 ||
+          start.verticalPosition !== 0 || !(start.height > 0 && start.baseline > 0 && start.baseline <= start.height))
+        return false;
+    }
     const bottom = Number(paper.footerArea?.y ?? (paper.height - paper.marginBottom - paper.marginFooter));
     const clearance = bottom - y - font;
     if (!(clearance >= -.08 && clearance <= 1.5 && y + advance > bottom + .5)) return false;
     const previous = JSON.parse(doc.getParagraphLineMetrics(section, paragraph - 1, '[]'));
     const here = JSON.parse(doc.getParagraphLineMetrics(section, paragraph, '[]'));
     const last = previous.lines?.at(-1), line = here.lines?.[0];
+    const offset = y - paper.marginTop - paper.marginHeader - line?.verticalPosition;
+    const previousOffset = (pitches.get('top:' + prior) ?? Infinity) - paper.marginTop - paper.marginHeader -
+      previous.lines?.[0]?.verticalPosition;
     return !!(previous.stored && !previous.controlCount && last && here.stored && !here.controlCount &&
       here.lines.length === 1 && line?.textStart === 0 && line.baseline > 0 && line.baseline <= font &&
       Math.abs(line.height - font) < .08 && Math.abs(line.textHeight - font) < .08 &&
       Math.abs(line.height + line.spacing - advance) < .08 &&
       Math.abs(line.verticalPosition - last.verticalPosition - last.height - last.spacing) <= sourceCellBoundsTolerance &&
-      Math.abs(y - paper.marginTop - paper.marginHeader - line.verticalPosition) <= sourceCellBoundsTolerance);
+      (Math.abs(offset) <= sourceCellBoundsTolerance ||
+        sharedBodyOffset(offset, previousOffset)));
   } catch { return false; }
 }
 
@@ -852,9 +877,17 @@ export function sourceTightInlinePicture(doc: HwpDocument, section: number, para
     const page = JSON.parse(doc.getPageInfo(position.page));
     const { stored, controlCount, lines } = JSON.parse(doc.getParagraphLineMetrics(section, paragraph, '[]'));
     const line = lines?.[0], room = Number(page.footerArea?.y) - position.y - position.h;
+    // A recovered full-width page heading has its own measured object
+    // line. Centre-baseline image metrics include the descent already.
+    const column = page.columns?.length === 1 && page.columns[0];
+    const heading = column && line?.verticalPosition === 0 &&
+      Math.abs(position.y - page.marginTop - page.marginHeader) <= .16 &&
+      Math.abs(position.x - column.x) <= .16 && Math.abs(column.width - position.w) <= 2 &&
+      Math.abs(line.width - position.w) <= .16 && Math.abs(line.baseline - position.h / 2) <= .16 &&
+      Math.abs(Number(props.width) / 75 - position.w) <= .16 && room >= line.spacing;
     return stored && controlCount === 1 && lines.length === 1 && line.textStart === 0 &&
       Math.abs(line.height - position.h) <= .16 && Math.abs(line.textHeight - position.h) <= .16 &&
-      room >= 0 && room < line.spacing &&
+      (heading || (room >= 0 && room < line.spacing)) &&
       page.columns?.some((column: { x: number; width: number }) =>
         position.x >= column.x - .1 && position.x + position.w <= column.x + column.width + .1);
   } catch { return false; }

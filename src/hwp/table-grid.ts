@@ -77,7 +77,7 @@ function mergedColumnEdges(cells: SourceCellWidth[], count: number): number[] | 
 
 /** Use authored units where every cell agrees with one physical grid.
  * Round the absolute edges to twips once, including borders of merged cells. */
-export function measuredHwpColumns(cells: SourceCellWidth[], count: number, width: number, boxes: PaintedCellBox[]) {
+export function measuredHwpColumns(cells: SourceCellWidth[], count: number, width: number, boxes: PaintedCellBox[], compact = false) {
   if (!boxes.length || !(count > 0) || !Number.isInteger(width) || width <= 0 || width > 158400) return;
   const raw = new Array<number>(count).fill(0);
   const byIndex = new Map<number, SourceCellWidth>();
@@ -95,12 +95,16 @@ export function measuredHwpColumns(cells: SourceCellWidth[], count: number, widt
     edges = [0];
     for (const n of raw) edges.push(edges[edges.length - 1] + n);
   }
-  if (edges.every(edge => edge % 75 === 0)) return;
+  if (!compact && edges.every(edge => edge % 75 === 0)) return;
   if (edges[count] !== width || cells.some(c => edges[c.col+c.colSpan] - edges[c.col] !== c.width)) return;
+  // A reloaded single-page form can round the two stroked edges
+  // independently to tenths of a pixel. Its integer column widths
+  // still need an explicit measure if they reach the page margin.
+  const tolerance = compact ? .21 : .11;
   const cellPages = new Map<number, number>(), origins = new Map<number, number>();
   for (const box of boxes) {
     const cell = byIndex.get(box.cellIdx);
-    if (!cell || !Number.isFinite(box.x) || !Number.isFinite(box.w) || Math.abs(box.w - cell.width / 75) > .11) return;
+    if (!cell || !Number.isFinite(box.x) || !Number.isFinite(box.w) || Math.abs(box.w - cell.width / 75) > tolerance) return;
     const origin = box.x - edges[cell.col] / 75;
     if (Math.abs(origin - (origins.get(box.pageIndex) ?? origin)) > .11) return;
     origins.set(box.pageIndex, origin);
@@ -113,6 +117,38 @@ export function measuredHwpColumns(cells: SourceCellWidth[], count: number, widt
   if (cellPages.size !== cells.length) return;
   const twips = edges.map(n => Math.round(n / 5));
   return raw.map((_,i) => (twips[i+1] - twips[i]) / 15);
+}
+
+// A heading printed on every sheet is independent evidence for an
+// authored overhang. Only use this after measuredHwpColumns proved every
+// cell edge (including vertical merges and all repeated copies). A single
+// page's margin cannot authorize the remaining sheets.
+export function repeatedGridBodyWidth(doc: Pick<HwpDocument, 'getPageInfo'>,
+    boxes: readonly PaintedCellBox[], cells: readonly SourceCellWidth[], width: number) {
+  const first = cells.find(c => c.isHeader && c.col === 0);
+  if (!first || boxes.length <= cells.length) return;
+  const papers = new Map<number, { width: number; right: number; x: number }>();
+  const starts = new Set<number>();
+  let body = 0;
+  for (const box of boxes) {
+    let paper = papers.get(box.pageIndex);
+    if (!paper) {
+      const info = JSON.parse(doc.getPageInfo(box.pageIndex));
+      const col = info.columns?.length === 1 && info.columns[0];
+      if (!col || !(col.width > 0 && col.x >= 0 && width > col.width &&
+          width <= col.width + 10 && col.x + width <= info.width) ||
+          (body && Math.abs(col.width - body) > .1)) return;
+      body = col.width;
+      paper = { width: info.width, right: col.x + width, x: col.x };
+      papers.set(box.pageIndex, paper);
+    }
+    if (box.x < paper.x - .11 || box.x + box.w > paper.width + .11) return;
+    if (box.cellIdx === first.index) {
+      if (starts.has(box.pageIndex) || paper.right + box.x - paper.x > paper.width + .11) return;
+      starts.add(box.pageIndex);
+    }
+  }
+  if (papers.size >= 2 && starts.size === papers.size) return body;
 }
 
 type GridReader = Pick<HwpDocument, 'getPageInfo' | 'getCellParagraphCount' | 'getParagraphLineMetrics' |

@@ -1,3 +1,5 @@
+import { parseFlowLine } from './hwp-flow-line';
+import { hwpWrapFingerprint } from './hwp-text-advances';
 import { documentScale } from './document-scale';
 import { parseHwpBodyLine } from './hwp-body-line';
 import { nativeEmptyLineContentHeight } from './page-empty-lines';
@@ -42,6 +44,23 @@ function visualLineText(node: Text, rects: readonly DOMRect[]) {
  * the text's paint bounds when deciding whether this paragraph must move. */
 export function paragraphFitBottom(paragraph: HTMLElement, suppressBottomSpacing = true, nativeEmptyLine = false): number {
   const box = paragraph.getBoundingClientRect(), fallback = box.bottom;
+  // Reconstructed HWP lists wrap the paragraph in an OL/UL. At the
+  // bottom of a page the wrapper must not reintroduce empty leading.
+  // Only consider an intact multi-line item; its marker is on the first
+  // line. The live glyphs still have to fit and must end the wrapper.
+  if (suppressBottomSpacing && paragraph.matches('ol,ul,li')) {
+    const item = paragraph.matches('li') ? paragraph : paragraph.lastElementChild;
+    const p = item?.matches('li[data-list-label]') && item.childElementCount === 1 ? item.firstElementChild : null;
+    if (p instanceof HTMLParagraphElement && p.dataset.hwpFlowLine) {
+      const flow = parseFlowLine(p.dataset.hwpFlowLine);
+      const tail = flow?.[7][2].at(-1);
+      const text = p.textContent ?? '';
+      if (flow && tail && flow[8][5] === 0 && flow[7][2].length > 1 && !flow[7][1].length &&
+        tail[1] + tail[2] <= flow[1] && text.length === flow[5] && hwpWrapFingerprint(text) === flow[7][0] &&
+        Math.abs(p.getBoundingClientRect().bottom - fallback) < .05)
+        return Math.min(fallback, paragraphFitBottom(p));
+    }
+  }
   const hwpRunAdvances = paragraph.dataset.hwpBodyLayout === 'true' || paragraph.dataset.hwpBodyLayout === 'mixed-top';
   const hwpLineTop = paragraph.dataset.hwpBodyLayout === 'top' || paragraph.dataset.hwpBodyLayout === 'mixed-top';
   // Standard Word spacing reserves the entire exact line. Trimming its empty

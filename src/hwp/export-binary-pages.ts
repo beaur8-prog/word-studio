@@ -16,6 +16,26 @@ export const nativeBodyRuns = (doc: HwpDocument, page: number): NativeBodyRun[] 
   (JSON.parse(doc.getPageTextLayout(page)).runs as NativeBodyRun[]).filter(run => !run.headerFooter && run.paraIdx !== 0xffffffff);
 export const nativePaintedControls = (doc: HwpDocument, page: number): NativePaintedControl[] =>
   (JSON.parse(doc.getPageControlLayout(page)).controls as NativePaintedControl[]).filter(control => !control.headerFooter);
+// A repeated running title may be returned as an extra synthetic owner
+// instead of a headerFooter run. Compare its text and region in order,
+// once per uninterrupted repetition. Reducing the number of sheets
+// must not look like deleting the title from the body.
+export function printedBody(doc:HwpDocument,pg:number,
+  page:{marginTop:number;marginHeader:number;height:number;marginBottom:number;marginFooter:number},
+  titles:string[]) {
+  const story:string[]=[];
+  const body=nativeBodyRuns(doc,pg).filter(r=>{
+    if (r.paraIdx!==0xfffffffe || r.cellPath?.length || r.parentParaIdx!==undefined) return true;
+    const header=r.y+r.h<=page.marginTop+page.marginHeader+1;
+    if(!header && r.y<page.height-page.marginBottom-page.marginFooter-1)return true;
+    story.push(JSON.stringify([r.secIdx,header,r.text]));
+    return false;
+  });
+  const title=story.join('');
+  if (title!==titles.at(-1)) titles.push(title);
+  return body;
+}
+
 /* Compare visible text by native owner and retain each painted control's size
  * across a layout-only readback. */
 export function nativePaintedPayload(doc: HwpDocument, includeGridSize = true) {

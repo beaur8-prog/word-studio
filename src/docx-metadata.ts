@@ -11,6 +11,7 @@ import { activeHwpLatinFont, hwpLatinFontAttribute, hwpLatinFontNamespace } from
 import { hwpNativeGridAttribute, parseHwpNativeGrid } from './hwp-native-grid';
 import { hwpRelatedTableLayoutAttribute, parseHwpRelatedTableLayout } from './hwp-related-table-layout';
 import { hwpNestedTableLayoutAttribute, parseHwpNestedTableLayout } from './hwp-nested-table-layout';
+import { hwpCellInsetsAttribute, hwpCellInsetsNamespace, retainedHwpInsets } from './hwp-cell-insets';
 import { hwpCenteredCellLabelsAttribute, hwpCenteredCellLabelsNamespace, parseHwpCenteredCellLabels } from './hwp-centered-cell-labels';
 import { parseHwpTableContinuation } from './hwp-table-continuation';
 import { hwpBoxedDigitAttribute, hwpBoxedDigitBorder, hwpBoxedDigitNamespace, parseHwpBoxedDigit } from './hwp-boxed-digit';
@@ -380,6 +381,8 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
             if (authoredTop === sourceWrap.cellTopLeading.top) cell.style.paddingTop = authoredTop + 'px';
             else delete sourceWrap.cellTopLeading;
           }
+          const insets = retainedHwpInsets(marker.cell.getAttributeNS(hwpCellInsetsNamespace, 'insets'), cell.style);
+          if (insets) cell.setAttribute(hwpCellInsetsAttribute, insets);
           const leadingLabels = marker.cell.getAttributeNS(hwpCenteredCellLabelsNamespace, 'leading');
           if (cell instanceof HTMLTableCellElement && cell.tagName === 'TD' && cell.style.verticalAlign === 'middle' &&
               cell.rowSpan === 1 && cell.colSpan === 1 &&
@@ -828,12 +831,27 @@ export async function prepareDocxMetadata(zip: JSZip, body: Document, pages: Pag
         // Preserve a fitting declared grid within the existing subpixel
         // border reserve. Quantization must not turn that tolerance into a
         // one-pixel shrink on every DOCX reopen.
-        // A borderless table may occupy the exact width of a
-        // single text column. The generic one-pixel edge reserve would
-        // shorten its last column when the two page margins are exact.
-        const edgeToEdge = page && !parent && count === 1 && !borderReserve && val(preferred, 'type') === 'dxa' &&
-          Number(val(preferred, 'w')) === Math.round(total * 15) && Math.abs(total - (available + 1)) < 1e-6;
-        const fittingGrid = edgeToEdge || Math.abs(Math.min(requested, limit) - total) < 1;
+        // On an anchored grid the thickest interior rule need not touch
+        // the outside. Count the two outside half-strokes once. For row
+        // spans the first DOM cell is not necessarily at the left edge.
+        const framed = borderReserve && table.hasAttribute('data-table-anchor') &&
+          Math.abs(total - available) < 1e-6 && grid.every(Number.isInteger) &&
+          cells.every(cell => cell.rowSpan === 1) &&
+          Math.max(0,...cells.filter(c => c.cellIndex === 0).map(c=>borderPixels(c.style.borderLeftWidth))) +
+          Math.max(0,...cells.filter(c => !c.nextElementSibling).map(c=>borderPixels(c.style.borderRightWidth))) <= 2;
+        const edgeToEdge = page && !parent && count === 1 && val(preferred, 'type') === 'dxa' &&
+          Number(val(preferred, 'w')) === Math.round(total * 15) &&
+          (framed || (!borderReserve && Math.abs(total - (available + 1)) < 1e-6));
+        // A measured HWP wrapper already includes its inset in the parent
+        // padding. A second two-pixel reserve can shrink a full-width child
+        // on every reopen. Keep the live DOCX grid only if it actually fits.
+        const wrapper = parent?.closest('table');
+        const fitsWrapper = wrapper?.hasAttribute(hwpNestedTableLayoutAttribute) &&
+          wrapper.hasAttribute('data-hwp-flow-grid') && borderReserve <= 1 &&
+          val(preferred, 'type') === 'dxa' && Number(val(preferred, 'w')) === Math.round(total * 15) &&
+          total <= available + 2 && (parseFloat(parent!.style.paddingLeft) || 0) >= 1 &&
+          (parseFloat(parent!.style.paddingRight) || 0) >= 1;
+        const fittingGrid = edgeToEdge || fitsWrapper || Math.abs(Math.min(requested, limit) - total) < 1;
         const measured = source.getAttributeNS(paragraphTableNamespace, 'measuredGrid');
         const preserveWidths = !parent && count === 1 && !!margins && total <= available + 1 + margins.right * 96 / 25.4 && val(preferred, 'type') === 'dxa' &&
           Number(val(preferred, 'w')) === Math.round(total * 15) && measuredGridFits(measured, total * 15, (available + 1) * 15);

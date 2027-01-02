@@ -21,7 +21,7 @@ const size = (tag: string) => Number(attribute(tag, 'style')?.match(/(?:^|;)\s*h
 const key = (rows: number, cells: readonly Cell[]) => JSON.stringify([rows, cells]);
 
 function explicitMergedGrid(cells: readonly Cell[], declared: readonly number[][], table: string, nested: boolean): Grid | undefined {
-  if (!nested && !cells.some(cell => cell.rows > 1) || !cells.some(cell => cell.columns > 1)) return;
+  if (!cells.some(cell => cell.columns > 1)) return;
   const occupied: number[] = [];
   const widths: (number | undefined)[] = [];
   const positions: Grid['cells'] = [];
@@ -42,6 +42,13 @@ function explicitMergedGrid(cells: readonly Cell[], declared: readonly number[][
     column += cell.columns;
   }
   if (!widths.length || widths.includes(undefined)) return;
+  // In staggered horizontal merges a column may have no standalone
+  // cell. Native paste guesses its width from the entire merged cell,
+  // so the next DOCX save shrinks even unrelated columns to compensate.
+  if (!nested && !cells.some(cell => cell.rows > 1)) {
+    const singles = new Set(positions.filter((_, i) => cells[i].columns === 1).map(cell => cell.column));
+    if (singles.size === widths.length) return;
+  }
   const width = widths.reduce<number>((sum, value) => sum + (value ?? 0), 0) * 75;
   const original = parseHwpNativeGrid(entities(attribute(table, hwpNativeGridAttribute) ?? ''));
   if (original && original[1].length === widths.length && original[1].every((col, i) => col === widths[i])) {
@@ -54,7 +61,7 @@ function explicitMergedGrid(cells: readonly Cell[], declared: readonly number[][
 
 function sourcePlan(table: string, body: string, preserveCompact: boolean, nested = false) {
   if (nested && /<img\b/.test(body) || /<(?:table|svg)\b|\bdata-(?:note-reference|document-field|page-number)\b/.test(body)) return;
-  const hasMergedWidths = body.includes('colwidth=') && body.includes('colspan=') && (nested || body.includes('rowspan='));
+  const hasMergedWidths = body.includes('colwidth=') && body.includes('colspan=');
   if (!hasMergedWidths && !body.includes('data-hwp-grid-row="true"')) return;
   const rows = elementRanges(body, 'tr');
   const authored = rows.map(row => size(row.open));
@@ -135,7 +142,7 @@ function paintedTable(doc: HwpDocument, controls: readonly Control[], address: T
   if (!pages.length || pages.length > 1 && (compact || pages.at(-1)! - pages[0] + 1 !== pages.length)) return;
   const overflow = new Map<string, number>(), glyphs = new Map<number,string>();
   const pictures: number[][] = [];
-  let rightExcess = -Infinity, width = 0;
+  let rightExcess = -Infinity, bodyExcess = 0, width = 0;
   for (const page of pages) {
     const cells = byPage.get(page)!;
     const info = JSON.parse(doc.getPageInfo(page));
@@ -180,13 +187,14 @@ function paintedTable(doc: HwpDocument, controls: readonly Control[], address: T
     if (width && Math.abs(width - (right - left)) > .2) return;
     width = right - left;
     rightExcess = Math.max(rightExcess, right - paper.w);
+    bodyExcess = Math.max(bodyExcess, right - body.x - body.w, body.x - left);
   }
   if (!glyphs.size) return;
   const compactCells = compact ? cells.filter(cell => cell.row === compact.row && cell.rowSpan === 1) : [];
   const compactHeight = compact && compactCells.length === 2 && compactCells.every(cell => glyphs.has(cell.cellIdx) &&
     Math.abs(cell.h - compact.height) <= .14);
   return { literal: JSON.stringify([[...glyphs].sort((a,b) => a[0]-b[0]),pictures]), overflow,
-    rightExcess, width, page: pages[0], end: pages.at(-1)!, compactHeight };
+    rightExcess, bodyExcess, width, page: pages[0], end: pages.at(-1)!, compactHeight };
 }
 
 function gridWidths(table: string, grid: Grid, columns: readonly number[], interior = false): string | undefined {
@@ -196,7 +204,10 @@ function gridWidths(table: string, grid: Grid, columns: readonly number[], inter
   const delta = Number(attribute(size, 'width')) - grid.width;
   const cells = elementRanges(table, 'hp:tc');
   if (cells.length !== columns.length || cells.some(cell => !/<hp:cellSz\b[^>]*\bwidth="\d+"/.test(cell.inner))) return;
-  if (!(delta > 75) && !(interior && Math.abs(delta) <= 75 && cells.some((cell, i) => {
+  // A merged column can also be underestimated by paste. For a live
+  // outer grid check both directions against the actual column widths,
+  // then require the painted result to stay within the same body bounds.
+  if (!(delta > 75) && !(interior && cells.some((cell, i) => {
     const width = Number(/<hp:cellSz\b[^>]*\bwidth="(\d+)"/.exec(cell.inner)?.[1]);
     return Math.abs(width - grid.cells[i].width) > 75;
   }))) return;
@@ -214,7 +225,7 @@ function gridWidths(table: string, grid: Grid, columns: readonly number[], inter
  * fonts, and its actual section geometry are present in the native writer. */
 export function planHwpGridRows(html: string, preserveCompact = true) {
   const plans = new Map<string, Plan | null>();
-  if (html.includes('data-hwp-grid-row="true"') || html.includes('colwidth=') && html.includes('colspan=') && html.includes('rowspan='))
+  if (html.includes('data-hwp-grid-row="true"') || html.includes('colwidth=') && html.includes('colspan='))
     for (const table of elementRanges(html,'table')) {
       const proof = sourcePlan(table.open, table.inner, preserveCompact);
       if (!proof) continue;
@@ -315,7 +326,8 @@ export function planHwpGridRows(html: string, preserveCompact = true) {
             if (!after || after.literal !== entry.before.literal ||
                 after.end > entry.before.end || after.page > entry.before.page ||
                 entry.compact && (!after.compactHeight || after.page > entry.before.page) ||
-                useWidths && entry.grid && (after.rightExcess > .65 || Math.abs(after.width - entry.grid.width) > .2) ||
+                useWidths && entry.grid && (after.rightExcess > .65 || Math.abs(after.width - entry.grid.width) > .2 ||
+                  after.width > entry.before.width + 1 && after.bodyExcess > entry.before.bodyExcess + .65) ||
                 [...after.overflow].some(([id, overhang]) => overhang > (entry.before.overflow.get(id) ?? 0) + .65)) return;
           }
           alternate = undefined;

@@ -3,6 +3,8 @@ import { strFromU8, strToU8, zipSync, unzipSync } from 'fflate';
 import type { PageSettings } from '../types';
 import documentLimits from '../../electron/document-limits.json';
 import { elementRanges, nativePasteHtml } from './markup-ranges';
+import { blankMasterCover } from './master-cover';
+import { stageMasterTables } from './export-master-tables';
 import { entities } from './cell-content';
 
 const escape = (text: string) => text.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]!));
@@ -91,11 +93,12 @@ export function stageHwpFurniture(html: string, settings: PageSettings[], stageT
       files[name] = strToU8(withoutLines(xml));
     }
     if (stories.some(story => !story.xml)) throw Error('일부 머리말·꼬리말을 한글로 저장하지 못했습니다.');
+    const masters = stageMasterTables(files, settings, stories);
     for (const section of replaced) {
       const name = `Contents/section${section}.xml`;
       let xml = strFromU8(files[name]).replace(/<hp:(header|footer)\b[^>]*>[\s\S]*?<\/hp:\1>/g, '');
       const page = settings[section], margins = page.margins ?? { top: page.margin, bottom: page.margin };
-      const controls = stories.filter(story => story.section === section).map((story, i) => {
+      const controls = stories.filter(story => story.section === section && !masters.has(story)).map((story, i) => {
         const margin = margins[story.kind === 'header' ? 'top' : 'bottom'];
         const distance = page[story.kind === 'header' ? 'headerDistance' : 'footerDistance'] ?? Math.max(0, margin / 2 - 3);
         const height = Math.round(Math.max(0, margin - distance) * 7200 / 25.4);
@@ -104,13 +107,15 @@ export function stageHwpFurniture(html: string, settings: PageSettings[], stageT
       // Non-blank first stories are sent as their own section. The
       // remaining first-page flag represents a blank cover only.
       const hide = page.differentFirstPage
-        ? '<hp:ctrl><hp:pageHiding hideHeader="1" hideFooter="1" hideMasterPage="0" hideBorder="0" hideFill="0" hidePageNum="1"/></hp:ctrl>' : '';
+        ? blankMasterCover(page) ? '<hp:ctrl><hp:pageHiding hideHeader="1" hideFooter="0" hideMasterPage="0" hideBorder="0" hideFill="0" hidePageNum="0"/></hp:ctrl>'
+          : '<hp:ctrl><hp:pageHiding hideHeader="1" hideFooter="1" hideMasterPage="0" hideBorder="0" hideFill="0" hidePageNum="1"/></hp:ctrl>' : '';
       xml = xml.replace(/(<hp:run\b[^>]*>)/, (_, opening: string) => opening + controls + hide);
       files[name] = strToU8(xml);
     }
     const restored = new Core(zipSync(files, { level: 1 }));
     try {
       for (const story of stories) {
+        if (masters.has(story)) continue;
         const apply = story.apply === 'EVEN' ? 1 : story.apply === 'ODD' ? 2 : 0;
         const align = (para: number, alignment: string) =>
           restored.applyParaFormatInHf(story.section, story.kind === 'header', apply, para, JSON.stringify({ alignment }));
@@ -126,7 +131,27 @@ export function stageHwpFurniture(html: string, settings: PageSettings[], stageT
           authored.forEach((paragraph, index) => {
             const css = /\sstyle=(["'])(.*?)\1/i.exec(paragraph.open)?.[2] ?? '';
             const value = [...css.matchAll(/(?:^|;)\s*text-align\s*:\s*([a-z-]+)\s*(?=;|$)/gi)].at(-1)?.[1]?.toLowerCase();
-            if (value === 'center' || value === 'right' || value === 'left') align(index, value);
+            // A unitless Word line multiplier is lost on empty paragraphs
+            // and on PAGE fields in a text box. Leaving the paste default
+            // here can push the entire body down on every page.
+            const line = [...css.matchAll(/(?:^|;)\s*line-height\s*:\s*([\d.]+)(px|pt)?\s*(?=;|$)/gi)].at(-1);
+            const multiple = Number(line?.[1]);
+            const formatting: { alignment?: string; lineSpacingType?: string; lineSpacing?: number } = {};
+            if (value === 'center' || value === 'right' || value === 'left') formatting.alignment = value;
+            if (/\sdata-word-line-rule=["']auto["']/.test(paragraph.open) && !line?.[2] && multiple >= .5 && multiple <= 5) {
+              formatting.lineSpacingType = 'Percent';
+              formatting.lineSpacing = Math.round(multiple * 100);
+            } else if (/\sdata-word-line-rule=["']exact["']/.test(paragraph.open) && line?.[2]) {
+              // On subsequent saves the DOCX reader supplies an exact
+              // line in points. Preserve the physical advance directly.
+              const units = Math.round(multiple * (line[2].toLowerCase() === 'pt' ? 100 : 75));
+              if (units >= 100 && units <= 30000) {
+                formatting.lineSpacingType = 'Fixed';
+                formatting.lineSpacing = units;
+              }
+            }
+            if (formatting.alignment || formatting.lineSpacing)
+              restored.applyParaFormatInHf(story.section, story.kind === 'header', apply, index, JSON.stringify(formatting));
           });
         }
       }

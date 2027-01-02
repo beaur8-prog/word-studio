@@ -34,10 +34,22 @@ export function stageHwpSections(html: string, page: PageSettings) {
     if (!sectionDef || !paragraphs.length) throw Error('한글 구역 정의를 찾지 못했습니다.');
     const start = xml.slice(0, paragraphs[0].start), end = xml.slice(paragraphs.at(-1)!.end);
     const groups: string[][] = [[]]; let found = 0;
-    for (const p of paragraphs) {
+    for (const [i, p] of paragraphs.entries()) {
       const text = [...p.inner.matchAll(/<hp:t\b[^>]*>([\s\S]*?)<\/hp:t>/g)].map(m => entities(m[1])).join('');
       if (text.startsWith(prefix)) {
         if (text !== `${prefix}${++found}-END`) throw Error('한글 구역 변환 위치가 올바르지 않습니다.');
+        // A style-level break on an empty paragraph at the very end
+        // of a section can be absorbed into the next section's start.
+        // The last paragraph owns a separate sheet. Express its existing
+        // break directly, only for an empty story with no other control.
+        const group = groups.at(-1)!;
+        const last = paragraphs[i - 1];
+        if (group.length > 1 && last.open.includes(' pageBreak="0"') &&
+            !last.open.includes(' columnBreak="1"') &&
+            !/<hp:(?!run\b|t\b|lineseg(?:array)?\b)/.test(last.inner) &&
+            doc.getParagraphLength(0,i - 1) === 0 &&
+            JSON.parse(doc.getParaPropertiesAt(0,i - 1)).pageBreakBefore)
+          group[group.length - 1] = last.open.replace(' pageBreak="0"',' pageBreak="1"') + last.inner + '</hp:p>';
         groups.push([]); continue;
       }
       groups.at(-1)!.push(xml.slice(p.start, p.end));

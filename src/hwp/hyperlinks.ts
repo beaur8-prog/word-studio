@@ -23,7 +23,12 @@ export function hancomLinkTarget(label: string, command?: string) {
   if (kind(href) !== Number(parts[2])) return;
   // A displayed URI must agree with the actual target. Ordinary labelled
   // links ("홈페이지", for instance) are allowed to differ from their URL.
-  if (/^(?:[a-z][a-z0-9+.-]*:|www\.)/i.test(label.trim()) && label.trim() !== href) return;
+  const display = label.trim();
+  if (/^(?:[a-z][a-z0-9+.-]*:|www\.)/i.test(display) && display !== href) {
+    // Word often shows www.example.org without the URL scheme. Keep the
+    // entire host, port, path and query check exact even for this spelling.
+    if (!/^www\./i.test(display) || !/^https?:\/\//i.test(href) || href.slice(href.indexOf('://') + 3) !== display) return;
+  }
   return href;
 }
 

@@ -422,3 +422,23 @@ test('a grid fitted by the original viewer needs a common ratio, a real page edg
   });
   expect(result).toEqual([[49,98,49],null,null,null,null]);
 });
+test('an anchored frame can absorb a taller header in the last row only with matching physical edges', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { sourceFittedPageRows } = await import('/src/hwp/source-table-continuation');
+    const cells = [[0,0,2],[0,1,1],[1,1,1],[2,0,1],[2,1,1]].map(([row,col,rowSpan],index) =>
+      ({row,col,rowSpan,index,colSpan:1}));
+    const boxes = [[100,154],[100,54],[154,100],[254,42],[254,42]].map(([y,h],cellIdx) =>
+      ({pageIndex:2,cellIdx,row:cells[cellIdx].row,y,h}));
+    const call = (frame?: number, bottom = 298) =>
+      sourceFittedPageRows(cells, boxes, [50,100,50], () => ({ top:20, bottom, columns:1 }), frame) ?? null;
+    const matches = [call(196), call(), call(198), call(196, 306)];
+    boxes[0].h--;
+    matches.push(call(196));
+    boxes[0].h++;
+    boxes[3].pageIndex++;
+    matches.push(call(196));
+    return matches;
+  });
+  expect(result).toEqual([[54,100,42], null, null, null, null, null]);
+});

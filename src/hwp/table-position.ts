@@ -124,7 +124,8 @@ export function hwpSideBySideTableAnchor(doc: HwpDocument, section: number, para
  * all authored rows even when the source viewer clipped trailing rows. */
 export function hwpPaperFormAnchor(doc: HwpDocument, properties: Record<string, any>,
   position: InlinePosition & { stableIndex?: number[] }) {
-  if (properties.treatAsChar || properties.hasCaption || properties.textWrap !== 'InFrontOfText' ||
+  if (properties.treatAsChar || properties.hasCaption ||
+      !['InFrontOfText', 'TopAndBottom'].includes(properties.textWrap) ||
       properties.horzRelTo !== 'Paper' || properties.vertRelTo !== 'Paper' ||
       properties.horzAlign !== 'Left' || properties.vertAlign !== 'Top' ||
       position.type !== 'table' || position.stableIndex?.length !== 3) return;
@@ -166,9 +167,11 @@ export function hwpMarginCenteredTableAnchor(doc: HwpDocument, properties: Recor
 export function hwpColumnLabel(doc: HwpDocument, section: number, paragraph: number, control: number,
   style: Record<string, any>, position: {page: number; x: number; y: number; w: number; h: number},
   host: {page: number; y: number; left: number; right: number; indent: number}) {
-  if (style.textWrap !== 'Square' || style.vertRelTo !== 'Para' || style.horzRelTo !== 'Para' ||
+  const columnRelative = style.horzRelTo === 'Column';
+  if (style.textWrap !== 'Square' || style.vertRelTo !== 'Para' || !columnRelative && style.horzRelTo !== 'Para' ||
       style.vertAlign !== 'Top' || style.horzAlign !== 'Left' || style.hasCaption || style.treatAsChar ||
-      !style.restrictInPage || style.allowOverlap || host.page !== position.page ||
+      !style.restrictInPage && !(columnRelative && doc.getSourceFormat?.() === 'hwpx') ||
+      style.allowOverlap || host.page !== position.page ||
       ![host.left, host.right, host.indent, style.horzOffset, style.vertOffset, style.outerLeft,
         style.outerRight, style.outerTop, style.outerBottom].every(n => Number.isFinite(n) && n >= 0) ||
       !(position.h > position.w && position.w > 0) ||
@@ -177,14 +180,30 @@ export function hwpColumnLabel(doc: HwpDocument, section: number, paragraph: num
   const column = page.columns?.length === 2 && page.columns.find((c: {x: number; width: number}) =>
     c.x <= position.x && position.x + position.w <= c.x + c.width);
   const offset = (style.horzOffset + style.outerLeft) / 75;
-  const x = host.left + host.indent + offset, y = (style.vertOffset + style.outerTop) / 75;
+  const x = columnRelative ? offset : host.left + host.indent + offset, y = (style.vertOffset + style.outerTop) / 75;
   if (!column || !close(column.x + x, position.x) || !close(host.y + y, position.y) ||
       !(position.y + position.h <= page.footerArea?.y + .2) || position.w + x > column.width / 3) return;
   const native = JSON.parse(doc.getParagraphLineMetrics(section, paragraph, '[]'));
+  if (native.controlCount !== 1) return;
   const band = offset + position.w + style.outerRight / 75;
   const width = column.width - host.left - host.right - band;
   const lines = native.lines;
-  if (!native.stored || native.controlCount !== 1 || !(lines?.length >= 2) || lines[0].textStart !== 0 ||
+  if (columnRelative) {
+    // After a DOCX round trip the offset can be relative to a column
+    // instead of its paragraph. The writer need not store line caches.
+    // Require the live paragraph to clear the entire label on this page.
+    const runs = JSON.parse(doc.getPageTextLayout(position.page)).runs.filter((r: {secIdx:number;paraIdx:number;
+      cellPath?:unknown[];headerFooter?:unknown;parentParaIdx?:number;text:string}) =>
+      r.secIdx===section && r.paraIdx===paragraph && !r.headerFooter && !r.cellPath?.length &&
+      r.parentParaIdx===undefined && r.text.trim());
+    if (runs.length < 2 || !close(runs[0].y, host.y) || y >= runs[0].h ||
+        Math.abs(runs[0].x - position.x - position.w - style.outerRight/75) > .5 ||
+        host.y + position.h > runs.at(-1).y + 2*runs.at(-1).h ||
+        runs.some((r:{x:number;y:number}) => r.x < position.x + position.w - .2 ||
+          r.x > column.x + column.width || r.y < host.y - .2 || r.y > page.footerArea.y) ||
+        runs.map((r:{text:string})=>r.text).join('').replace(/\s/gu,'') !==
+          doc.getTextRange(section,paragraph,0,0xffffffff).replace(/\s/gu,'')) return;
+  } else if (!native.stored || !(lines?.length >= 2) || lines[0].textStart !== 0 ||
       !(y < lines[0].height) || !lines.every((l: {width: number}) => close(l.width, width)) ||
       position.h > lines.at(-1).verticalPosition - lines[0].verticalPosition + 2 * lines[0].height) return;
   const cells: Array<CellBox & { rowSpan: number }> = JSON.parse(doc.getTableCellBboxes(section, paragraph, control));
@@ -200,7 +219,7 @@ export function hwpColumnLabel(doc: HwpDocument, section: number, paragraph: num
   // CSS floats already consume the initial indent. Never move the text
   // inside the border even when the original right inset is smaller.
   const anchor = tableAnchor({ x, y, bottom: style.outerBottom / 75, reference: 'paragraph',
-    horizontal: 'column', wrap: 'right', right: Math.max(0, style.outerRight / 75 - host.indent) });
+    horizontal: 'column', wrap: 'right', right: Math.max(0, style.outerRight / 75 - (columnRelative ? 0 : host.indent)) });
   return anchor && { anchor, rows };
 }
 

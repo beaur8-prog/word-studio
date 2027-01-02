@@ -242,10 +242,28 @@ export async function rasterizeHwpObject(raw: string, width: number, height: num
       }
       ctx.beginPath();
       if (op.type === 'line') {
-        if ((s.startArrow && s.startArrow !== 'none') || (s.endArrow && s.endArrow !== 'none') || (s.lineType && s.lineType !== 'single')) throw Error('Unsupported object line');
-        ctx.moveTo(number(op.x1), number(op.y1)); ctx.lineTo(number(op.x2), number(op.y2));
-        ctx.strokeStyle = color(s.color) ?? '#000000'; ctx.lineWidth = number(s.width ?? .5);
-        dash(ctx, s.dash, ctx.lineWidth); ctx.stroke(); return;
+        if ((s.startArrow && s.startArrow !== 'none') || (s.endArrow && s.endArrow !== 'none'))
+          throw Error('Unsupported object line');
+        const x = number(op.x1), y = number(op.y1), endX = number(op.x2), endY = number(op.y2);
+        const width = number(s.width ?? .5);
+        ctx.strokeStyle = color(s.color) ?? '#000000';
+        if (s.lineType === 'thinThickDouble' || s.lineType === 'thickThinDouble') {
+          // The rule occupies one nominal width across both strokes and
+          // the clear strip. Offset along its normal, even when slanted.
+          const len = Math.hypot(endX - x, endY - y);
+          if (!len || width <= 0 || (s.dash && s.dash !== 'solid')) throw Error('Invalid double line');
+          const direction = s.lineType === 'thinThickDouble' ? 1 : -1;
+          for (const [offset, weight] of [[-.4, .2], [.3, .4]]) {
+            const shift = direction * offset * width / len;
+            const dx = (y - endY) * shift, dy = (endX - x) * shift;
+            ctx.beginPath(); ctx.moveTo(x + dx, y + dy); ctx.lineTo(endX + dx, endY + dy);
+            ctx.lineWidth = width * weight; ctx.stroke();
+          }
+          return;
+        }
+        if (s.lineType && s.lineType !== 'single') throw Error('Unsupported object line');
+        ctx.moveTo(x, y); ctx.lineTo(endX, endY); ctx.lineWidth = width;
+        dash(ctx, s.dash, width); ctx.stroke(); return;
       }
       if (op.type === 'ellipse') ctx.ellipse(b.x + b.width / 2, b.y + b.height / 2, b.width / 2, b.height / 2, 0, 0, Math.PI * 2);
       else if (op.type === 'rectangle') ctx.roundRect(b.x, b.y, b.width, b.height, Math.max(0, Math.min(number(op.cornerRadius ?? 0), b.width / 2, b.height / 2)));

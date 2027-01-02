@@ -1,13 +1,15 @@
 import type { HwpDocument } from '@rhwp/core';
 import { strFromU8, strToU8, zipSync } from 'fflate';
 import { tableAnchor } from '../table-anchor-data';
+import { attributes } from './native-column-lines';
 import { boundedNativeParts, nativeBodyRuns, nativePaintedControls, type NativePaintedControl } from './export-binary-pages';
 import { elementRanges } from './markup-ranges';
 
 export const nativeContinuedTableAttribute = 'data-print-native-continued-table';
 
 type Point = { x: number; y: number };
-export type TablePlacement = Point & { page: number; width: number; rows: number; columns: number };
+export type TablePlacement = Point & { page: number; width: number; rows: number; columns: number;
+  paper?: { height: number; bottom: number; cells: number } };
 type Carrier = { placement: TablePlacement; table: NativePaintedControl };
 const epsilon = .16;
 const close = (a: number, b: number) => Math.abs(a - b) <= epsilon;
@@ -31,10 +33,35 @@ export function measuredContinuationPlacement(body: Element, sheet: Element, pag
   return { page, x: bounds.left - paper.left, y: bounds.top - paper.top, width, rows: table.rows.length, columns };
 }
 
+// A page with one grid and independent labels can lose its paper
+// anchor on HTML paste. Only trust an anchor still being used by the
+// printed sheet. A title above flowing text follows its own policy.
+export function measuredPaperForm(body: Element, sheet: Element, page: number): TablePlacement | undefined {
+  const table = body.querySelector(':scope > table[data-table-anchor]');
+  if (!(table instanceof HTMLTableElement) || table.rows.length < 2 ||
+      table.querySelector('table,img,svg,[data-document-note],[data-document-textbox],[data-note-reference]')) return;
+  const anchor = tableAnchor(table.dataset.tableAnchor);
+  if (!anchor || anchor.reference || anchor.horizontal || anchor.overlay || anchor.wrap ||
+      anchor.bottom * 75 > 32767 || Array.from(body.children).some(c =>
+        c !== table && (c.tagName !== 'P' || hasInk(c.textContent ?? '') || c.querySelector('img:not([data-image-floating])')))) return;
+  const rect = table.getBoundingClientRect(), paper = sheet.getBoundingClientRect();
+  const columns = table.querySelectorAll(':scope > colgroup > col').length;
+  const widths = [...table.rows[0].cells].flatMap(c => c.getAttribute('colwidth')?.split(',').map(Number) ?? []);
+  const width = widths.reduce((sum, n) => sum + n, 0);
+  if (columns < 2 || columns !== widths.length || widths.some(n => !(n > 0)) || Math.abs(rect.width - width) > 3 ||
+      width < body.getBoundingClientRect().width * .8 ||
+      !close(rect.left - paper.left, anchor.x) || !close(rect.top - paper.top, anchor.y) ||
+      rect.right > paper.right || rect.bottom + anchor.bottom > paper.bottom) return;
+  return { page, x:anchor.x, y:anchor.y, width, columns, rows:table.rows.length,
+    paper:{ height:rect.height, bottom:anchor.bottom, cells:table.querySelectorAll('td,th').length } };
+}
+
 function carrierAt(doc: HwpDocument, placement: TablePlacement): Carrier | undefined {
   const controls = nativePaintedControls(doc, placement.page);
-  const table = controls[0];
-  if (controls.length !== 1 || table.type !== 'table' || table.controlIdx !== 0 || table.cellPath?.length ||
+  const form = placement.paper;
+  const tables = form ? controls.filter(c => c.type === 'table') : controls;
+  const table = tables[0];
+  if (tables.length !== 1 || table.type !== 'table' || (!form && table.controlIdx !== 0) || table.cellPath?.length ||
       Math.abs(table.w - placement.width) > .75 || !table.cells?.length) return;
   const key = [table.secIdx, table.paraIdx, table.controlIdx] as const;
   const { rowCount, colCount } = JSON.parse(doc.getTableDimensions(...key));
@@ -42,6 +69,19 @@ function carrierAt(doc: HwpDocument, placement: TablePlacement): Carrier | undef
   const paragraph = JSON.parse(doc.getParaPropertiesAt(table.secIdx, table.paraIdx));
   const metrics = JSON.parse(doc.getParagraphLineMetrics(table.secIdx, table.paraIdx, '[]'));
   const paper = JSON.parse(doc.getPageInfo(placement.page));
+  if (form) {
+    if (table.cells.length !== form.cells || Math.abs(table.h - form.height) > 3 ||
+        controls.some(c => c !== table && (c.type !== 'image' || c.cellPath?.length)) ||
+        rowCount !== placement.rows || colCount !== placement.columns || properties.hasCaption ||
+        !properties.treatAsChar || properties.textWrap !== 'TopAndBottom' ||
+        hasInk(doc.getTextRange(table.secIdx, table.paraIdx, 0, 0xffffffff)) ||
+        placement.x < paper.bodyLeft - epsilon || placement.x + table.w > paper.bodyRight + epsilon ||
+        placement.y < paper.marginTop + paper.marginHeader - epsilon ||
+        placement.y + table.h + form.bottom > paper.height - paper.marginBottom - paper.marginFooter + epsilon ||
+        nativeBodyRuns(doc, placement.page).some(r => hasInk(r.text) &&
+          (r.secIdx !== table.secIdx || r.parentParaIdx !== table.paraIdx || !r.cellPath?.length))) return;
+    return {table, placement};
+  }
   if (rowCount !== placement.rows || colCount !== placement.columns ||
       !properties.treatAsChar || properties.horzRelTo !== 'Para' || properties.horzAlign !== 'Left' ||
       properties.horzOffset !== 0 || properties.vertOffset !== 0 ||
@@ -62,14 +102,23 @@ function carrierAt(doc: HwpDocument, placement: TablePlacement): Carrier | undef
 
 function correctedSection(xml: string, carriers: readonly Carrier[]) {
   const paragraphs = elementRanges(xml, 'hp:p');
-  const corrections = carriers.map(({table}) => {
+  const corrections = carriers.map(({table, placement}) => {
     const p = paragraphs[table.paraIdx]; if (!p) return;
     const tables = elementRanges(p.inner, 'hp:tbl');
     if (tables.length !== 1) return;
     const [range] = tables;
     const margin = range.inner.match(/^<hp:sz\b[^>]*\/><hp:pos\b[^>]*\/><hp:outMargin\b[^>]*\/>/)?.[0];
     if (!margin) return;
-    const zero = margin.replace(/(<hp:outMargin\b[^>]*>)/, tag => tag.replace(/\b(left|right|top|bottom)="\d+"/g, '$1="0"'));
+    // Keep TOP_AND_BOTTOM so authored rows at the foot of a floating
+    // form stay visible. IN_FRONT_OF_TEXT can clip the final merged row.
+    const zero = placement.paper ? margin
+      .replace(/<hp:pos\b[^>]*>/, tag => attributes(tag, {
+        treatAsChar:0, flowWithText:1, allowOverlap:1, vertRelTo:'PAPER', horzRelTo:'PAPER',
+        vertAlign:'TOP', horzAlign:'LEFT', vertOffset:Math.round(placement.y*75), horzOffset:Math.round(placement.x*75),
+      }))
+      .replace(/<hp:outMargin\b[^>]*>/, tag => attributes(tag, {
+        left:0, right:0, top:0, bottom:Math.round(placement.paper!.bottom*75),
+      })) : margin.replace(/(<hp:outMargin\b[^>]*>)/, tag => tag.replace(/\b(left|right|top|bottom)="\d+"/g, '$1="0"'));
     if (zero === margin) return;
     return {index: p.start + p.open.length + range.start + range.open.length, margin, zero};
   });
@@ -95,10 +144,17 @@ function translated(a: unknown, b: unknown, delta: Point): boolean {
 
 function retainsInk(source: HwpDocument, result: HwpDocument, carrier: Carrier): boolean {
   const { table, placement } = carrier;
-  const [next, ...others] = nativePaintedControls(result, placement.page);
+  const controls = nativePaintedControls(result, placement.page);
+  if (placement.paper && !same(controls.filter(c => c.type !== 'table'),
+      nativePaintedControls(source, placement.page).filter(c => c.type !== 'table'))) return false;
+  const [next, ...others] = placement.paper ? controls.filter(c => c.type === 'table') : controls;
   if (!next || others.length || !close(next.x, placement.x) || !close(next.y, placement.y)) return false;
   const delta = { x: next.x - table.x, y: next.y - table.y };
-  if (!translated(table, next, delta)) return false;
+  // The renderer reports a wrap for page-relative controls only.
+  // All other control fields and every cell must still translate as one.
+  const target = { ...next };
+  if (placement.paper && 'wrap' in target && target.wrap === 'topAndBottom') delete target.wrap;
+  if (!translated(table, target, delta)) return false;
   const before = visibleRuns(source, placement.page), after = visibleRuns(result, placement.page);
   const paper = JSON.parse(result.getPageInfo(placement.page));
   const inside = (run: typeof before[number]) =>
@@ -113,7 +169,7 @@ function retainsInk(source: HwpDocument, result: HwpDocument, carrier: Carrier):
 }
 
 export function restoreNativeContinuationPlacement(Core: typeof HwpDocument, document: HwpDocument,
-  placements: readonly TablePlacement[] | undefined, pages: number): HwpDocument {
+  placements: readonly TablePlacement[] | undefined, pages: number, format?: 'hwp' | 'hwpx'): HwpDocument {
   if (!placements?.length || document.pageCount() !== pages) return document;
   let source: HwpDocument | undefined, result: HwpDocument | undefined;
   try {
@@ -136,9 +192,16 @@ export function restoreNativeContinuationPlacement(Core: typeof HwpDocument, doc
     }
     const candidate = new Core(zipSync(parts, { level: 1 }));
     result = candidate;
-    for (const {table} of carriers)
+    for (const {table, placement} of carriers) if (!placement.paper)
       candidate.applyParaFormat(table.secIdx, table.paraIdx, JSON.stringify({ marginLeft: 0 }));
     if (candidate.pageCount() !== pages || !carriers.every(carrier => retainsInk(original, candidate, carrier))) return document;
+    if (format && carriers.some(c => c.placement.paper)) {
+      const check = new Core(format === 'hwp' ? candidate.exportHwp() : candidate.exportHwpx());
+      try {
+        if (check.pageCount() !== pages ||
+            carriers.some(c => c.placement.paper && !retainsInk(original, check, c))) return document;
+      } finally { check.free(); }
+    }
     const affected = new Set(carriers.map(carrier => carrier.placement.page));
     for (let page = 0; page < pages; page++) if (!affected.has(page) &&
         (!same(visibleRuns(original, page),visibleRuns(candidate, page)) ||

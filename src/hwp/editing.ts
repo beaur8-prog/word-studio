@@ -1,6 +1,10 @@
+import { measureColumnAnchors, type ColumnAnchor } from './print-column-anchors';
+import { restoreHwpInsets } from '../hwp-cell-insets';
 import { nativePasteHtml } from './markup-ranges';
-import { fitCondensedLines, restoreCondensedLines } from './condensed-lines';
-import { captureFlowLines } from '../hwp-flow-line';
+import { fitCondensedLines, fitHeadingTracking, markExpandedLines, restoreCondensedLines } from './condensed-lines';
+import { captureBullets, projectBulletLines, restoreBulletLists } from './print-bullets';
+import { captureFlowLines, parseFlowLine } from '../hwp-flow-line';
+import { parseFlowGrid } from '../hwp-flow-grid';
 import { markContents, restoreHancomReferences } from './reference-bridge';
 import { nativeOverhangOriginAttribute } from '../hwp-table-continuation';
 import { clearHwpSingleCellLineProjection } from '../hwp-source-cell-lines';
@@ -25,6 +29,7 @@ import { hwpPageCutSource } from '../hwp-page-cut';
 import { applyOverflowFits } from './measured-flow';
 import { hwpWrapFingerprint, parseHwpSourceWrap } from '../hwp-text-advances';
 import { fitMixedCellLines } from './fit-mixed-cell-lines';
+import { collectPrintedParagraphs, printedPageKeys, printedWordGrids, type PrintedGrid, type PrintedParagraph } from './print-paragraphs';
 import { wordLayoutOptions } from '../word-trailing-spaces';
 import { pageMargins, paperDimensions, wordContentLanguage } from '../types';
 import { measuredPicturePosition } from './picture-placement';
@@ -37,9 +42,10 @@ import { encodeHwpBodyLine, parseHwpBodyLine } from '../hwp-body-line';
 import { questionPairTypography } from '../hwp-question-pair';
 import { tableAnchor } from '../table-anchor';
 import { sealHwpRowReserves } from '../hwp-row-reserve';
-import { nativeBoxAnchor, prepareHwpExportTextBoxes } from './export-textbox-projection';
+import { nativeBoxAnchor, measurePrintedBox, prepareHwpExportTextBoxes, type PrintedBox } from './export-textbox-projection';
 import { measuredTableLead } from './export-table-lead';
-import { measuredContinuationPlacement, measuredPaperHeaderTable, measuredRasterTablePair, nativeContinuedTableAttribute, type PaperHeaderTable,
+import { blankMasterCover } from './master-cover';
+import { measuredContinuationPlacement, measuredPaperForm, measuredPaperHeaderTable, measuredRasterTablePair, nativeContinuedTableAttribute, type PaperHeaderTable,
   type RasterTablePair, type TablePlacement } from './export-table-placement';
 import { measuredStandalonePictureSources, nativeStandalonePictureAttribute, type StandalonePictureMeasurement } from './export-picture-line';
 import { measuredTerminalEmptyFonts, type TerminalEmptyFonts } from './export-empty-paragraph-format';
@@ -71,7 +77,43 @@ function measureInlineTableTails(content: Element) {
   }
 }
 
-async function renderedBody(root: HTMLElement, doc: StudioDocument, checkpoint?: LayoutCheckpoint) {
+// The print paginator inserts real page markers between its sheets. A
+// blank line can be the original spacer immediately after an inline
+// heading. Carry only that exact, unedited adjacency across pagination.
+function inlineGridSpacers(source: HTMLElement) {
+  const guides = new Map<string, string>();
+  for (const p of source.querySelectorAll<HTMLElement>(':scope > table[data-hwp-flow-grid] + p[data-hwp-flow-line]:empty')) {
+    const raw = p.dataset.hwpFlowLine!;
+    const line = parseFlowLine(raw);
+    if (!line || line[5] || line[6] || line[7][2].length !== 1) continue;
+    const table = p.previousElementSibling!;
+    const measure = table.getAttribute('data-hwp-flow-grid')!;
+    const grid = parseFlowGrid(measure);
+    if (!grid || !grid[7] || grid[7][1] !== -1 || grid[7][2] !== 1 || grid[8] ||
+        grid[0] !== line[0] || grid[1] !== line[1]) continue;
+    const head = grid[2][2][0];
+    if (head[1] === 0 && head[2] + head[5] === line[7][2][0][1]) guides.set(raw, guides.has(raw) ? '' : measure);
+  }
+  return (root: HTMLElement) => {
+    for (const marker of root.querySelectorAll<HTMLElement>(':scope > [data-page-break]')) {
+      const prev = marker.previousElementSibling as HTMLElement | null;
+      const next = marker.nextElementSibling as HTMLElement | null;
+      if (!prev || !next) continue;
+      // The prefix is the leading space on the same line as the table.
+      // Do not leave its Word-only paragraph stranded on a blank page.
+      if (prev.matches('p[data-hwp-inline-table-spaces="true"]') && /^ {1,256}$/.test(prev.textContent ?? '') &&
+          !prev.querySelector('br,img,a,[data-document-field],[data-docx-tab]') &&
+          next.matches('table[data-hwp-kept-table-page][data-hwp-inline-table-top]')) {
+        prev.before(marker);
+      } else if (prev.dataset.hwpFlowGrid && next.matches('p[data-hwp-flow-line]:empty') &&
+          guides.get(next.dataset.hwpFlowLine!) === prev.dataset.hwpFlowGrid) {
+        marker.remove();
+      }
+    }
+  };
+}
+
+async function renderedBody(root: HTMLElement, doc: StudioDocument, printed: ReadonlyMap<string, PrintedBox>, checkpoint?: LayoutCheckpoint) {
   // HTML does not carry editor CSS. Resolve the document defaults and heading
   // appearance before handing it to a parser that understands inline styles.
   const margins = pageMargins(doc.page);
@@ -80,7 +122,7 @@ async function renderedBody(root: HTMLElement, doc: StudioDocument, checkpoint?:
   root.style.cssText = `position:fixed;visibility:hidden;pointer-events:none;left:-100000px;top:0;padding:0;min-height:0;width:${(width - margins.left - margins.right) * 96 / 25.4}px;`;
   document.body.append(root);
   try {
-    const textBoxes = prepareHwpExportTextBoxes(root);
+    const textBoxes = prepareHwpExportTextBoxes(root, printed);
     // The native style bridge temporarily tags complete text-style
     // runs by color. Preserve the inherited ink on scaled Word text too.
     const styledRuns = [...root.querySelectorAll<HTMLElement>(
@@ -235,6 +277,7 @@ async function renderedBody(root: HTMLElement, doc: StudioDocument, checkpoint?:
     }
     for (const { cell, width, height, defaults } of measuredCells) {
       for (const [property, value] of defaults) cell.style.setProperty(property, value);
+      restoreHwpInsets(cell);
       recordCellStrokes(cell);
       cell.style.width = width + 'px';
       if (height) cell.style.height = height + 'px';
@@ -268,7 +311,14 @@ function fitWrappedText(p: HTMLElement, runs: HTMLElement[], copy: HTMLElement, 
     Number(cell.getAttribute('colwidth')) === Math.ceil(outer) && Math.abs(outer - padded) < .15 &&
     cell.closest('table')?.matches(':is([data-table-anchor],[data-hwp-inline-table-top]):not([data-hwp-measured-grid])')
     ? Math.min(1, Math.max(0, padded - Math.floor(outer))) : 0;
-  const inset = !cell ? 0 : windows && (count > 1 || label) ? 2 : 1 + rounding;
+  // A fixed one-line cell can sit exactly on the right border in HWP,
+  // then wrap after DOCX rounds *both* collapsed edges to pixels. Apply
+  // this margin only to outlined, measured cells with a Latin word.
+  const outlined = count === 1 && cell?.colSpan === 1 && cell.rowSpan === 1 &&
+    cell.closest('table')?.matches('[data-hwp-measured-grid]') &&
+    parseFloat(cell.style.borderLeftWidth) > 0 && parseFloat(cell.style.borderRightWidth) > 0 &&
+    /\p{Script=Latin}{2}/u.test(p.textContent ?? '');
+  const inset = !cell ? 0 : outlined || windows && (count > 1 || label) ? 2 : 1 + rounding;
   copy.style.cssText += `;width:${width - inset}px;margin:0;white-space:break-spaces;overflow-wrap:break-word;line-height:64px;font-variant-ligatures:none`;
   for (const s of copy.querySelectorAll<HTMLElement>('span')) s.style.lineHeight = '64px';
   probe.replaceChildren(copy);
@@ -446,6 +496,7 @@ function fitFrameBorders(p: HTMLElement, count: number, probe: HTMLElement) {
 }
 
 export function fitMeasuredHwpLines(root: HTMLElement) {
+  markExpandedLines(root);
   const lines = root.querySelectorAll<HTMLElement>('p[data-hwp-fit-line]');
   const windowsMetrics = useWindowsHwpMetrics();
   if (!lines.length) return;
@@ -485,8 +536,8 @@ export function fitMeasuredHwpLines(root: HTMLElement) {
       probe.classList.toggle('tiptap', column);
       if (column) copy.dataset.hwpColumnSerifPrint = 'true';
       copy.querySelectorAll('img[data-image-floating]').forEach(image => image.remove());
-      if (measure === 'condensed' && count) {
-        fitCondensedLines(p, copy, probe, width, count);
+      if ((measure === 'condensed' || measure === 'expanded') && count) {
+        fitCondensedLines(p, copy, probe, width, count, measure === 'expanded');
         continue;
       }
       if (measure === 'cell') {
@@ -551,10 +602,12 @@ export function fitMeasuredHwpLines(root: HTMLElement) {
         if ((p.dataset.wordLineRule === 'atLeast' || p.dataset.wordLineRule === 'exact') &&
             Math.max(actual, ink) + Math.max(0, inset) + 1 < width &&
             !/ {3,}|\t/.test(p.textContent ?? '') && !p.closest('td,th')) continue;
-        const heading = p.style.textAlign === 'center' && parseFloat(getComputedStyle(copy).fontSize) >= 20 && gap > 0;
+        const centeredTitle = p.style.textAlign === 'center' && parseFloat(getComputedStyle(copy).fontSize) >= 20;
+        const heading = centeredTitle && gap > 0;
         if (Math.abs(gap) <= (heading ? 4 : 2.5) &&
             Math.abs(ink - actual) <= actual * (heading ? .25 : .18) && Math.abs(gap) > .02) {
-          const tight = heading && inset > 0 && Math.abs(width - inset - ink) < 1;
+          const tight = centeredTitle && inset > 0 && Math.abs(width - inset - ink) < 1;
+          if (heading && fitHeadingTracking(p, runs, gap, tight)) continue;
           for (const run of runs) {
             const spacing = (parseFloat(run.style.letterSpacing) || 0) + gap;
             // A justified single-line label can occupy its entire inset
@@ -647,7 +700,7 @@ function fitPageTables(root: HTMLElement) {
         for (const {p,count} of fixedLines) p.style.minHeight = parseFloat(p.style.lineHeight) * count + 'px';
       };
       reserveLines();
-      const images = [...copy.querySelectorAll('img:not([data-image-floating])')].map(img =>
+      const images = kind === 'inline' ? [] : [...copy.querySelectorAll('img:not([data-image-floating])')].map(img =>
         ({ img, width: Number(img.getAttribute('width')), height: Number(img.getAttribute('height')) }));
       const rows = [...copy.querySelectorAll<HTMLElement>('tr,td,th')].map(row => ({ row, height: parseFloat(row.style.height) }));
       const adjust = (amount: number) => {
@@ -863,6 +916,7 @@ export function importEditableHwp(source: EditableHwp, name: string): StudioDocu
     }
   }
   restoreHancomReferences(root);
+  restoreBulletLists(root);
   const content = parseDocumentHtml(root.innerHTML);
   return { format: 'word-studio', version: 1, id: crypto.randomUUID(), title: name.replace(/\.(hwp|hwpx)$/i, ''),
     ...(hasJustifiedManualBreak(content) ? { wordDoNotExpandShiftReturn: true } : {}),
@@ -990,6 +1044,7 @@ async function measureEditableHwp(source: EditableHwp, name: string, onProgress?
 // control. Splitting it into another section would change columns, the
 // ordinal of the following body and its measured paragraph positions.
 function canHideFirstStories(page: PageSettings) {
+  if (blankMasterCover(page)) return true;
   if (!page.differentFirstPage || page.firstPageNumbers || page.firstHeader?.trim() || page.firstFooter?.trim()) return false;
   const blank = (story?: string) => !story?.trim() ||
     (/^\s*<p\b[^>]*>\s*(?:<br\s*\/?>\s*)?<\/p>\s*$/i.test(story) &&
@@ -1027,7 +1082,9 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
     root.querySelectorAll('[data-word-insertion]').forEach(el=>el.replaceWith(...el.childNodes));
   }
   const measuredCuts: string[] = [];
-  const flowLines = captureFlowLines(root, measuredCuts);
+  const bullets = captureBullets(root);
+  const flowLines = captureFlowLines(root, measuredCuts, projectBulletLines);
+  const alignGridSpacers = inlineGridSpacers(root);
   const warn = (selector: string, message: string) => { if (root.querySelector(selector)) warnings.push(message); };
   if ([...root.querySelectorAll<HTMLElement>('[data-section-page]')].some(el => JSON.parse(el.dataset.sectionPage!).breakType === 'continuous')) warnings.push('같은 쪽의 연속 구역은 인쇄 쪽 단위로 저장합니다. 쪽 안에서 바뀌는 여백·머리말은 첫 구역 설정을 따를 수 있습니다.');
   const notes = [...root.querySelectorAll<HTMLElement>('[data-document-note]')].map(note => note.cloneNode(true) as HTMLElement);
@@ -1054,13 +1111,25 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
     differentFirstPage: undefined, firstHeader: undefined, firstHeaderHtml: undefined,
     firstFooter: undefined, firstFooterHtml: undefined, firstPageNumbers: undefined,
   });
-  const logicalTables = captureNativeTables();
+  // Measure the same hanging spaces, list tabs and line struts as Word
+  // print. Omitting them moves the cut into a different paragraph.
+  const printOptions = wordLayoutOptions(doc);
+  const wordBody = printOptions.wordBodyStrut && !flowLines?.length;
+  const logicalTables = captureNativeTables(!!wordBody);
+  // Retain native line starts where they survive a round trip. Edited
+  // lists and text beside an inline image can need a fresh measurement.
+  const existingLines = !wordBody && (bullets?.length || (!flowLines?.length && source.includes('data-inline-image')))
+    ? new Set(flowLines?.map(line => line[7][0])) : undefined;
   const layout = await createPrintLayout(source, doc.page, onProgress, signal, { paintHwpCellLines: false, hwpNativeExport: true,
     captureHwpTable: logicalTables.capture,
-    ...(source.includes('data-hwp-column-lines=') ? wordLayoutOptions(doc) : {language:wordContentLanguage(doc.wordDefaultLanguage)}), interactive: !!onProgress });
+    ...(wordBody || source.includes('data-hwp-column-lines=') ? printOptions : {language:wordContentLanguage(doc.wordDefaultLanguage)}), interactive: !!onProgress });
   let rendered: Awaited<ReturnType<typeof renderedBody>>, exportPage = doc.page;
   const checkpoint = onProgress || signal ? layoutCheckpoint(() => signal?.throwIfAborted()) : undefined;
   const planPages = layout.pages;
+  const paragraphs: PrintedParagraph[] = [];
+  const printedBoxes = new Map<string, PrintedBox>();
+  let grids: PrintedGrid[] | undefined;
+  let gridPageKeys: string[][] | undefined;
   const tableLeads: NonNullable<ReturnType<typeof measuredTableLead>>[] = [];
   const continuations: TablePlacement[] = [];
   const rasterTablePairs: RasterTablePair[] = [];
@@ -1073,6 +1142,7 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
   const authoredTableFragments: AuthoredNativeTableFragment[] = [];
   let splitGaps: SplitTableGap[] = [];
   let paperHeaderTable: PaperHeaderTable | undefined;
+  const columnAnchors: ColumnAnchor[] = [];
   const standalonePictures: StandalonePictureMeasurement[] = [];
   try {
     if (onProgress) { onProgress({ label: '한글 문서의 쪽 나누기를 준비하는 중…' }); await paintHwpProgress(); }
@@ -1081,6 +1151,11 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
     // reflow in the engine can collapse hundreds of pages into a few dozen.
     let previousPage = doc.page;
     const sheets = [...layout.element.querySelectorAll<HTMLElement>('.print-page')], pages: string[] = [];
+    if (planPages <= 512 && (wordBody || source.includes('data-hwp-measured-grid=') ||
+        (source.includes('data-hwp-grid-row=') && ((source.includes('data-word-line-rule="atLeast"') && source.includes('<br')) ||
+         (source.includes('data-inline-image=') && source.includes('fixedCell'))))))
+      grids = printedWordGrids(sheets, !!wordBody);
+    if (grids?.length) gridPageKeys = printedPageKeys(sheets);
     logicalTables.measure(layout.element);
     splitGaps = measuredSplitTableGaps(layout.element);
     // Measure intact containers before the print-only border and end-of-cell
@@ -1119,11 +1194,25 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
         image.dataset.imageFloating = JSON.stringify(mapped);
       }
       const content = sheet.querySelector('.print-content');
+      const boxes: PrintedBox[] = [];
+      if (content && planPages <= 512) {
+        for (const container of content.querySelectorAll<HTMLElement>(':scope > [data-textbox-position="floating"]')) {
+          if (printedBoxes.size >= 100) break;
+          const item = measurePrintedBox(container, paper);
+          if (!item) continue;
+          container.setAttribute(nativeBoxAnchor, item.box.marker);
+          printedBoxes.set(item.box.marker, item);
+          boxes.push(item);
+        }
+        if (wordBody || existingLines) collectPrintedParagraphs(content, index, paragraphs, false, boxes, existingLines);
+      }
+      if (content && planPages <= 256 && source.includes('data-hwp-column-lines='))
+        measureColumnAnchors(content, paper, index, columnAnchors);
       if (!index && content) paperHeaderTable = measuredPaperHeaderTable(content, sheet);
       if (content) standalonePictures.push(...measuredStandalonePictureSources(content, paper));
       const lead = content && index + 1 < planPages ? measuredTableLead(content,index) : undefined;
       if (lead) tableLeads.push(lead);
-      const placement = content && measuredContinuationPlacement(content, sheet, index);
+      const placement = content && (measuredContinuationPlacement(content, sheet, index) ?? measuredPaperForm(content, sheet, index));
       if (placement) continuations.push(placement);
       const rasterPair = content && measuredRasterTablePair(content,paper);
       if (rasterPair) rasterTablePairs.push(rasterPair);
@@ -1152,9 +1241,19 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
       const body = content?.innerHTML || '<p></p>';
       const original = layout.pageSettings.get(sheet) ?? previousPage;
       const first = sheet.getAttribute('data-section-first') === 'true' || sheet.hasAttribute('data-number-restart');
-      const settings = original.differentFirstPage && !canHideFirstStories(original) ? first ? { ...original, differentFirstPage: false, differentOddEven: false,
+      const separateCover = original.differentFirstPage && !canHideFirstStories(original);
+      let settings = separateCover ? first ? { ...original, differentFirstPage: false, differentOddEven: false,
         header: original.firstHeader ?? '', footer: original.firstFooter ?? '', headerHtml: original.firstHeaderHtml, footerHtml: original.firstFooterHtml, pageNumbers: original.firstPageNumbers ?? false }
         : { ...original, differentFirstPage: false, pageNumberStart: undefined } : original;
+      // Word grows a first-page story past the configured top margin.
+      // The separate native section needs the measured body boundary,
+      // while its header must still start at the authored distance.
+      if (wordBody && separateCover && first && content && !settings.gutterTop) {
+        const margins = pageMargins(settings);
+        const top = (content.getBoundingClientRect().top - paper.top) * 25.4 / 96;
+        if (top > margins.top + .1 && top < paper.height * 25.4 / 96 - margins.bottom - 10)
+          settings = { ...settings, margins: { ...margins, top } };
+      }
       if (!index) exportPage = settings;
       // A continuous column switch may clear a previous numbering restart.
       // Its column controls are already in the body. Do not turn a later
@@ -1178,6 +1277,7 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
     }
     restoreCondensedLines(root);
     logicalTables.restore(root, warnings);
+    alignGridSpacers(root);
     for (const row of root.querySelectorAll<HTMLElement>('tr[data-export-height]')) {
       if (row.dataset.wordRowRule !== 'exact' &&
           (!row.style.height || parseFloat(row.style.height) < Number(row.dataset.exportHeight)))
@@ -1247,7 +1347,8 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
     root.querySelectorAll('[data-document-note]').forEach(note => note.remove());
     root.append(...notes);
     root.querySelectorAll('[data-docx-tab]').forEach(el => el.replaceWith(document.createTextNode('\t')));
-    rendered = await renderedBody(root, doc, checkpoint);
+    rendered = await renderedBody(root, doc, printedBoxes, checkpoint);
+    if (rendered.simplified) warnings.push('한글 저장 시 글상자의 글과 위치를 보존하고 일부 그룹 도형과 그라데이션을 단색 사각형으로 단순화했습니다.');
     if (rendered.fallback) warnings.push('복잡한 글상자는 한글 저장 시 일반 문단으로 바뀝니다. 원래 위치와 도형은 DOCX 또는 백업으로 보관하세요.');
   } finally { layout.dispose(); }
   signal?.throwIfAborted();
@@ -1256,7 +1357,7 @@ export async function exportEditableHwp(doc: StudioDocument, format: 'hwp' | 'hw
   signal?.addEventListener('abort', stop, { once: true });
   try {
     const result = await session.export(rendered.html, exportPage, format, onProgress, rendered.boxes,
-      { pages: planPages, flowLines, measuredCuts, splitGaps, tableLeads, continuations, paperHeaderTable, rasterTablePairs, terminalEmptyFonts, terminalPageBreaks, authoredTerminalWraps, authoredSingleLines, pageHeads, authoredTableFragments, emptyTableRows, emptyParagraphs: rendered.emptyParagraphs });
+      { pages: planPages, paragraphs, bullets, grids, gridPageKeys, columnAnchors, flowLines, measuredCuts, splitGaps, tableLeads, continuations, paperHeaderTable, rasterTablePairs, terminalEmptyFonts, terminalPageBreaks, authoredTerminalWraps, authoredSingleLines, pageHeads, authoredTableFragments, emptyTableRows, emptyParagraphs: rendered.emptyParagraphs });
     warnings.push(`쪽 수 비교: Word Studio 인쇄 ${wordPages}쪽 → ${format.toUpperCase()} 원본 보기 ${result.pages}쪽.` + (wordPages !== result.pages ? ' 쪽 배치가 달라졌습니다. 정확한 쪽 참조가 필요한 문서는 원본과 대조하세요.' : ' 쪽 수가 같아도 세부 배치는 다를 수 있습니다.'));
     return { wordPages, outputPages: result.pages, blob: new Blob([new Uint8Array(result.bytes)], { type: format === 'hwp' ? 'application/x-hwp' : 'application/vnd.hancom.hwpx' }), warnings: [...new Set([...warnings, ...result.warnings])] };
   } finally { signal?.removeEventListener('abort', stop); session.close(); }

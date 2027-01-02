@@ -1,15 +1,16 @@
 import type { HwpDocument } from '@rhwp/core';
 import { strFromU8, strToU8, zipSync } from 'fflate';
+import documentLimits from '../../electron/document-limits.json';
 import { hwpWrapFingerprint } from '../hwp-text-advances';
 import { nativeBodyRuns, nativePaintedControls } from './export-binary-pages';
 import { paragraphText, readParts } from './native-column-lines';
-import { editSpacings } from './native-flow-grid';
+import { binaryProfile, editSpacings } from './native-flow-grid';
 import { elementRanges } from './markup-ranges';
 import type { NativePrintPlan } from './export-table-lead';
 
 type Owner = { section: number; index: number };
 type Sheet = { key: string; overflow: number; blank?: Owner };
-function sheets(doc: HwpDocument) {
+function sheets(doc: HwpDocument, compareTableSize = true) {
   const out: Sheet[] = [];
   for (let i = 0; i < doc.pageCount(); i++) {
     const info = JSON.parse(doc.getPageInfo(i)),
@@ -27,8 +28,8 @@ function sheets(doc: HwpDocument) {
           c.type,
           c.rowStart,
           c.rowEnd,
-          Math.round(c.w),
-          Math.round(c.h),
+          compareTableSize || c.type !== 'table' ? Math.round(c.w) : null,
+          compareTableSize || c.type !== 'table' ? Math.round(c.h) : null,
         ]),
       ]),
     );
@@ -91,7 +92,10 @@ export function reclaimTerminalSheets(
           shapes.hard(left) ||
           !shapes.hard(right) ||
           paragraphText(left.inner) ||
-          /<hp:(?!run\b|t\b|lineseg(?:array)?\b)/.test(left.inner + right.inner)
+          /<hp:(?!run\b|t\b|lineseg(?:array)?\b)/.test(left.inner) ||
+          // Fixed-width and nonbreaking spaces are text in the following
+          // paragraph. paragraphText includes them in the live fingerprint.
+          /<hp:(?!(?:run|t|fwSpace|nbSpace|lineseg|linesegarray)\b)/.test(right.inner)
         )
           continue;
         const text = paragraphText(right.inner).replace(/[\u00a0\u2007]/g, ' '),
@@ -130,5 +134,48 @@ export function reclaimTerminalSheets(
     return doc;
   } finally {
     candidate?.free();
+  }
+}
+// An empty paragraph that fits in the transient HWPX can overflow only
+// on binary readback. The normal HWP profile keeps the actual break and
+// all body streams intact. Require its reopened output to place every
+// text run and control on the same page as the measured layout.
+export function restoreBinarySheetProfile(
+  Core: typeof HwpDocument,
+  source: HwpDocument,
+  binary: HwpDocument,
+  bytes: Uint8Array,
+  plan: NativePrintPlan | undefined,
+  loss: string,
+) {
+  const target = plan?.pages;
+  if (!target || target > 512 || plan.flowLines?.[0]?.[2] !== target ||
+      source.pageCount() !== target || binary.pageCount() !== target + 1) return;
+  let alternate: HwpDocument | undefined;
+  try {
+    const spill = sheets(binary);
+    if (!spill.some((sheet, i) => sheet.blank && i && i < target)) return;
+    let verified: Uint8Array | undefined;
+    alternate = binaryProfile(Core, bytes, (next, saved) => {
+      if (next.pageCount() !== target || next.getSectionCount() !== source.getSectionCount()) return false;
+      // The two profiles may reserve different border widths. Compare
+      // the actual grid owners, cuts and painted cells on each sheet.
+      const expected = sheets(source, false);
+      if (!sheets(next, false).every((s, i) => s.key === expected[i].key && s.overflow <= expected[i].overflow))
+        return false;
+      verified = saved;
+      return true;
+    });
+    if (!alternate || !verified) return;
+    const output = alternate.exportHwpWithReport();
+    try {
+      if (output.contentLoss() === loss && verified.length <= documentLimits.documentFileBytes) return { bytes: verified, pages: target };
+    } finally {
+      output.free();
+    }
+  } catch {
+    // Keep the verified binary on any disagreement.
+  } finally {
+    alternate?.free();
   }
 }

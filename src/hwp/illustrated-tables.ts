@@ -1,3 +1,4 @@
+import { tableAnchor } from '../table-anchor-data';
 import { imageFloating } from '../image-floating';
 
 // Keep the legend's text editable. Only the empty colour samples need
@@ -120,6 +121,31 @@ export function illustratedSheets(table: HTMLTableElement, encoded: string, firs
       }
     }
   };
+}
+
+// After export an illustrated sheet is one ordinary table. HWP has no
+// Word inline textAlignment flag. Without it the new baseline reserve
+// under every full-width illustration can push a whole row off the page.
+// Recover only the alignment, leaving all text, sizes and order intact.
+export function alignIllustratedSheet(table: HTMLTableElement) {
+  const anchor = tableAnchor(table.dataset.tableAnchor);
+  if (anchor?.reference !== 'paragraph' || anchor.horizontal !== 'margin' || anchor.y ||
+      anchor.wrap || anchor.overlay || table.rows.length < 3 || !table.querySelector('table') ||
+      table.querySelector('img[data-image-floating],a,[data-note-reference],thead,tfoot') ||
+      [...table.rows].some(row => row.cells.length !== 1 || row.cells[0].rowSpan !== 1 || row.cells[0].colSpan !== 1)) return;
+  const paragraphs: HTMLElement[] = [];
+  let stack = false;
+  for (const p of table.querySelectorAll<HTMLElement>('p')) {
+    const images = [...p.querySelectorAll('img')];
+    const cell = p.closest('td');
+    if (!images.length || !cell || p.dataset.wordTextAlignment || p.querySelector('br')) continue;
+    const width = Number(cell.getAttribute('colwidth')) -
+      parseFloat(cell.style.paddingLeft) - parseFloat(cell.style.paddingRight);
+    if (!(width > 300) || !images.every(im => Math.abs(Number(im.getAttribute('width')) - width) <= 1)) continue;
+    if (images.length >= 2) stack = true;
+    paragraphs.push(p);
+  }
+  if (stack) for (const p of paragraphs) p.dataset.wordTextAlignment = 'top';
 }
 
 function normalizeScreenshotCell(cell: HTMLTableCellElement) {

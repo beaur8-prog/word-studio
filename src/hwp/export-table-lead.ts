@@ -13,7 +13,13 @@ import type { EmptyTableRows } from './export-empty-table-rows';
 import { boundedNativeParts, nativeBodyRuns, nativeGlyphBaselines, nativePaintedControls, sameNativeLineContent, type NativeBodyRun } from './export-binary-pages';
 
 type TableLead = { sheet: number; literal: string; width: number; height: number; rows: number };
-export type NativePrintPlan = { pages: number; measuredCuts?: readonly string[]; flowLines?: readonly import('../hwp-flow-line').FlowLine[]; splitGaps?: readonly import('./export-table-gap').SplitTableGap[]; tableLeads: readonly TableLead[];
+export type NativePrintPlan = {
+  columnAnchors?: readonly import('./print-column-anchors').ColumnAnchor[];
+  paragraphs?: readonly import('./print-paragraphs').PrintedParagraph[];
+  bullets?: readonly import('./print-bullets').PrintBullet[];
+  gridPageKeys?: readonly string[][];
+  grids?: readonly import('./print-paragraphs').PrintedGrid[];
+  pages: number; measuredCuts?: readonly string[]; flowLines?: readonly import('../hwp-flow-line').FlowLine[]; splitGaps?: readonly import('./export-table-gap').SplitTableGap[]; tableLeads: readonly TableLead[];
   continuations?: readonly TablePlacement[]; paperHeaderTable?: PaperHeaderTable;
   rasterTablePairs?: readonly RasterTablePair[]; terminalEmptyFonts?: readonly TerminalEmptyFonts[];
   terminalPageBreaks?: readonly TerminalPageBreak[]; authoredTerminalWraps?: readonly AuthoredTerminalWrap[]; emptyTableRows?: readonly EmptyTableRows[];

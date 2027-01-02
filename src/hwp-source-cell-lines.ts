@@ -1809,6 +1809,33 @@ function restoreFittedCellLineEnds(paragraph: HTMLParagraphElement, reference: H
     if (!placement) { restore(); return; }
     applyHwpCellTerminal(paragraph, placement, advance, end);
   }
+  // A fixed column beside an illustration cannot widen. A substituted
+  // face can be a fraction of a pixel per glyph wider than the original.
+  // Fit only the disposable line wrappers. The editable runs and their
+  // explicit tracking are untouched, and every glyph is checked below.
+  if (reference.fixedCell && scale===1 && terminal && !hanging && table.rows.length===1 &&
+      table.hasAttribute('data-table-anchor') && table.querySelector('td > p > img[data-inline-image]:only-child:not([data-image-floating])') &&
+      !paragraph.querySelector('[style*="letter-spacing"],[style*="word-spacing"]')) {
+    let line = 0;
+    for (const run of paragraph.querySelectorAll<HTMLElement>(':scope > span')) {
+      // Several spans of the same visual line can yield separate
+      // rectangles. Count the rows, not the formatting boundaries.
+      const edges = new Map<number,number>();
+      for (const rect of run.getClientRects()) {
+        if (rect.width>0 && rect.height>0)
+          edges.set(rect.top,Math.max(edges.get(rect.top) ?? bounds.right,rect.right));
+      }
+      if (line+edges.size>reference.ends.length) break;
+      let inset=0;
+      for (const edge of edges.values()) {
+        const count=reference.ends[line]-(reference.ends[line-1] ?? 0);
+        inset=Math.max(inset,Math.ceil((edge-bounds.right)*64/count)/64);
+        line++;
+      }
+      if (inset>0 && inset<=font/40 && getComputedStyle(run).letterSpacing==='normal')
+        run.style.letterSpacing = -inset+'px';
+    }
+  }
   const bands = retainedTextBands(paragraph, range, bounds);
   if (!bands || bands.size !== priorBands.size || [...bands].some(band => !priorBands.has(band)) ||
       elements.some((element, i) => geometry(element) !== sizes[i]) || paragraph.textContent !== text ||

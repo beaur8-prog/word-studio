@@ -1,4 +1,5 @@
 import { tableAnchor } from '../table-anchor-data';
+import { parseFlowGrid } from '../hwp-flow-grid';
 import { entities } from './cell-content';
 import type { HwpDocument } from '@rhwp/core';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
@@ -64,14 +65,15 @@ function border(source: string, tag: string) {
 // A wide flowing grid acquires a paragraph-relative margin anchor when
 // read back from Hancom. Its size alone must not turn a second save into
 // independent per-page grids. Retain calibrated and wrapping anchors.
-function flowAnchor(raw?:string) {
+function flowAnchor(raw?:string, continued = false, measured = continued) {
   const anchor=tableAnchor(raw);
   return anchor?.reference==='paragraph' && anchor.horizontal==='margin' && !anchor.wrap &&
-    !anchor.nativeFirstFragment && !anchor.y && anchor.x*75<=32767 && anchor.bottom*75<=32767?anchor:undefined;
+    (!anchor.nativeFirstFragment || continued) && (!anchor.y || measured && anchor.y > 0 && anchor.y <= 12) &&
+    anchor.x*75<=32767 && anchor.bottom*75<=32767?anchor:undefined;
 }
 
 type Grid = { rows: string[][]; allow: boolean; nested: boolean; repeat: boolean; flowing: boolean;
-  left: number; bottom: number; anchored: boolean; skip: boolean; inlineInsets: boolean; tail?: number };
+  left: number; top: number; bottom: number; anchored: boolean; continued: boolean; measured?: boolean; skip: boolean; inlineInsets: boolean; tail?: number };
 function tables(html: string) {
   const grids: Grid[] = [], stack: Grid[] = [];
   for (const [tag] of html.matchAll(/<\/?table\b[^>]*>|<t(?:h|d|r)\b[^>]*>/gi)) {
@@ -82,25 +84,33 @@ function tables(html: string) {
         return Number.isFinite(px) ? Math.max(0, Math.min(32767, Math.round(px * 75))) : 0;
       };
       const raw=/\sdata-table-anchor="([^"]+)"/.exec(tag)?.[1];
-      const anchor=flowAnchor(raw&&entities(raw));
+      const continued = tag.includes('data-export-flow-grid=');
+      const anchor=flowAnchor(raw&&entities(raw), continued, true);
       const grid: Grid = { rows: [], allow: false, nested: stack.length > 0, repeat: false, flowing: false,
-        anchored: !!anchor,
+        anchored: !!anchor, continued, top: anchor ? Math.round(anchor.y * 75) : 0,
         tail: !stack.length && !raw ? Number(/\bdata-export-table-tail="(\d{1,3})"/.exec(tag)?.[1]) || undefined : undefined,
         inlineInsets: !raw && !/data-hwp-(?:table-continuation|centered-borders|native-grid)/.test(tag) &&
           (stack.length > 0 || /data-hwp-inline-table-(?:top|bottom)=/.test(tag)) &&
           /margin-bottom:\s*[\d.]+px/.test(tag),
         left: anchor?Math.round(anchor.x*75):pixels('margin-left'), bottom: anchor?Math.round(anchor.bottom*75):pixels('margin-bottom'),
-        skip: (!!raw&&!anchor) || /data-hwp-(?:inline-table|centered-borders|native-grid)/.test(tag) ||
+        // Centered borders describe stroke ownership, not page breaks.
+        // A measured, unsplit table can still span several Hancom pages.
+        skip: (!!raw&&!anchor) || /data-hwp-(?:inline-table|native-grid)/.test(tag) ||
+          (!continued && tag.includes('data-hwp-centered-borders=')) ||
           tag.includes('data-hwp-table-continuation=') && !tag.includes('data-export-flow-grid=') };
       grids.push(grid); stack.push(grid);
     } else {
       const grid = stack.at(-1);
       if (!grid) continue;
       if (tag.startsWith('<tr')) {
+        const allow = /data-(?:word-)?row-split="allow"/.test(tag);
+        // Some rows grow to fit their contents and carry an explicit
+        // split policy and height instead of a grid measurement. Do not
+        // lose the paragraph anchor of an otherwise measured table.
+        if (tag.includes('data-hwp-grid-row=')) grid.measured = true;
+        else if (grid.top && !grid.continued && !(allow && /\bheight:\s*[\d.]+px/.test(tag))) grid.skip = true;
         grid.rows.push([]);
-        if (/data-(?:word-)?row-split="allow"/.test(tag)) grid.allow = true;
-        // All reimported tables receive data-hwp-grid-row. It is a sizing
-        // hint, not a reason to lose the table's flow on the next save.
+        if (allow) grid.allow = true;
       } else {
         if (/data-cell-split="allow"/.test(tag)) grid.allow = true;
         grid.rows.at(-1)?.push(tag);
@@ -108,6 +118,7 @@ function tables(html: string) {
     }
   }
   for (const grid of grids) {
+    if (grid.top && !grid.continued && !grid.measured) grid.skip = true;
     grid.repeat = !!grid.rows[0]?.length && grid.rows[0].every(tag => tag.startsWith('<th'));
     // A DOCX round trip materializes the editor's default 18px table
     // gap. It is not an anchor for an otherwise inline, unsplittable row.
@@ -136,26 +147,44 @@ export function planTableDesigns(html: string) {
     // format, without changing Normal or any user-authored paragraph.
     const plain = /<hh:paraPr\b[^>]*\bid="0"[^>]*>[\s\S]*?<\/hh:paraPr>/.exec(header)?.[0];
     const shapeCount = Number(/<hh:paraProperties\b[^>]*\bitemCnt="(\d+)"/.exec(header)?.[1]);
+    // Paste can copy the default shape to represent a page break. Only
+    // accept exact copies of the two synthetic defaults, including their
+    // indentation and tabs, modulo the new id and the break itself.
+    const breakCarriers = new Set<number>();
+    if (plans.some(plan => plan.inlineInsets && !plan.nested)) {
+      const base = new Set<string>();
+      const withoutId = (shape: string) => shape.replace(/\bid="\d+"/, 'id=""');
+      for (const [shape] of header.matchAll(/<hh:paraPr\b[^>]*>[\s\S]*?<\/hh:paraPr>/g)) {
+        const id = number(shape, 'id');
+        if (id === 0 || id === 1) base.add(withoutId(shape));
+        else if (shape.includes('pageBreakBefore="1"') &&
+            base.has(withoutId(shape).replace('pageBreakBefore="1"', 'pageBreakBefore="0"')))
+          breakCarriers.add(id);
+      }
+    }
     const addedCarriers: string[] = [];
-    const carrierIds = new Map<number,number>();
-    function inlineCarrier(leading: number) {
-      const existing = carrierIds.get(leading);
+    const carrierIds = new Map<string, number>();
+    function inlineCarrier(leading: number, pageBreak: boolean) {
+      const key = leading + '/' + Number(pageBreak);
+      const existing = carrierIds.get(key);
       if (existing !== undefined) return existing;
       const id = shapeCount + addedCarriers.length;
       if (!plain || !(shapeCount > 0 && id < 65535) || !/<hh:lineSpacing\b[^>]*\btype="PERCENT"/.test(plain)) return;
       const spacing = leading > 0 ? { type:'BETWEEN_LINES', value:leading } : { type:'PERCENT', value:100 };
-      addedCarriers.push(plain.replace(/^<hh:paraPr\b[^>]*>/, tag => attrs(tag, { id }))
+      if (pageBreak && !plain.includes('pageBreakBefore="0"')) return;
+      const shape = pageBreak ? plain.replace('pageBreakBefore="0"', 'pageBreakBefore="1"') : plain;
+      addedCarriers.push(shape.replace(/^<hh:paraPr\b[^>]*>/, tag => attrs(tag, { id }))
         .replace(/<hh:lineSpacing\b[^>]*>/g, tag => attrs(tag, spacing)));
-      carrierIds.set(leading, id);
+      carrierIds.set(key, id);
       return id;
     }
     const fills = new Map<number, string>();
     for (const [item] of header.matchAll(/<hh:borderFill\b[^>]*>[\s\S]*?<\/hh:borderFill>/g))
       fills.set(number(item, 'id'), item);
     const known = new Map<string, number>(), added: string[] = [];
-    let mismatched = false, sharedPen = false, next = 0;
+    let mismatched = false, sharedPen = false, keptLabel = false, next = 0;
     type Tag = { offset: number; value: string };
-    type Frame = { plan: Grid; row: number; cell: number; carrier?: Tag; margin?: Tag };
+    type Frame = { plan: Grid; row: number; cell: number; keep?: boolean; carrier?: Tag; margin?: Tag };
     const stack: Frame[] = [];
     let host: number | undefined;
     for (const path of Object.keys(files).filter(name => /^Contents\/section\d+\.xml$/.test(name)).sort((a,b) => a.localeCompare(b, 'en', {numeric:true}))) {
@@ -164,7 +193,7 @@ export function planTableDesigns(html: string) {
       const edits = new Map<number, string>();
       const parents: Tag[] = [];
       let depth = 0;
-      for (const m of xml.matchAll(/<\/?hp:(?:tbl|tr|p)\b[^>]*>|<hp:(?:tc|pos|outMargin)\b[^>]*>/g)) {
+      for (const m of xml.matchAll(/<\/?hp:(?:tbl|tr|p)\b[^>]*>|<hp:(?:tc|pos|outMargin|subList)\b[^>]*>/g)) {
         const tag = m[0];
         if (tag.startsWith('<hp:p ')) {
           parents.push({offset:m.index!,value:tag});
@@ -181,7 +210,8 @@ export function planTableDesigns(html: string) {
           stack.push(frame);
           const parent = parents.at(-1);
           if (plan.inlineInsets && !plan.flowing && parent &&
-              [0,1].includes(number(parent.value,'paraPrIDRef')) &&
+              ([0,1].includes(number(parent.value,'paraPrIDRef')) ||
+                (!plan.nested && breakCarriers.has(number(parent.value,'paraPrIDRef')))) &&
               emptyCarrierPrefix(xml.slice(parent.offset + parent.value.length, m.index!))) {
             frame.carrier = parent;
           }
@@ -210,7 +240,8 @@ export function planTableDesigns(html: string) {
             // The printed gap also includes the line leading of an inline
             // control. Preserve authored outer margins as separate properties.
             const bottom = plan.nested ? plan.bottom : number(current.margin.value, 'bottom');
-            const paraPrIDRef = inlineCarrier(Math.max(0, plan.bottom - bottom));
+            const paraPrIDRef = inlineCarrier(Math.max(0, plan.bottom - bottom),
+              breakCarriers.has(number(current.carrier.value, 'paraPrIDRef')));
             if (paraPrIDRef !== undefined) {
               edits.set(current.carrier.offset, attrs(current.carrier.value, { paraPrIDRef }));
               // Native inline tables can own trailing text on their last
@@ -242,13 +273,19 @@ export function planTableDesigns(html: string) {
         }
         else if (row < 0 && plan.flowing && tag.startsWith('<hp:pos '))
           edits.set(m.index!, attrs(tag, { treatAsChar: 0, flowWithText: 1, allowOverlap: 0, horzRelTo: 'COLUMN',
-            vertRelTo: 'PARA', horzAlign: 'LEFT', vertAlign: 'TOP', horzOffset: plan.left, vertOffset: 0 }));
+            vertRelTo: 'PARA', horzAlign: 'LEFT', vertAlign: 'TOP', horzOffset: plan.left, vertOffset: plan.top }));
         else if (row < 0 && plan.flowing && tag.startsWith('<hp:outMargin '))
           edits.set(m.index!, attrs(tag, { left: 0, right: 0, top: 0, bottom: plan.bottom }));
+        else if (tag.startsWith('<hp:subList ') && current.keep) {
+          current.keep = false;
+          edits.set(m.index!, attrs(tag, {lineWrap:'KEEP'}));
+          keptLabel = true;
+        }
         else if (tag.startsWith('<hp:tc ')) {
           const cell = plan.rows[row]?.[current.cell++];
           const original = fills.get(number(tag, 'borderFillIDRef'));
           if (!cell || !original) { mismatched = true; break; }
+          current.keep = /\bdata-word-no-wrap-dxa="[1-9]\d{0,4}"/.test(cell) && /white-space:\s*nowrap\b/.test(cell);
           const down = diagonal(cell, 'tl2br'), up = diagonal(cell, 'tr2bl');
           if (down && up && (down.color !== up.color || down.size !== up.size)) sharedPen = true;
           const item = border(original, cell);
@@ -264,7 +301,7 @@ export function planTableDesigns(html: string) {
           edits.set(m.index!, attrs(tag, { borderFillIDRef: id }));
         }
       }
-      if (edits.size) files[path] = strToU8(xml.replace(/<\/hp:p>|<hp:(?:tbl|p|tc|pos|outMargin)\b[^>]*>/g,
+      if (edits.size) files[path] = strToU8(xml.replace(/<\/hp:p>|<hp:(?:tbl|p|tc|pos|outMargin|subList)\b[^>]*>/g,
         (tag, offset) => edits.get(offset) ?? tag).replace(/<hp:linesegarray\b[^>]*>[\s\S]*?<\/hp:linesegarray>/g, ''));
     }
     if (mismatched || stack.length || next !== plans.length) {
@@ -277,7 +314,7 @@ export function planTableDesigns(html: string) {
     if (added.length) header = header.replace(/(<hh:borderFills\b[^>]*\bitemCnt=")\d+"/,
       (_, start) => start + (fills.size + added.length) + '"').replace('</hh:borderFills>', () => added.join('') + '</hh:borderFills>');
     if (added.length || addedCarriers.length) files['Contents/header.xml'] = strToU8(header);
-    if (!added.length && !addedCarriers.length && !plans.some(plan => plan.flowing)) return doc;
+    if (!added.length && !addedCarriers.length && !keptLabel && !plans.some(plan => plan.flowing)) return doc;
     return new Core(zipSync(files, { level: 1 }));
   };
 }
@@ -285,30 +322,42 @@ export function planTableDesigns(html: string) {
 /** A printed table may contain header copies and two halves of one cell.
  * Save its unsplit rows once and let the Hancom table paginate. A genuine
  * section break, an anchor or intervening content must never be removed. */
-export function captureNativeTables() {
+export function captureNativeTables(wordBody = false) {
   const snapshots: HTMLTableElement[] = [];
   return {
     capture(table: HTMLTableElement) {
+      const measured = table.dataset.hwpFlowGrid && parseFlowGrid(table.dataset.hwpFlowGrid);
+      const continued = !!measured && !measured[7] && measured[6].some(cut => cut[3] > 0);
+      // A single inline grid may split into two adjacent print fragments
+      // while its original native row and nested table fit on one sheet.
+      // Capture the live, unsplit DOM before the print-only split.
+      const inline = !!measured && measured[7]?.[13] !== undefined && !measured[8] &&
+        measured[3][0][0] === table.rows.length && table.rows.length > 1 &&
+        measured[6].every(cell => cell[3] === 0);
       if (table.closest('td,th,[data-column-count],[data-document-textbox]') ||
-          (table.hasAttribute('data-table-anchor') && !flowAnchor(table.dataset.tableAnchor)) ||
-          table.matches('[data-hwp-inline-table-top],[data-hwp-native-grid]') ||
+          (table.hasAttribute('data-table-anchor') && !flowAnchor(table.dataset.tableAnchor, continued)) ||
+          (!inline && table.matches('[data-hwp-inline-table-top],[data-hwp-native-grid]')) ||
           table.querySelector('[data-image-floating],[data-note-reference],[data-section-page],[data-page-break]')) return;
       const copy = table.cloneNode(true) as HTMLTableElement;
       // The measurements belong to the whole grid. Do not clone them into
       // every page or attach them to a copy of the repeating header.
-      if (copy.dataset.hwpTableContinuation) {
+      if (copy.dataset.hwpTableContinuation || continued) {
         copy.dataset.exportFlowGrid = 'true';
         delete table.dataset.hwpFlowGrid;
       }
       table.dataset.exportGrid = String(snapshots.length);
       snapshots.push(copy);
+      if (inline) return;
       // Identify an automatically sized, splittable body row before the
       // paginator clones it. Header copies must never count as continuations.
       for (const [index, row] of Array.from(table.rows).entries()) {
         if (row.style.height || row.style.minHeight || row.dataset.rowSplit === 'avoid' ||
             !row.cells.length || [...row.cells].some(cell => cell.tagName === 'TH' || cell.rowSpan !== 1 ||
-              cell.style.height || cell.style.minHeight || cell.querySelector('table,img,svg'))) continue;
-        row.dataset.exportAutoRow = String(index);
+              cell.style.height || cell.style.minHeight || cell.querySelector(wordBody ? 'table,svg' : 'table,img,svg'))) continue;
+        // The image itself is not reflowable text. Track its row for the
+        // Word print comparison without imposing a fragment height on it.
+        if (wordBody && row.querySelector('img')) row.dataset.exportPictureRow = String(index);
+        else row.dataset.exportAutoRow = String(index);
       }
     },
     measure(layout: HTMLElement) {
@@ -317,6 +366,8 @@ export function captureNativeTables() {
       // unpaginated height as a fixed minimum can place the bottom rule
       // through the final lines. Supply the largest *single* printed piece
       // as a minimum and let the native cell grow around its editable text.
+      for (const row of layout.querySelectorAll<HTMLTableRowElement>('tr[data-export-picture-row]'))
+        delete row.dataset.exportPictureRow;
       const pieces = new Map<HTMLTableRowElement, { table: Element; height: number }>();
       for (const row of layout.querySelectorAll<HTMLTableRowElement>('tr[data-export-auto-row]')) {
         const table = row.closest('table');

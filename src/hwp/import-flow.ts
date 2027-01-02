@@ -1,11 +1,12 @@
-import { terminalGuide } from '../hwp-flow-line';
+import { parseFlowLine, terminalGuide } from '../hwp-flow-line';
+import { parseFlowGrid } from '../hwp-flow-grid';
 import { markCondensedLines } from './condensed-lines';
 import { parseHwpBodyLine } from '../hwp-body-line';
 import { hwpWrapFingerprint, parseHwpSourceWrap } from '../hwp-text-advances';
 import { parseHwpTableContinuation } from '../hwp-table-continuation';
 import { parseTabStops } from '../document-tabs';
 import { imageFloating } from '../image-floating';
-import { illustratedSheets, inlineLegend } from './illustrated-tables';
+import { alignIllustratedSheet, illustratedSheets, inlineLegend } from './illustrated-tables';
 import { useWindowsHwpMetrics } from './layout-platform';
 import { fitWindowsLeading } from './windows-flow';
 import { fitMeasuredEnd, fitMeasuredGrid, measuredFit, type PendingFits, type HwpFlowBox } from './measured-flow';
@@ -174,10 +175,14 @@ function fitContentsTab(p: HTMLElement, box: HwpFlowBox) {
       !/^[^\t\n]+\t *\d{1,5} *$/.test(p.textContent ?? '') || parseFloat(p.style.textIndent)) return;
   const left = parseFloat(p.style.marginLeft) || 0, right = parseFloat(p.style.marginRight);
   const stops = parseTabStops(p.dataset.tabStops);
-  if (stops[0]?.type !== 'right' || !stops[0].leader || !(right > 2 && right < box.body * .25) ||
-      Math.abs(stops[0].position - box.body) > 1 || Math.abs(left + box.width + right - box.body) > 1) return;
-  stops[0].position = Math.floor((box.body - right - .5) * 15) / 15;
-  p.dataset.tabStops = JSON.stringify(stops);
+  if (stops[0]?.type !== 'right' || !stops[0].leader || !(right > 2 && right < box.body * .25)) return;
+  const target = Math.floor((box.body - right - .5) * 15) / 15;
+  if (Math.abs(stops[0].position - box.body) <= 1 && Math.abs(left + box.width + right - box.body) <= 1) {
+    stops[0].position = target;
+    p.dataset.tabStops = JSON.stringify(stops);
+  } else if (Math.abs(stops[0].position - target) > .2 || left + box.width > target + 1) return;
+  // A second import already has the inset stop. Its trailing digits can
+  // paint short of the edge, but the last line still ends at the footer.
   const remaining = box.bottom - box.y;
   // The last page number can be inside the type area even if the full
   // blank interval before the next entry would extend below the footer.
@@ -543,6 +548,22 @@ function inlineTableSpacing(blocks: HTMLElement[], boxes: (HwpFlowBox | undefine
   table.style.marginBottom = (bottom + space) + 'px';
 }
 
+// A multi-page grid's guide names its first sheet. Use its painted row
+// cuts to locate the next page head, even when the heading would fit
+// below the grid's final fragment in Word.
+function startsAfterGrid(previous: HTMLElement | undefined, owner: HTMLElement,
+                         tail: HwpFlowBox | undefined, box: HwpFlowBox) {
+  if (!tail || box.page <= tail.page + 1 || !previous?.matches('table[data-hwp-flow-grid]') ||
+      !owner.matches('p[data-hwp-flow-line]') || !owner.textContent?.trim() ||
+      Math.abs(box.y - box.top) > .5 || Math.abs(box.body - tail.body) > .5) return false;
+  const line = parseFlowLine(owner.dataset.hwpFlowLine);
+  if (!line || line[6] || line[7][2][0]?.[1] !== 0 ||
+      hwpWrapFingerprint(owner.textContent.replace(/[\u00a0\u2007]/g, ' ')) !== line[7][0]) return false;
+  const grid = parseFlowGrid(previous.dataset.hwpFlowGrid);
+  return !!grid && !grid[7] && grid[0] === line[0] && grid[1] === line[1] &&
+    grid[6].reduce((end, c) => Math.max(end, c[3]), 0) === box.page - tail.page - 1;
+}
+
 export function applyHwpFlow(root: DocumentFragment, windowsMetrics = useWindowsHwpMetrics(), pending?: PendingFits) {
   for (const p of root.querySelectorAll<HTMLElement>('p[data-hwp-space-break]')) {
     const [start, available] = p.dataset.hwpSpaceBreak!.split(' ').map(Number);
@@ -705,6 +726,7 @@ export function applyHwpFlow(root: DocumentFragment, windowsMetrics = useWindows
     }
     const illustrated = table.dataset.hwpIllustrated;
     delete table.dataset.hwpIllustrated;
+    if (!illustrated && !(tailPage > box.page)) alignIllustratedSheet(table);
     // A page-ending floating grid can precede the very heading that
     // belongs above it in the paint tree. Follow the measured positions
     // when consecutive sheets (or an explicit break) confirm the order.
@@ -796,13 +818,16 @@ export function applyHwpFlow(root: DocumentFragment, windowsMetrics = useWindows
     if (windowsMetrics || pending) fitMeasuredGrid(table, box, blocks, boxes, i, pending);
     // A one-page grid can extend below the text rectangle in the source.
     // Use its following page as proof, even without Windows font metrics.
+    // An explicit page break inserted during the Word round trip has
+    // no painted box. Locate the same following paragraph across it.
+    const followingForm = !next && blocks[i + 1]?.matches('[data-page-break]') ? boxes[i + 2] : next;
     // Keep normally sized grids on the original platform policy.
     if ((windowsMetrics || box.y + box.height > box.bottom) && bodyHeight > 0 && box.y >= box.top - 1 && box.y <= box.top + 12 &&
         box.height >= bodyHeight * .93 && box.y + box.height < box.bottom + bodyHeight * .04 &&
         box.width >= box.body * .9 && table.dataset.hwpNativeGrid && !table.dataset.tableAnchor &&
         !table.querySelector('img,table') && table.rows.length > 3 &&
         (!previous || previous.matches('[data-page-break],[data-section-page]')) &&
-        next?.page === box.page + 1 && next.y <= next.top + 12) {
+        followingForm?.page === box.page + 1 && followingForm.y <= followingForm.top + 12) {
       table.dataset.hwpFitTable = (bodyHeight - 10) + ' form';
     }
     // A nested form whose measured bottom extends into the margin can
@@ -933,7 +958,9 @@ export function applyHwpFlow(root: DocumentFragment, windowsMetrics = useWindows
     const startsWithSpacer = (terminalBlank || blocks[i - 1]?.dataset.hwpFitTable) && el.tagName === 'P' && !el.textContent?.trim() &&
       next?.page === box.page && blocks[i + 1].textContent?.trim() && el.style.lineHeight.endsWith('px') &&
       Math.abs(next.y - box.y - parseFloat(el.style.lineHeight)) < .2;
-    if (!boundary && (box.page === last + 1 || (box.page > last + 1 && el.tagName === 'TABLE' &&
+    if (!boundary && (box.page === last + 1 ||
+        (tail?.page === last && startsAfterGrid(blocks[i-1], el, tail, box)) ||
+        (box.page > last + 1 && el.tagName === 'TABLE' &&
         box.height > box.body && el.querySelector('table'))) && head &&
         (el.textContent?.trim() || el.matches('table') || el.querySelector('img') || startsWithSpacer || blankSheet ||
           el.matches('p:empty') && measuredTopSpacers(blocks, boxes, i) ||

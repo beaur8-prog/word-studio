@@ -1,4 +1,5 @@
 import { textBoxFrame, type TextBoxFrame } from '../textbox-frame';
+import { paragraphLineOffsets } from '../paragraph-fragments';
 import { characterScaleProperty, parseCharacterScale } from '../character-scale';
 import { hwpWrapFingerprint, normalizeHwpWrapText, parseHwpSourceWrap } from '../hwp-text-advances';
 import type { Alignment, HwpExportTextBox, NativeParagraph, NativeRun } from './export-textboxes';
@@ -38,7 +39,8 @@ function sourceParagraph(paragraph: Element, typography = false): NativeParagrap
   const style = getComputedStyle(paragraph);
   const indent = px(style.textIndent), left = px(style.marginLeft) - Math.max(0, -indent), right = px(style.marginRight);
   const before = px(style.marginTop), after = px(style.marginBottom), pitch = px(style.lineHeight);
-  if (!alignments.has(style.textAlign) || !Number.isFinite(indent) || Math.abs(indent) > 1000 ||
+  const align = style.textAlign === 'start' ? 'left' : style.textAlign;
+  if (!alignments.has(align) || !Number.isFinite(indent) || Math.abs(indent) > 1000 ||
       ![left, right, before, after].every(value => value >= -.02 && value <= 1000) || !(pitch >= 4 && pitch <= 300) ||
       style.direction !== 'ltr' || style.writingMode !== 'horizontal-tb') return;
   const runs: NativeRun[] = [], walker = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
@@ -54,7 +56,7 @@ function sourceParagraph(paragraph: Element, typography = false): NativeParagrap
     if (!run) return;
     runs.push(run);
   }
-  return { runs, align: style.textAlign as Alignment, indent, left: Math.max(0, left), right, before, after, pitch };
+  return { runs, align: align as Alignment, indent, left: Math.max(0, left), right, before, after, pitch };
 }
 
 function plainFrame(frame: TextBoxFrame | undefined): frame is TextBoxFrame {
@@ -109,6 +111,61 @@ function projectNestedBox(container: HTMLElement, frame: TextBoxFrame, body: Ele
     anchor:{x,y,centered:centered === 1}, nested } : undefined;
 }
 
+export type PrintedBox = {
+  box: HwpExportTextBox;
+  frame: string;
+  simplified: boolean;
+  bounds: DOMRect;
+};
+
+// Capture live Word text, not the drawing's nominal extents. Auto-fit and
+// groups can change the paper coordinates and line ends considerably.
+export function measurePrintedBox(container: HTMLElement, paper: DOMRect): PrintedBox | undefined {
+  const frame = textBoxFrame(container.dataset.documentTextbox);
+  const content = container.querySelector<HTMLElement>(shapeStory);
+  const p = content?.firstElementChild;
+  if (!frame || frame.position !== 'floating' || frame.vertical !== 'page' ||
+      frame.wrap !== 'square' || frame.drawingGroup || frame.cornerRadius || frame.align === 'bottom' ||
+      !content || container.children.length !== 1 || content.children.length !== 1 ||
+      !(p instanceof HTMLParagraphElement) || !p.textContent?.trim() || p.textContent.length > 1000 ||
+      p.matches('[data-hwp-source-wrap]') || p.querySelector('[data-hwp-run-advance]')) return;
+  const bounds = content.getBoundingClientRect();
+  // CSS layout rounds to 1/64px and HWP to 1/75px. Replacing a fixed
+  // extent with a fractionally smaller painted bound on every trip can
+  // turn the last word of a title into its own line.
+  const extent = (painted: number, authored: number) =>
+    Math.abs(painted-authored) <= .03 ? authored : Math.ceil(painted*75)/75;
+  const width = extent(bounds.width,frame.width), height = extent(bounds.height,frame.height);
+  const x = bounds.left - paper.left, y = bounds.top - paper.top;
+  const margins = frame.wrapMargins ?? [0, 0, 0, 0];
+  if (!(width >= 40 && width <= 2000 && height >= 12 && height <= 2000 &&
+        x >= margins[3] && y >= 0 && x + width <= paper.width + .1 && y + height <= paper.height + .1) ||
+      margins.some(n=> n > 400) || frame.border && !(frame.borderWidth! > 0 && frame.borderWidth! <= 3)) return;
+  const paragraph = sourceParagraph(p, true);
+  if (!paragraph || paragraph.indent || paragraph.left || paragraph.right || paragraph.before ||
+      paragraph.runs.some(run => Math.abs(run.size - paragraph.runs[0].size) > .02)) return;
+  const [top,right,bottom,left] = frame.padding;
+  const innerWidth = width-left-right;
+  const starts = [0, ...paragraphLineOffsets(p)];
+  const unit = (v: number) => Math.round(v * 75);
+  const font = unit(paragraph.runs[0].size), pitch = unit(paragraph.pitch);
+  if (pitch < font || starts.length > 12 || innerWidth < 20 ||
+      starts.length * paragraph.pitch > height-top-bottom+.5 ||
+      Math.abs(p.getBoundingClientRect().height - starts.length * paragraph.pitch) > .75 ||
+      starts.some(i=>i>=p.textContent!.length) || p.scrollWidth > innerWidth + 2) return;
+  paragraph.stored = starts.map((start,i) =>
+    [start,i*pitch,font,Math.round(font*.85),pitch-font,unit(innerWidth),i?0x160000:0x60000]);
+  const marker = 'WORDSTUDIO-NATIVE-TEXTBOX-' + crypto.randomUUID();
+  const box: HwpExportTextBox = {
+    marker, width, height, padding: frame.padding, border: frame.border, stroke: frame.borderWidth,
+    fill: frame.fill ?? frame.gradient?.[0]?.color, paragraphs: [paragraph],
+    // The native painter includes the outer left clearance in its x offset.
+    anchor:{x:x-margins[3], y, centered:false}, square:{margins,align:frame.align},
+  };
+  return {box, bounds, frame:container.dataset.documentTextbox!,
+    simplified: !!(frame.gradient || frame.group || frame.decoration || frame.shape !== 'rect')};
+}
+
 function anchorParagraph(marker: string) {
   const host = document.createElement('p');
   host.textContent = marker;
@@ -117,14 +174,24 @@ function anchorParagraph(marker: string) {
 
 /** A printable standalone rectangle becomes one real Hancom text box.
  * Complex stories keep the existing textual fallback and the save reports it. */
-export function prepareHwpExportTextBoxes(root: HTMLElement) {
+export function prepareHwpExportTextBoxes(root: HTMLElement, printed?: ReadonlyMap<string,PrintedBox>) {
   const boxes: HwpExportTextBox[] = [];
-  let fallback = 0;
+  let fallback = 0, simplified = false;
   for (const container of root.querySelectorAll<HTMLElement>('div[data-document-textbox]')) {
     if (!root.contains(container)) continue;
     const frame = textBoxFrame(container.dataset.documentTextbox);
     const content = container.querySelector(shapeStory);
     if (container.parentElement === root && frame && content && container.children.length === 1 && boxes.length < 100) {
+      const saved = printed?.get(container.getAttribute(nativeBoxAnchor) ?? '');
+      if (saved && saved.frame === container.dataset.documentTextbox &&
+          content.textContent === saved.box.paragraphs[0].runs.map(run=>run.text).join('')) {
+        const host = anchorParagraph(saved.box.marker);
+        host.style.cssText = 'font-size:1px;line-height:1px;margin:0';
+        container.replaceWith(host);
+        boxes.push(saved.box);
+        simplified ||= saved.simplified;
+        continue;
+      }
       const nested = projectNestedBox(container, frame, content);
       if (nested?.nested) {
         container.replaceWith(anchorParagraph(nested.marker), anchorParagraph(nested.nested.child.marker));
@@ -149,5 +216,5 @@ export function prepareHwpExportTextBoxes(root: HTMLElement) {
     boxes.push({ marker, width: frame.width, height: frame.height, padding: frame.padding,
       border: frame.border, stroke: frame.borderWidth!, paragraphs });
   }
-  return { boxes, fallback };
+  return { boxes, fallback, simplified };
 }

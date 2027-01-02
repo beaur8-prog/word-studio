@@ -18,7 +18,10 @@ export async function storyHtml(zip: JSZip, part: string, root: Element, page: P
   const relationships = zip.file(part.replace(/([^/]+)$/, '_rels/$1.rels'));
   copy.file('word/_rels/document.xml.rels', relationships ? await relationships.async('string') : '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>');
   const textboxes = await prepareTextBoxes(copy, body, [page], depth, preserveReflection);
-  const metadata = await prepareDocxMetadata(copy, body, [page], { preserveReflection, textBoxStory: root.localName === 'txbxContent' });
+  // A header/footer uses the full text width, even over columns.
+  const storyPage = page.columns && (root.localName === 'hdr' || root.localName === 'ftr')
+    ? { ...page, columns: undefined } : page;
+  const metadata = await prepareDocxMetadata(copy, body, [storyPage], { preserveReflection, textBoxStory: root.localName === 'txbxContent' });
   const result = await mammoth.convertToHtml({ arrayBuffer: metadata.buffer }, { externalFileAccess: false,
     includeEmbeddedStyleMap: false, ignoreEmptyParagraphs: false, styleMap: ['u => u', 'strike => s'] });
   return decorateStoryRule(root, textboxes.decorate(metadata.decorate(result.value)), textboxes.solidColor);

@@ -7,6 +7,38 @@ import documentLimits from '../../electron/document-limits.json' with { type: 'j
 
 export type HeaderDefinition = { section: number; para: number; kind: 'header' | 'footer'; apply: number; xml: string };
 
+// The selection engine can add a space before or after an automatic
+// field. It would become real text on every save. Within tables pair
+// paragraphs per cell, never by the table's owning paragraph.
+function cleanFieldPlaceholders(html: string, xml: string) {
+  if (!xml.includes('<hp:autoNum') || !html.includes('data-page-number=')) return html;
+  const tables = elementRanges(html, 'table');
+  if (tables.length) {
+    if (tables.length !== 1 || /<table\b/.test(tables[0].inner) || (xml.match(/<hp:tbl\b/g) ?? []).length !== 1) return html;
+    const cells = [...elementRanges(html, 'td'), ...elementRanges(html, 'th')].sort((a,b) => a.start - b.start);
+    const native = elementRanges(xml, 'hp:tc');
+    if (cells.length !== native.length) return html;
+    for (const [i, cell] of [...cells.entries()].reverse()) {
+      const next = cleanFieldPlaceholders(cell.inner, native[i].inner);
+      if (next !== cell.inner) html = html.slice(0, cell.start + cell.open.length) + next +
+        html.slice(cell.start + cell.open.length + cell.inner.length);
+    }
+    return html;
+  }
+  const source = elementRanges(xml, 'hp:p'), output = elementRanges(html, 'p');
+  if (source.length !== output.length) return html;
+  for (const [index, p] of [...output.entries()].reverse()) {
+    const native = source[index].inner;
+    if ((native.match(/<hp:autoNum\b/g) ?? []).length !== 1 ||
+        !/<hp:autoNum\b[^>]*\bnumType="(?:PAGE|TOTAL_PAGE)"/.test(native) ||
+        /<hp:t(?:\s[^>]*)?>(?!<\/hp:t>)|<hp:(?:pic|tab|lineBreak|fieldBegin|tbl|fwSpace|nbSpace)\b/.test(native)) continue;
+    const field = /<span data-page-number="(?:PAGE|NUMPAGES)">\d+<\/span>/.exec(p.inner);
+    if (!field || p.inner.replace(field[0], '').replace(/<span(?: style="[^"]*")?>|<\/span>/g, '').trim()) continue;
+    html = html.slice(0, p.start) + p.open + field[0] + '</p>' + html.slice(p.end);
+  }
+  return html;
+}
+
 /** Text, tables, inline pictures and fields can stay editable. Arbitrary drawing
  * controls retain the existing isolated drawing-layer rendering path. */
 export function editableHeaderStories(doc: HwpDocument, definitions: HeaderDefinition[], render: (doc: HwpDocument) => string) {
@@ -39,20 +71,7 @@ export function editableHeaderStories(doc: HwpDocument, definitions: HeaderDefin
       else if (active >= 0 && text === `${prefix}${active}-END`) {
         const definition = plain[active];
         let content = html.slice(from, p.start).trim();
-        // The isolated clipboard sometimes emits a one-space placeholder
-        // before an automatic page number. Repeated exports must not turn
-        // that placeholder into user text. Never strip authored spacing.
-        const sourceParagraphs = elementRanges(definition.xml, 'hp:p');
-        const outputParagraphs = elementRanges(content, 'p');
-        if (sourceParagraphs.length === outputParagraphs.length && !content.includes('<table')) {
-          for (const [index, p] of [...outputParagraphs.entries()].reverse()) {
-            const native = sourceParagraphs[index].inner;
-            if (!/<hp:autoNum\b[^>]*\bnumType="(?:PAGE|TOTAL_PAGE)"/.test(native) ||
-                /<hp:t(?:\s[^>]*)?>(?!<\/hp:t>)|<hp:(?:pic|tab|lineBreak|fieldBegin)\b/.test(native)) continue;
-            const field = /^\s*(?:<span\b[^>]*> <\/span>\s*)*(<span data-page-number="(?:PAGE|NUMPAGES)">\d+<\/span>)\s*$/.exec(p.inner);
-            if (field) content = content.slice(0, p.start) + p.open + field[1] + '</p>' + content.slice(p.end);
-          }
-        }
+        content = cleanFieldPlaceholders(content, definition.xml);
         const tables = elementRanges(content, 'table');
         // Native tables used as inline header/footer content inherit their
         // owning paragraph's alignment. A block TABLE needs explicit margins.

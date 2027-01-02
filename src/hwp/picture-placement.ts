@@ -123,11 +123,12 @@ type NativePicture = {
   outerMarginTop: number;
   outerMarginBottom: number;
 };
-type Lines = { stored: boolean; controlCount: number; lines?: Array<{ verticalPosition: number }> };
+type Lines = { stored: boolean; controlCount: number; lines?: Array<{ verticalPosition: number; width:number }> };
+type FirstLine = { top:number; before:number };
 
 /** The layout API returns physical coordinates even for a flowing
  * picture. Reconstruct only origins that agree with that measurement. */
-export function wordPicturePosition(p: NativePicture, box: Position, page: Sheet, getLines: () => Lines) {
+export function wordPicturePosition(p: NativePicture, box: Position, page: Sheet, getLines: () => Lines, firstLine?: () => FirstLine | undefined) {
   const result: {
     horizontalPosition?: ImageFloating['horizontalPosition'];
     verticalPosition?: ImageFloating['verticalPosition'];
@@ -171,6 +172,20 @@ export function wordPicturePosition(p: NativePicture, box: Position, page: Sheet
       (!lines.stored || close(y + (lines.lines?.[0]?.verticalPosition ?? NaN), origin))
     )
       result.verticalPosition = { relative: 'paragraph', offset: offsetY };
+    // A stored run beside an aligned square can move with the preceding
+    // flow. Use its actual first glyph on this sheet only when the whole
+    // paragraph fits to one side and the anchor confirms the same gap.
+    if (firstLine && lines.stored && lines.controlCount===1 && lines.lines && lines.lines.length>=2 &&
+        (close(box.x,column.x) || close(box.x+box.w,column.x+column.width))) {
+      const gap = close(box.x,column.x) ? p.outerMarginRight : p.outerMarginLeft;
+      const measure = column.width-box.w+(p.outerMarginRight-gap)/75;
+      if (lines.lines.every(l=>close(l.width,measure))) {
+        const first = firstLine();
+        if (first && first.before>=0 && first.top>=y-.15 && close(origin,first.top-first.before) &&
+            box.y+box.h>first.top)
+          result.verticalPosition = {relative:'paragraph',offset:offsetY-Math.round(first.before*15)*5*emuPerHwpUnit};
+      }
+    }
   } else if (p.vertRelTo === 'Page' || p.vertRelTo === 'Paper') {
     const relative = p.vertRelTo === 'Page' ? 'margin' : 'page';
     const top = relative === 'margin' ? y : 0,

@@ -7,6 +7,7 @@ import { paragraphAutoSpace, paragraphCss } from './paragraph-layout';
 
 type Bounds = { x: number; y: number; width: number; height: number };
 type NativeShape = {
+  lineType: number; borderColor: number; borderWidth: number; fillBgColor: number;
   width: number; height: number; treatAsChar: boolean; rotationAngle: number; horzFlip: boolean; vertFlip: boolean;
   fillType: string; shadowType: number; roundRate: number; hasCaption: boolean; textWrap: string;
   vertRelTo?: string; vertAlign?: string; vertOffset?: number; horzRelTo?: string; horzAlign?: string; horzOffset?: number;
@@ -201,6 +202,65 @@ function withinBox(box: Bounds, frame: Bounds) {
 }
 function boxHtml(frame: TextBoxFrame, content: string) {
   return '<div data-document-textbox="' + escapeHtml(JSON.stringify(frame)) + '"><div data-textbox-content="true">' + content + '</div></div>';
+}
+
+// Word sidebars and paper-relative callouts can be exported as square
+// text wrap with a single editable story. Require a real matching painted
+// rectangle and every character to be present before dropping the picture.
+export function sourceSquareTextBox(doc: HwpDocument, section: number, paragraph: number,
+  control: number, page: number, layer: Layer, shape: NativeShape): string | undefined {
+  if (shape.treatAsChar || shape.rotationAngle || shape.horzFlip || shape.vertFlip ||
+      shape.shadowType || shape.roundRate || shape.hasCaption || shape.textWrap !== 'Square' ||
+      !['solid','none'].includes(shape.fillType) || ![0,1].includes(shape.lineType) ||
+      shape.vertRelTo !== 'Paper' || shape.horzRelTo !== 'Paper' || shape.vertAlign !== 'Top' ||
+      shape.horzAlign !== 'Left' || !['Center','Top'].includes(shape.tbVerticalAlign) ||
+      doc.getCellParagraphCount(section,paragraph,control,0) !== 1) return;
+  const {x,y,width,height} = layer.bounds;
+  const paper = JSON.parse(doc.getPageInfo(page));
+  const padding: TextBoxFrame['padding'] = [shape.tbMarginTop/75,shape.tbMarginRight/75,shape.tbMarginBottom/75,shape.tbMarginLeft/75];
+  const wrapMargins: TextBoxFrame['padding'] = [shape.outerMarginTop/75,shape.outerMarginRight/75,shape.outerMarginBottom/75,shape.outerMarginLeft/75];
+  if (paper.columns?.length !== 1 || width < 40 || width > 2000 || height < 12 || height > 2000 ||
+      !close(width,shape.width/75) || !close(height,shape.height/75) ||
+      !close(x,shape.horzOffset!/75+wrapMargins[3]) || !close(y,shape.vertOffset!/75) ||
+      x < 0 || y < 0 || x+width > paper.width+.2 || y+height > paper.height+.2 ||
+      ![...padding,...wrapMargins].every(n=>n>=0 && n<=400)) return;
+  const ops = shapeOps(layer);
+  if (!ops || ops.some(o=>o.type!=='textRun' && o.type!=='rectangle' || o.rotation || o.isVertical) ||
+      ops.filter(o=>o.type==='rectangle').length>1) return;
+  const path = JSON.stringify([{controlIndex:control,cellIndex:0,cellParaIndex:0}]);
+  const text = doc.getTextInCellByPath(section,paragraph,path,0,0xffffffff);
+  if (!text.trim() || text.length>1000 || ordinaryText.test(text) ||
+      normalizeHwpWrapText(ops.filter(o=>o.type==='textRun').map(o=>o.displayText??o.text??'').join(''))!==normalizeHwpWrapText(text)) return;
+  const props = JSON.parse(doc.getCellParaPropertiesAtByPath(section,paragraph,path));
+  const metric = JSON.parse(doc.getParagraphLineMetrics(section,paragraph,path));
+  const lines: TextLine[] = metric.lines;
+  if (!metric.stored || metric.controlCount || !lines?.length || lines.length>12 ||
+      props.indent || props.marginLeft || props.marginRight || props.spacingBefore ||
+      props.headType!=='None' || props.lineSpacingType!=='Percent' || props.pageBreakBefore ||
+      !['left','right','center','justify'].includes(props.alignment)) return;
+  const pitch = lines[0].height + lines[0].spacing;
+  if (lines[0].textStart || lines.length*pitch>height-padding[0]-padding[2]+.5 ||
+      lines.some((l,i)=>!close(l.width,width-padding[1]-padding[3]) || !close(l.height+ l.spacing,pitch) ||
+        !close(l.verticalPosition,i*pitch) || i && (l.textStart<=lines[i-1].textStart || l.textStart>=text.length))) return;
+  let offset=0,spans='';
+  for(const run of JSON.parse(doc.getCharShapeRunsInCellByPath(section,paragraph,path,0,text.length))){
+    const style: CharacterShape = JSON.parse(doc.getCellCharPropertiesAtByPath(section,paragraph,path,offset));
+    if(run.startOffset!==offset || run.endOffset<=offset || run.endOffset>text.length ||
+      !plainCharacter(style,true) || !close(style.fontSize/75,lines[0].height)) return;
+    const scale = style.ratios[0]!==100 ? characterScaleProperty+':'+style.ratios[0]+';' : '';
+    spans+='<span style="font-family:'+cssFamily(style.fontFamily)+';font-size:'+style.fontSize/100+
+      'pt;color:'+style.textColor+';font-weight:'+(style.bold ? 700 : 400)+';font-style:'+(style.italic ? 'italic':'normal')+
+      ';letter-spacing:'+style.spacings[0]*style.fontSize/7500+'px;'+scale+'">'+escapeHtml(text.slice(offset,run.endOffset))+'</span>';
+    offset = run.endOffset;
+  }
+  if(offset!==text.length)return;
+  const color = (bgr:number) => '#' + [0,8,16].map(i=>((bgr>>>i)&255).toString(16).padStart(2,'0')).join('');
+  const frame: TextBoxFrame = {x,y,width,height,padding,wrapMargins,position:'floating',vertical:'page',
+    align:shape.tbVerticalAlign==='Top'?'top':'center',shape:'rect',wrap:'square',horizontalReference:'page',horizontalOffset:x,
+    ...(shape.lineType ? {border:color(shape.borderColor),borderWidth:shape.borderWidth/75,insetBorder:true as const} : {}),
+    ...(shape.fillType==='solid' ? {fill:color(shape.fillBgColor)} : {})};
+  const html = paragraphAutoSpace('<p style="'+paragraphCss(props)+'line-height:'+pitch.toFixed(4)+'px;">',props)+spans+'</p>';
+  return '<div data-document-textbox="'+escapeHtml(JSON.stringify(frame))+'"><div data-textbox-content="true">'+html+'</div></div>';
 }
 
 /** An ordinary paper-centred rectangle may contain one nested inline

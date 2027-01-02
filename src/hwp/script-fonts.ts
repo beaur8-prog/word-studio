@@ -434,10 +434,16 @@ export function restoreScriptFonts(html: string, source: string, runs: readonly 
       // saving an ordinary column. Otherwise a small size quantization at
       // the first save can create or remove a line at a forced boundary.
       const size = field?.sizePt ?? latinMetrics?.size ?? (columnMetrics && sourceSize ? Math.max(.5, Math.round(sourceSize * 2) / 2) : sourceSize);
-      const rate = differentTracking ? run?.tracking?.[script] ?? null : null;
+      const width = (differentWidths && run?.widths?.[script]) || 0;
+      // A scaled run can have exact native tracking in Word twips even
+      // when the clipboard rounds it to a tenth of a pixel. Recover that
+      // distance once, before wrapping. Keep script overrides (including
+      // zero), relative sizes and column-specific measurements intact.
+      const scaledRate = canRestoreMetrics && !inColumns && width && !size && run?.baseTracking && run.base &&
+        Number.isInteger(run.base * run.baseTracking / 500) ? run.baseTracking : null;
+      const rate = (differentTracking ? run?.tracking?.[script] : undefined) ?? scaledRate;
       const spacingSize = size || (run?.base ?? 0) / 100;
       const tracking = field?.trackingPt ?? latinMetrics?.tracking ?? (rate === null ? null : Math.round(spacingSize * rate / 5) / 20);
-      const width = (differentWidths && run?.widths?.[script]) || 0;
       const latin = !paintedSpace && script === 0 && next && run ? hwpLatinFont(run.fonts[0], nativeLatin(run)) : undefined;
       if (next !== selected || size !== selectedSize || tracking !== selectedTracking || width !== selectedWidth || latin !== selectedLatin || latinMetrics?.spaceTwips !== selectedSpace) {
         flush(); selected = next; selectedSize = size; selectedTracking = tracking; selectedWidth = width; selectedLatin = latin; selectedSpace = latinMetrics?.spaceTwips;

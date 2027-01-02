@@ -274,6 +274,16 @@ button:hover:not(:disabled) {
 .tiptap p[data-hwp-editor-intact-tail] > span:last-child { word-break: keep-all; }
 /* Imported Word body paragraphs keep trailing spaces on a filled line. */
 .tiptap p[data-word-hanging-spaces] { white-space: pre-wrap; }
+.tiptap p[data-hwp-flow-spacing]:where(:not([data-hwp-flow-spacing="latin"])) { white-space: pre-wrap; font-kerning: none; }
+.tiptap p[data-hwp-flow-spacing="latin"],
+.tiptap p[data-hwp-flow-spacing="latin-hang"] { -webkit-locale: "und-Latn"; }
+.tiptap p[data-hwp-flow-spacing="latin-hang"],
+.tiptap p[data-hwp-flow-spacing="hang"] { font-kerning: auto; }
+.tiptap [data-hwp-flow-hyphen] { pointer-events: none; }
+.tiptap [data-hwp-flow-hyphen]::before { content: "-"; }
+.tiptap [data-hwp-flow-hyphen]::after { content: "\a"; white-space: pre; }
+.tiptap p[data-hwp-flow-spacing="loose"] { letter-spacing: .1px; }
+.tiptap p[data-hwp-flow-spacing="tight"] { letter-spacing: -.1px; }
 /* A page fragment is the middle of a justified paragraph. The final
    fragment keeps normal last-line alignment. */
 .tiptap p[data-word-spacing-fit][data-print-soft-end] {

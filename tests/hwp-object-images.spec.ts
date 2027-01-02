@@ -159,3 +159,31 @@ test('offset shadow uses the same glyph advances as foreground text', async ({ p
   expect(observed.translated).toBe(observed.foreground);
   expect(observed.rejected).toEqual([true, true, true]);
 });
+
+test('a paragraph rule preserves its two strokes without rasterizing any surrounding text', async ({ page }) => {
+  await page.goto('/');
+  const profiles = await page.evaluate(async () => {
+    const { rasterizeHwpObject } = await import('/src/hwp/object-preview.ts');
+    const bounds = { x: 35, y: 420, width: 85, height: 0 };
+    const profiles: number[][] = [];
+    for (const lineType of ['thinThickDouble', 'thickThinDouble']) {
+      const op = {
+        type: 'line', bbox: bounds, x1: 35, y1: 420, x2: 120, y2: 420,
+        style: { lineType, color: '#335588', width: 10, dash: 'solid' },
+      };
+      const node = { kind: 'leaf', bounds, ops: [op], previewPadding: 7 };
+      const image = new Image();
+      image.src = await rasterizeHwpObject(JSON.stringify(node), 99, 14);
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = 99; canvas.height = 14;
+      const ctx = canvas.getContext('2d')!;
+      ctx.drawImage(image, 0, 0, 99, 14);
+      const column = ctx.getImageData(50, 0, 1, 14).data;
+      profiles.push(Array.from({ length: 14 }, (_, i) => column[i * 4 + 3] > 127 ? 1 : 0));
+    }
+    return profiles;
+  });
+  expect(profiles[0].join('')).toBe('00110000111100');
+  expect(profiles[1]).toEqual([...profiles[0]].reverse());
+});

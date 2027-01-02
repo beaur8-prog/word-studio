@@ -1,5 +1,6 @@
 import { compoundCellAttributes } from './cell-compound-borders';
 import { cellDiagonalAttributes } from './cell-diagonals';
+import { hwpCellInsetsAttribute, retainedHwpInsets } from './hwp-cell-insets';
 import { hwpCenteredCellLabelsAttribute, parseHwpCenteredCellLabels } from './hwp-centered-cell-labels';
 import { hwpCellRasterFillAttribute, hwpCellRasterPaintSource, parseHwpCellRasterFill } from './hwp-cell-raster-fill';
 import { Extension, type Editor } from '@tiptap/core';
@@ -50,6 +51,12 @@ export const CellAppearance = Extension.create({
         renderHTML: (attrs: Record<string, unknown>) => parseHwpCenteredCellLabels(attrs.hwpCenteredCellLabels)
           ? { [hwpCenteredCellLabelsAttribute]: attrs.hwpCenteredCellLabels } : {} },
     } }, { types: ['tableCell', 'tableHeader'], attributes: { ...cellDiagonalAttributes(), ...compoundCellAttributes(),
+    hwpCellInsets: { default: null,
+      parseHTML: (el: HTMLElement) => retainedHwpInsets(el.getAttribute(hwpCellInsetsAttribute), el.style) ?? null,
+      renderHTML: (a: Record<string, unknown>) => {
+        const value = retainedHwpInsets(a.hwpCellInsets, a);
+        return value ? { [hwpCellInsetsAttribute]: value } : {};
+      } },
     wordNoWrapDxa: { default: null,
       parseHTML: (el: HTMLElement) => {
         const width = Number(el.dataset.wordNoWrapDxa);

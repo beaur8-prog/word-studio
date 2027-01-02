@@ -139,3 +139,12 @@ test('a complete merged minimum can extend its final row alongside automatic row
   merges.get(2)!.push(4);
   expect(measure()).toBeUndefined();
 });
+test('a dense inline form can keep whole columns across independent border rounding', () => {
+  const cells = [0, 1].map(col => ({ index: col, col, colSpan: 1, width: 7500 }));
+  const boxes = cells.map(c => ({ cellIdx: c.index, pageIndex: 0, x: 20 + c.col * 100, w: 99.8 }));
+  expect(measuredHwpColumns(cells, 2, 15000, boxes)).toBeUndefined();
+  expect(measuredHwpColumns(cells, 2, 15000, boxes, true)).toEqual([100, 100]);
+  expect(measuredHwpColumns(cells, 2, 15000, [{ ...boxes[0], w: 99.7 }, boxes[1]], true)).toBeUndefined();
+  expect(measuredHwpColumns(cells, 2, 15000, [boxes[0], { ...boxes[1], x: 120.5 }], true)).toBeUndefined();
+  expect(measuredHwpColumns(cells, 2, 15000, boxes.slice(0, 1), true)).toBeUndefined();
+});

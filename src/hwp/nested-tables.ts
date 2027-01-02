@@ -342,6 +342,8 @@ export function nestedTableGeometry(doc: HwpDocument, section: number, paragraph
     const c = cells[cell++]; if (!c) return tag;
     inHeader = !!c.isHeader && !!policy?.repeatHeader;
     if (inHeader) tag = tag.replace(/^<td/, '<th');
+    if (policy?.noWrap?.has(c.index))
+      tag = style(tag.replace(/>$/, ' data-word-no-wrap-dxa="' + Math.round(c.width / 5) + '">'), 'white-space:nowrap;');
     if (sharedRow) tag = tag.replace(/padding:([\d.]+)px ([\d.]+)px;/,
       (_, y, x) => `padding:${Math.max(0, Number(y) - 1)}px ${Math.max(0, Number(x) - 1)}px;`);
     if (declaredCellBreak && c.rowSpan > 1 && (!c.isHeader || !policy.repeatHeader)) tag = tag.replace(/>$/, ' data-cell-split="allow">');

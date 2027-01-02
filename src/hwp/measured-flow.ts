@@ -1,4 +1,5 @@
 import { tableAnchor } from '../table-anchor-data';
+import { reserveHwpCellStrokes } from '../hwp-cell-insets';
 import { hwpWrapFingerprint, parseHwpSourceWrap } from '../hwp-text-advances';
 
 export type HwpFlowBox = {
@@ -81,12 +82,7 @@ export function measuredFit(el: HTMLElement, fit: Fit, pending?: PendingFits) {
     if (fit.reserveBorders && el.rows.length >= 5) {
       // The source rectangle includes both strokes. A collapsed CSS grid
       // can add a pixel on either side. Reuse only the existing padding.
-      for (const row of el.rows) for (const cell of row.cells) {
-        for (const side of ['paddingTop', 'paddingBottom'] as const) {
-          const value = cell.style[side];
-          if (value.endsWith('px')) cell.style[side] = Math.max(0, parseFloat(value) - 1) + 'px';
-        }
-      }
+      for (const row of el.rows) for (const cell of row.cells) reserveHwpCellStrokes(cell);
     }
     if (fit.labelHeight && el.rows.length === 1) {
       const row = el.rows[0];
@@ -185,7 +181,10 @@ export function fitMeasuredEnd(blocks: HTMLElement[], boxes: Guides, i: number, 
         const fraction = Math.min(.2, (room + Math.min(12, margins.length)) / gaps);
         for (const p of margins) measuredFit(p, { marginTop: parseFloat(p.style.marginTop) * (1 - fraction) }, pending);
       } else if (box.lines === 1 && blocks[i - 1]?.tagName === 'TABLE' &&
-          next?.page === box.page + 1 && !el.dataset.hwpSourceWrap && !el.dataset.hwpBodyLine &&
+          (next?.page === box.page + 1 ||
+            blocks[i + 1]?.hasAttribute('data-page-break') && boxes[i - 1]?.page === box.page &&
+            boxes[i + 2]?.page === box.page + 1 && blocks[i - 1].hasAttribute('data-hwp-flow-grid')) &&
+          !el.dataset.hwpSourceWrap && !el.dataset.hwpBodyLine &&
           !el.style.getPropertyValue('--hwp-body-line') && box.height >= 12 &&
           pitch >= box.height && pitch < box.height * 2 && !/[\t\n]/.test(el.textContent ?? '')) {
         measuredFit(el, { lineHeight: Math.max(box.height, pitch - room) }, pending);
@@ -343,12 +342,26 @@ export function fitMeasuredGrid(table: HTMLTableElement, box: HwpFlowBox, blocks
     (next?.page === box.page + 1 && next.y <= next.top + 12 || blocks[i + 1]?.hasAttribute('data-page-break'));
   const lastGrid = atEnd && table.dataset.hwpInlineTableTop !== undefined && table.rows.length > 0 &&
     table.rows.length <= 5 && !table.querySelector('tr[data-row-split]') && table.querySelectorAll('p').length >= 4;
+  // A small inline illustration can share a measured row with text.
+  // Its size is fixed. Fit the surrounding spacing only if the paragraph
+  // below the grid independently confirms its bottom on this sheet.
+  const fixedIllustrations = () => next?.page === box.page && next.lines === 1 &&
+    next.y >= box.y + box.height - .2 && next.y < box.y + box.height + 20 &&
+    table.dataset.hwpInlineTableTop !== undefined && box.height >= bodyHeight * .75 &&
+    [...table.querySelectorAll('img')].every(img => {
+      const row = img.closest('tr');
+      const w = Number(img.getAttribute('width')), h = Number(img.getAttribute('height'));
+      return row && row.style.height.endsWith('px') && img.hasAttribute('data-inline-image') &&
+        !img.hasAttribute('data-image-floating') && w > 0 && w < box.width * .25 &&
+        h > 0 && h < parseFloat(row.style.height) * .5;
+    });
   if (bodyHeight > 0 && box.height > (lastGrid ? 160 : 200) && box.height < bodyHeight &&
       box.width >= box.body * .9 && box.y >= box.top && box.y + box.height <= box.bottom + 8 &&
       (table.dataset.hwpInlineTableTop !== undefined ||
         box.bottom - box.y - box.height < 60 && table.rows.length >= 10) && aligned &&
       (lastGrid || table.rows.length >= 5) && table.rows.length <= 50 && [...table.rows].every(row => row.dataset.hwpGridRow) &&
-      !table.querySelector('table,img') && (next && (next.page === box.page &&
+      !table.querySelector('table') && (!table.querySelector('img') || fixedIllustrations()) &&
+      (next && (next.page === box.page &&
         next.y >= box.y + box.height - 1 && next.y < box.y + box.height + 20 ||
         next.page === box.page + 1 && next.y <= next.top + 12 && box.bottom - box.y - box.height < 12) ||
         blocks[i + 1]?.matches('[data-page-break]') && box.bottom - box.y - box.height < 14)) {

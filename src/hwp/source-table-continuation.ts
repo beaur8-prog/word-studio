@@ -12,10 +12,10 @@ type CellBox = { cellIdx: number; pageIndex: number; row: number; y: number; h: 
 
 // A floating grid may be fitted as a whole to the end of the page.
 // A single short row is insufficient evidence. Check every physical edge,
-// including vertical merges, against one common reduction of the stored grid.
+// including vertical merges, against the physical envelope of the grid.
 // The result is still a row minimum: later edits can increase the height.
 export function sourceFittedPageRows(cells: readonly Cell[], boxes: readonly CellBox[],
-  minimum: readonly number[], body: (page: number) => BodyBounds) {
+  minimum: readonly number[], body: (page: number) => BodyBounds, frameHeight?: number) {
   const first = boxes[0];
   if (!first || minimum.length < 3 || cells.length !== boxes.length ||
       !minimum.every(h => Number.isFinite(h) && h > 0 && h <= 2000)) return;
@@ -45,6 +45,17 @@ export function sourceFittedPageRows(cells: readonly Cell[], boxes: readonly Cel
   }
   const heights = minimum.map((_, row) => Math.round(100 * (edges.get(row + 1)! - edges.get(row)!)) / 100);
   if (heights.every((h, row) => h >= 1 && h < minimum[row] && Math.abs(h - minimum[row] * ratio) <= .16))
+    return heights;
+  // An anchored table can instead end exactly at its declared frame.
+  // Only the header has grown and the last row absorbs the remainder.
+  // Require the frame, every intervening edge and independent terminal
+  // cells to agree. Do not shrink an arbitrary tall or split row.
+  const last = heights.length - 1;
+  if (frameHeight && Math.abs(bottom - top - frameHeight) <= .2 &&
+      heights[0] > minimum[0] && heights[last] >= 1 && heights[last] < minimum[last] &&
+      heights.slice(1, last).every((h, i) => Math.abs(h - minimum[i + 1]) <= .16) &&
+      cells.filter(c => c.row === last && c.rowSpan === 1).length >= 2 &&
+      edges.get(last)! + minimum[last] > bounds.bottom)
     return heights;
 }
 
@@ -724,7 +735,7 @@ export function sourceContinuedRowReserve(
 /** A blank vertical merge keeps the cuts established by its ordinary
  * neighbours, including a long first row that continues across sheets. */
 export function sourceEmptyMergeCuts(
-  doc: HwpDocument, address: [number, number, number], owner: PlainCell,
+  doc: HwpDocument, address: [number, number, number], owner: PlainCell & { paddingBottom?: number },
   rows: readonly (readonly PlainCell[])[], boxes: readonly TableBox[],
   body: (page: number) => BodyBounds, painted: Map<string, HwpPaintedLine[]>,
 ): number[] {
@@ -758,14 +769,17 @@ export function sourceEmptyMergeCuts(
       const lines = painted.get(`${section}:${paragraph}:${controlIndex}:${cell.index}:${p}`);
       if (!lines || lines.length !== metric.lines.length ||
           (wholeParagraphs && lines.some(line => line.page !== lines[0].page))) return false;
-      const characters = wholeParagraphs ? [...literal] : [];
+      let characters: string[] | undefined;
       for (const [i, line] of lines.entries()) {
         const box = parts.find(part => part.pageIndex === line.page);
         const storedStart = metric.lines[i].textStart;
-        // The paint map gathers the first visible glyph. A stored start may
-        // include spaces before it when the complete paragraph travels intact.
-        const visibleStart = line.charStart === storedStart || (wholeParagraphs && typeof line.charStart === 'number' &&
-          Number.isInteger(storedStart) && storedStart >= 0 && line.charStart > storedStart && line.charStart < characters.length &&
+        // Restoring a run can split leading spaces from the first ink.
+        // Allow only literal spaces on this same stored line. Never skip
+        // text, tabs, or the start of a following line across a page cut.
+        const visibleStart = line.charStart === storedStart || (typeof line.charStart === 'number' &&
+          Number.isInteger(line.charStart) && Number.isInteger(storedStart) && storedStart >= 0 &&
+          line.charStart > storedStart && line.charStart < (characters ??= [...literal]).length &&
+          (i + 1 === metric.lines.length || line.charStart < metric.lines[i + 1].textStart) &&
           characters.slice(storedStart, line.charStart).every(char => char === ' '));
         if (!box || !visibleStart || !(line.h > 0 &&
             line.y >= box.y - tolerance && line.y + line.h <= box.y + box.h + tolerance)) return false;
@@ -791,12 +805,18 @@ export function sourceEmptyMergeCuts(
         doc.getTextInCellByPath(section, paragraph, ownerPath, 0, 0xffffffff) !== '' ||
         JSON.parse(doc.getParagraphLineMetrics(section, paragraph, ownerPath)).controlCount !== 0) return [];
     if (span.length > 3) {
+      // On binary pages the blank merge can reserve its bottom
+      // inset after the last neighbour ends. Require at least two
+      // neighbours with identical cuts, and keep every ink check.
       const head = rows[0];
       for (const cell of head) {
         const parts = partsFor(cell);
         if (parts.length < 3 || parts.length >= span.length || !parts.every((part, i) =>
           part.pageIndex === span[i].pageIndex && close(part.w, parts[0].w) && close(part.y, span[i].y) &&
-          withinBody(part) && (i < parts.length - 1 ? close(part.h, span[i].h) : part.h <= span[i].h + tolerance))) continue;
+          withinBody(part) && part.h <= span[i].h + tolerance &&
+          (i === parts.length - 1 || close(part.h, span[i].h) ||
+            head.length > 1 && (owner.paddingBottom ?? 0) > 0 &&
+            span[i].h - part.h <= (owner.paddingBottom ?? 0) / 75 + tolerance))) continue;
         if (!head.every(other => {
           const neighbours = partsFor(other);
           return neighbours.length === parts.length && neighbours.every((box, i) => box.pageIndex === parts[i].pageIndex &&

@@ -9,6 +9,7 @@ export type TextBoxDecoration = { x: number; y: number; width: number; height: n
 export type TextBoxFrame = {
   group?: string; drawingGroup?: DrawingGroup; decoration?: TextBoxDecoration;
   groupedHorizontalInsets?: true;
+  insetBorder?: true;
   width: number; height: number; x: number; y: number;
   position: 'floating' | 'inline'; wrap?: 'none' | 'square'; noWrap?: boolean; autoFit?: boolean; horizontalAlign?: 'left'|'center'|'right'; horizontalReference?: 'page'|'margin'|'column'; horizontalOffset?: number; vertical: 'page' | 'paragraph';
   padding: [number, number, number, number];
@@ -25,6 +26,7 @@ export function textBoxFrame(value: unknown): TextBoxFrame | undefined {
   try {
     const v = JSON.parse(value);
     if(v?.drawingGroup!==undefined && !drawingGroup(v.drawingGroup))return;
+    if (v?.insetBorder !== undefined && v.insetBorder !== true) return;
     if(v?.groupedHorizontalInsets !== undefined && v.groupedHorizontalInsets !== true) return;
     if(v?.group!==undefined && (typeof v.group!=='string' || !/^[a-z0-9_]{1,64}$/i.test(v.group)))return;
     if (!v || typeof v !== 'object' || !number(v.width, .1, 100000) || !number(v.height, .1, 100000) ||
@@ -45,7 +47,8 @@ export function textBoxFrame(value: unknown): TextBoxFrame | undefined {
     if (decoration !== undefined && (!decoration || !v.group || v.drawingGroup || v.position !== 'floating' || v.autoFit && v.noWrap ||
         !number(decoration.x, -100000, 100000) || !number(decoration.y, -100000, 100000) ||
         !number(decoration.width, .1, 100000) || !number(decoration.height, .1, 100000) || !color(decoration.fill))) return;
-    return { ...(v.groupedHorizontalInsets === true ? { groupedHorizontalInsets: true as const } : {}),
+    return { ...(v.insetBorder && v.border && v.shape === 'rect' ? { insetBorder:true as const } : {}),
+      ...(v.groupedHorizontalInsets === true ? { groupedHorizontalInsets: true as const } : {}),
       ...(decoration ? { decoration: { x: decoration.x, y: decoration.y, width: decoration.width, height: decoration.height, fill: decoration.fill } } : {}), ...(v.group?{group:v.group}:{}), ...(v.drawingGroup?{drawingGroup:drawingGroup(v.drawingGroup)}:{}), width:v.width, height:v.height, x:v.x, y:v.y, position:v.position, vertical:v.vertical,
       padding:v.padding, ...(v.wrapMargins?{wrapMargins:v.wrapMargins}:{}), align:v.align, shape:v.shape, ...(v.cornerRadius !== undefined ? {cornerRadius:v.cornerRadius} : {}), ...(v.horizontalReference ? {horizontalReference:v.horizontalReference} : {}), ...(v.horizontalOffset!==undefined ? {horizontalOffset:v.horizontalOffset} : {}), ...(v.autoFit!==undefined ? {autoFit:v.autoFit} : {}), ...(v.horizontalAlign ? {horizontalAlign:v.horizontalAlign} : {}), ...(v.wrap ? {wrap:v.wrap} : {}), ...(v.noWrap!==undefined ? {noWrap:v.noWrap} : {}), ...(v.fill ? { fill:v.fill } : {}),
       ...(v.gradient ? { gradient:v.gradient.map((s: any) => ({ position:s.position, color:s.color })) } : {}),
@@ -60,7 +63,13 @@ export function isWordGroupedRectTextBox(frame: TextBoxFrame): boolean {
 function contentStyle(f: TextBoxFrame) {
   const background = f.gradient ? `linear-gradient(180deg,${f.gradient.map(s => `${s.color} ${s.position*100}%`).join(',')})` : f.fill || 'transparent';
   const decoration = f.decoration;
-  const sideStroke = isWordGroupedRectTextBox(f)
+  // Text insets on an inside stroke are measured from the shape, not
+  // from a second inner border. Leave the authored padding untouched.
+  const square = f.wrap === 'square' && f.position === 'floating' && !f.autoFit && !f.noWrap;
+  const sideStroke = f.insetBorder && f.border && f.borderWidth && f.shape === 'rect'
+    ? `border-width:0;box-shadow:inset 0 0 0 ${f.borderWidth}px ${f.border};` +
+      (square ? 'font-kerning:none;white-space:pre-wrap;' : '')
+    : isWordGroupedRectTextBox(f)
     ? `border-left-width:0;border-right-width:0;box-shadow:inset ${f.borderWidth}px 0 ${f.border},inset -${f.borderWidth}px 0 ${f.border};`
     : '';
   const paint = decoration ? `--textbox-decoration-x:${decoration.x}px;--textbox-decoration-y:${decoration.y}px;--textbox-decoration-width:${decoration.width}px;--textbox-decoration-height:${decoration.height}px;--textbox-decoration-fill:${decoration.fill};` : '';

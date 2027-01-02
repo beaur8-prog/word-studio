@@ -118,3 +118,32 @@ test('column wrapping follows DOCX text anchors through two saves and yields to 
   expect(result.second).toEqual(result.first);
   expect(result.edited).toEqual(Array(4).fill(null));
 });
+
+test('a column-relative label needs the entire live text beside the unchanged grid after a native save', async ({page})=>{
+  await page.goto('/');
+  const records=await page.evaluate(async()=>{
+    const {hwpColumnLabel}=await import('/src/hwp/table-position.ts');
+    return ['hwpx','hwp','clipped','extra','control','truncated','misplaced','inline'].map(mode=>{
+      const table={textWrap:'Square',vertRelTo:'Para',horzRelTo:'Column',vertAlign:'Top',horzAlign:'Left',
+        treatAsChar:mode==='inline',restrictInPage:mode==='hwp',allowOverlap:false,tableWidth:24*75,
+        tableHeight:80*75,vertOffset:5*75,horzOffset:3*75,outerLeft:0,outerRight:6*75,outerTop:0,outerBottom:0};
+      const position={page:0,x:523,y:130,w:24,h:80};
+      const host={page:0,y:125,left:12,right:12,indent:15};
+      const lines=['Alpha','Beta','Gamma','Delta'].map((text,i)=>({
+        secIdx:1,paraIdx:3,text,x:i===1&&mode==='clipped'?540:553,y:125+i*23,h:20
+      }));
+      const doc={
+        getSourceFormat:()=>mode==='hwp'?'hwp':'hwpx',
+        getPageInfo:()=>JSON.stringify({columns:[{x:60,width:420},{x:520,width:420}],footerArea:{y:mode==='truncated'?199:1030}}),
+        getParagraphLineMetrics:()=>JSON.stringify({stored:false,controlCount:mode==='control'?2:1,lines:[]}),
+        getPageTextLayout:()=>JSON.stringify({runs:lines}),
+        getTextRange:()=>mode==='extra'?'Alpha Beta Gamma Delta Continued':'Alpha Beta Gamma Delta',
+        getTableCellBboxes:()=>JSON.stringify([{pageIndex:0,rowSpan:1,x:523,y:130,w:24,h:mode==='misplaced'?94:80}])
+      };
+      return hwpColumnLabel(doc as any,1,3,0,table,position,host)??null;
+    });
+  });
+  expect(records.slice(0,2)).toEqual(Array(2).fill({anchor:{x:3,y:5,right:6,bottom:0,horizontal:'column',
+    reference:'paragraph',wrap:'right'},rows:[80]}));
+  expect(records.slice(2)).toEqual(Array(6).fill(null));
+});

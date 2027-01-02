@@ -69,6 +69,28 @@ export function paragraphText(inner: string) {
   }
   return text;
 }
+// A HYPERLINK start/end pair is editable content in the native story.
+// The two controls each occupy eight native offsets but no visible text.
+// Return offsets only; never store a URL or an old run in the layout hint.
+export function linkOffsets(inner:string) {
+  if (!inner.includes('<hp:fieldBegin ')) return;
+  const controls=elementRanges(inner,'hp:ctrl');
+  if(!controls.length||controls.length>128||controls.length%2)return;
+  const result:number[]=[];
+  let offset=0,at=0;
+  for(const [i,c]of controls.entries()){
+    if((i%2===0 ? !/^<hp:fieldBegin\b[^>]*\btype="HYPERLINK"/.test(c.inner)
+         : !/^<hp:fieldEnd\b/.test(c.inner)) || /<hp:(?:t|run|ctrl|p)\b/.test(c.inner))return;
+    const part=inner.slice(at,c.start);
+    if(/<hp:(?!run\b|t\b|lineBreak\b|nbSpace\b|fwSpace\b)/.test(part))return;
+    offset+=paragraphText(part).length;
+    result.push(offset);
+    at=c.end;
+  }
+  if(/<hp:(?!run\b|t\b|lineBreak\b|nbSpace\b|fwSpace\b|linesegarray\b|lineseg\b)/.test(inner.slice(at)))return;
+  return result;
+}
+
 export function metrics(inner: string, host = false): ParagraphLines {
   const stored = bodyLines.exec(inner)?.[0] ?? '';
   const lines = Array.from(
@@ -185,7 +207,7 @@ export function readColumnLines(doc: HwpDocument) {
 
 // Only sibling body paragraphs take part in the match. A nested cell
 // paragraph cannot shift the record for the paragraph following a table.
-function blocks(html: string, spacing: number) {
+export function columnLineBlocks(html: string, spacing: number) {
   const plan: (ColumnLines | undefined)[] = [];
   const groups: { count: number; gap: number }[] = [];
   let depth = 0;
@@ -381,7 +403,8 @@ function applyPlan(
   return result + xml.slice(at);
 }
 
-function observe(doc: HwpDocument) {
+function observe(doc: HwpDocument, hasMasters: boolean) {
+  const running = new Set<string>();
   const contents = new Map<string, string>(),
     controls = new Set<string>(),
     compact = new Set<number>();
@@ -389,9 +412,21 @@ function observe(doc: HwpDocument) {
   for (let page = 0; page < doc.pageCount(); page++) {
     const sheet = JSON.parse(doc.getPageInfo(page));
     const ranges = new Map<number, { first: number; last: number; excess: number }>();
+    const painted = nativePaintedControls(doc, page);
+    const masters = hasMasters ? painted.filter(t => t.type === 'table' && t.paraIdx === 0 && !t.cellPath?.length &&
+      (t.y + t.h <= sheet.marginTop + sheet.marginHeader + .2 || t.y >= sheet.footerArea.y - .2)) : [];
+    const story: string[] = [];
     for (const run of nativeBodyRuns(doc, page)) {
       const key = JSON.stringify([run.secIdx, run.parentParaIdx, run.paraIdx, run.cellPath]);
       const value = run.text.replace(/\s/gu, '');
+      // The reader reports repeated master-cell runs as ordinary table
+      // owners. Compare the complete rendered margin per parity, so removing
+      // spill pages does not count as deleting repetitions from body text.
+      if (value && run.cellPath?.length && run.parentParaIdx === 0 && masters.some(t =>
+          (run.cellPath![0] as {controlIndex?:number}).controlIndex === t.controlIdx &&
+          run.x >= t.x - 1 && run.x <= t.x + t.w + 1 && run.y >= t.y - 1 && run.y <= t.y + t.h + 1)) {
+        story.push(key, value); continue;
+      }
       if (value) contents.set(key, (contents.get(key) ?? '') + value);
       if (run.parentParaIdx !== undefined || run.cellPath?.length || !value) continue;
       const col = sheet.columns?.findLastIndex((x: { x: number }) => x.x <= run.x + 1) ?? 0;
@@ -401,7 +436,8 @@ function observe(doc: HwpDocument) {
       range.excess = Math.max(range.excess, run.y + run.h - sheet.footerArea.y);
       ranges.set(col, range);
     }
-    for (const x of nativePaintedControls(doc, page))
+    if (story.length) running.add(JSON.stringify([page % 2, story]));
+    for (const x of painted)
       controls.add(JSON.stringify([x.secIdx, x.paraIdx, x.controlIdx, x.type, x.cellPath]));
     for (const range of ranges.values()) {
       overflow = Math.max(overflow, range.excess);
@@ -411,7 +447,7 @@ function observe(doc: HwpDocument) {
         for (let i = Math.max(0, range.first - 1); i < range.last; i++) compact.add(i);
     }
   }
-  return { payload: JSON.stringify([...contents].sort()), controls, overflow, compact };
+  return { payload: JSON.stringify([[...contents].sort(),[...running].sort()]), controls, overflow, compact };
 }
 
 /** The paste engine does not retain per-column line caches. Its additional
@@ -435,13 +471,14 @@ export function restoreColumnLines(
     return doc;
   let candidate: HwpDocument | undefined;
   try {
-    const plan = blocks(html, Number(JSON.parse(doc.getColumnDef(0)).spacing ?? 0));
+    const plan = columnLineBlocks(html, Number(JSON.parse(doc.getColumnDef(0)).spacing ?? 0));
     if (!plan.some(Boolean)) return doc;
     const files = readParts(doc),
       name = fileName(0);
     const original = strFromU8(files[name]),
       header = strFromU8(files['Contents/header.xml']);
-    const source = observe(doc);
+    const hasMasters = /<hp:masterPage\b/.test(original);
+    const source = observe(doc, hasMasters);
     let compact = new Set<number>();
     for (let attempt = 0; attempt < 2; attempt++) {
       const xml = applyPlan(doc, plan, original, header, compact);
@@ -452,7 +489,7 @@ export function restoreColumnLines(
       const readback = new Core(format === 'hwp' ? candidate.exportHwp() : candidate.exportHwpx());
       try {
         if (readback.pageCount() !== expected) break;
-        const observed = observe(readback);
+        const observed = observe(readback, hasMasters);
         if ([...source.controls].some((item) => !observed.controls.has(item))) break;
         if (observed.payload !== source.payload) break;
         if (observed.overflow <= 2) {

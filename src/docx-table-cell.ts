@@ -1,5 +1,6 @@
 import { type HwpCenteredBorderMode } from './hwp-table-border-mode';
 import { cellDiagonals, parseCellDiagonal } from './cell-diagonals';
+import { hwpCellInsetsNamespace } from './hwp-cell-insets';
 import { hwpCenteredCellLabelsNamespace } from './hwp-centered-cell-labels';
 import { hwpCellLineNamespace } from './hwp-cell-line';
 import type { CellTopProjection } from './hwp-cell-top-leading';
@@ -105,7 +106,8 @@ export class PreservedTableRow extends TableRow {
  * silently passing an ignored option or changing the table's column widths. */
 export class PreservedTableCell extends TableCell {
   constructor(options: ITableCellOptions, private readonly noWrap: boolean, private readonly centeredLabels?: string,
-    private readonly diagonals?: Record<string, unknown>, private readonly topLeading?: CellTopProjection) { super(options); }
+    private readonly diagonals?: Record<string, unknown>, private readonly topLeading?: CellTopProjection,
+    private readonly insets?: string) { super(options); }
   prepForXml(context: Parameters<TableCell['prepForXml']>[0]) {
     const result = super.prepForXml(context);
     if (this.noWrap && result) {
@@ -127,15 +129,16 @@ export class PreservedTableCell extends TableCell {
         if (line) borders.push({ ['w:' + edge]: { _attr: { 'w:val': 'single', 'w:sz': String(line.size), 'w:color': line.color } } });
       }
     }
-    if ((this.centeredLabels || this.topLeading) && Array.isArray(children)) {
+    if ((this.centeredLabels || this.topLeading || this.insets) && Array.isArray(children)) {
       let attrs = children.find((entry: any) => entry && '_attr' in entry)?._attr;
       if (!attrs) { attrs = {}; children.unshift({ _attr: attrs }); }
       Object.assign(attrs, {
         'xmlns:mc': 'http://schemas.openxmlformats.org/markup-compatibility/2006',
+        ...(this.insets && { 'xmlns:wci': hwpCellInsetsNamespace, 'wci:insets': this.insets }),
         ...(this.centeredLabels && { 'xmlns:wcl': hwpCenteredCellLabelsNamespace, 'wcl:leading': this.centeredLabels }),
         ...(this.topLeading && { 'xmlns:wsh': hwpCellLineNamespace, 'wsh:authoredTop': this.topLeading.top + ' ' + this.topLeading.twips }),
-        'mc:Ignorable': [this.centeredLabels && 'wcl', this.topLeading && 'wsh'].filter(Boolean).join(' '),
-        'mc:PreserveAttributes': [this.centeredLabels && 'wcl:leading', this.topLeading && 'wsh:authoredTop'].filter(Boolean).join(' '),
+        'mc:Ignorable': [this.insets && 'wci', this.centeredLabels && 'wcl', this.topLeading && 'wsh'].filter(Boolean).join(' '),
+        'mc:PreserveAttributes': [this.insets && 'wci:insets', this.centeredLabels && 'wcl:leading', this.topLeading && 'wsh:authoredTop'].filter(Boolean).join(' '),
       });
     }
     return result;

@@ -74,7 +74,10 @@ function tryRestoreStandalonePictureLines(Core: typeof HwpDocument, document: Hw
       const paragraphs = elementRanges(xml, 'hp:p');
       for (let paragraph = paragraphs.length - 1; paragraph >= 0; paragraph--) {
         const range = paragraphs[paragraph];
-        if (range.inner.includes('<hp:linesegarray')) continue;
+        // A picture in a cell or a running header belongs to that control.
+        // Querying the outer table as a picture would abort every repair.
+        if (!range.inner.includes('<hp:pic ') ||
+            /<hp:(?:linesegarray|secPr|ctrl|tbl|container|rect|equation|caption|lineBreak)\b/.test(range.inner)) continue;
         const pictures = elementRanges(range.inner, 'hp:pic');
         if (pictures.length !== 1) continue;
         const asset = /<hc:img\b[^>]*\bbinaryItemIDRef="([^"]+)"/.exec(pictures[0].inner)?.[1];
@@ -124,7 +127,16 @@ function tryRestoreStandalonePictureLines(Core: typeof HwpDocument, document: Hw
         }
       }
       const ink = (doc: HwpDocument) => nativeBodyRuns(doc, page).filter(run => run.text.trim());
-      if (!same(ink(previous), ink(candidate)) || !same(nativePaintedControls(previous, page), controls)) return document;
+      const prior = ink(previous), current = ink(candidate);
+      if (!same(nativePaintedControls(previous, page), controls) || prior.length !== current.length) return document;
+      if (!same(prior, current)) {
+        // With an explicit object line the viewer rounds the percentage
+        // pitch in HWP units, then reports y in tenths of a pixel. Accept
+        // just one such step on the repaired sheet. Every glyph, line,
+        // width, owner, other control and unaffected sheet must still match.
+        if (!expected || prior.some((run, i) => !Number.isFinite(current[i].y) ||
+            Math.abs(current[i].y - run.y) > .10001 || !same(run, { ...current[i], y: run.y }))) return document;
+      }
     }
     result = undefined;
     return candidate;

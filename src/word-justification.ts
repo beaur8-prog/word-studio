@@ -85,15 +85,45 @@ export function wordJustification(p: HTMLElement, css: CSSStyleDeclaration) {
         style.fontStyle !== 'normal' && !(fallback && style.fontStyle === 'italic' && wordFallbackLineHeight(style, 'Ag', true)) ||
         style.transform !== 'none' || style.verticalAlign !== 'baseline') return null;
   }
+  return measureSpaces(css, text, us);
+}
+
+export function measureSpaces(css: CSSStyleDeclaration, text: string, hyphenate = false) {
   const canvas = document.createElement('canvas').getContext('2d');
   if (!canvas) return null;
   canvas.font = css.fontSize + ' ' + css.fontFamily;
   canvas.fontKerning = 'none';
-  return { space: canvas.measureText(' ').width, hyphen: us ? canvas.measureText('-').width : undefined,
+  return { space: canvas.measureText(' ').width, hyphen: hyphenate ? canvas.measureText('-').width : undefined,
     measure: (start: number, end: number) => canvas.measureText(text.slice(start, end)).width };
 }
 
 export type WordSpaceRun = { from: number; to: number; spacing: number };
+export function applySpaceRuns(p: HTMLElement, runs: WordSpaceRun[], key: 'wordSpaceRun' | 'hwpFlowSpaceRun') {
+  if (!runs.length) return;
+  const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+  const nodes: Text[] = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode as Text);
+  let offset = 0;
+  for (const node of nodes) {
+    const end = offset + node.length;
+    // Work from the right so each remaining offset still addresses the
+    // original text node. Keep the enclosing italic and other source marks.
+    for (let i = runs.length - 1; i >= 0; i--) {
+      const run = runs[i];
+      if (run.from >= end) continue;
+      if (run.to <= offset) break;
+      if (run.to < end) node.splitText(run.to - offset);
+      const target = run.from > offset ? node.splitText(run.from - offset) : node;
+      const span = document.createElement('span');
+      span.dataset[key] = '';
+      span.style.wordSpacing = String(run.spacing) + 'px';
+      target.replaceWith(span);
+      span.append(target);
+    }
+    offset = end;
+  }
+}
+
 export type JustifiedLine = { next: number; hyphen: boolean; spaceRun?: WordSpaceRun };
 
 /** Choose between stretching the current line and shrinking its spaces to

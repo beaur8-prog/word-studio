@@ -119,3 +119,33 @@ test('compact Latin paragraphs use live line evidence without inserting breaks o
     else expect(r.all).toEqual(Array(r.mode === 'split' ? 2 : 1).fill('-1.6px'));
   }
 });
+
+test('a measured one-line title restores its original tracking only for the same visible runs', async ({ page }) => {
+  await page.goto('/');
+  const rows = await page.evaluate(async () => {
+    const { hwpWrapFingerprint } = await import('/src/hwp-text-advances.ts');
+    const { fitHeadingTracking, restoreCondensedLines } = await import('/src/hwp/condensed-lines.ts');
+    const { parseFlowLine } = await import('/src/hwp-flow-line.ts');
+    const text = 'Briefing notes for the meeting';
+    const line = [0, 0, 1600, 1600, 1360, 960, 0, 42000, 393216];
+    const record = [42000, 60000, 2, 0, 2, text.length, 0, [hwpWrapFingerprint(text), [], [line]], [0,0,0,0,0,0,160]];
+    return ['title', 'edited', 'tracking', 'alignment', 'large', 'tabs'].map((mode) => {
+      const story = document.createElement('div');
+      story.innerHTML = '<p style="text-align:center"><span style="font-size:16pt">' + text + '</span></p>';
+      const p = story.querySelector('p')!, span = story.querySelector('span')!;
+      p.dataset.hwpFlowLine = JSON.stringify(record);
+      const projected = fitHeadingTracking(p, [span], mode === 'large' ? 4.2 : 2.47, true);
+      const delta = parseFlowLine(p.dataset.hwpFlowLine)?.[9]?.[0];
+      if (mode === 'edited') span.textContent = text.replace('notes','items');
+      if (mode === 'tracking') span.style.letterSpacing = '1.9pt';
+      if (mode === 'alignment') p.style.textAlign = 'left';
+      if (mode === 'tabs') span.textContent = text.replace(' ', '\t');
+      restoreCondensedLines(story);
+      return { projected, delta, twips: Math.round((parseFloat(span.style.letterSpacing) || 0) *
+        (span.style.letterSpacing.endsWith('pt') ? 20 : 15)) };
+    });
+  });
+  expect(rows.map(x => x.projected)).toEqual([true, true, true, true, false, true]);
+  expect(rows[0].delta).toBe(37);
+  expect(rows.map(x => x.twips)).toEqual([0, 37, 38, 37, 0, 37]);
+});

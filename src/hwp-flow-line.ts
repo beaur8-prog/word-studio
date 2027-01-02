@@ -27,6 +27,9 @@ export type FlowLine = [
   tracking?: [twips: number, runKey: string],
 ];
 export const flowLineAttribute = 'data-hwp-flow-line';
+// HWP records a footnote reference as one eight-unit inline control.
+// Only its position is relevant to the body. Never encode the note text.
+export const flowFootnote = '\ufffc'.repeat(8);
 export function parseFlowLine(raw: unknown): FlowLine | undefined {
   if (typeof raw !== 'string' || raw.length > 8192 || !/^\[[0-9a-f"\[\],-]+\]$/.test(raw)) return;
   try {
@@ -38,8 +41,9 @@ export function parseFlowLine(raw: unknown): FlowLine | undefined {
       (!Array.isArray(delta) ||
         delta.length !== 2 ||
         !Number.isSafeInteger(delta[0]) ||
-        delta[0] < 1 ||
-        delta[0] > 24 ||
+        delta[0] === 0 ||
+        delta[0] < -8 ||
+        delta[0] > 60 ||
         typeof delta[1] !== 'string' ||
         !/^[a-f0-9]{16}$/.test(delta[1]))
     )
@@ -63,7 +67,7 @@ export function parseFlowLine(raw: unknown): FlowLine | undefined {
       width > 400000 ||
       height < 1 ||
       height > 400000 ||
-      pages < 2 ||
+      pages < 1 ||
       pages > 10000 ||
       s < 0 ||
       s > 4095 ||
@@ -75,6 +79,7 @@ export function parseFlowLine(raw: unknown): FlowLine | undefined {
       hard > 1 ||
       !validParagraphLines(metrics) ||
       metrics[2].length > 128 ||
+      (delta?.[0] > 24 && (metrics[2].length !== 1 || metrics[1].length !== 0)) ||
       metrics[2].some(
         (l) => l[0] > n + 7 * metrics[1].length || l[2] > height || l[1] > height + 750 || l[7] > width + 750,
       )
@@ -163,23 +168,28 @@ export function terminalGuide(prev?: Element | null, next?: Element | null) {
 export function measuredCut(value: unknown) {
   return typeof value === 'string' && /^[0-9a-f]{16}$/.test(value) ? value : undefined;
 }
-export function captureFlowLines(root: HTMLElement, soft?: string[]) {
+export function captureFlowLines(root: HTMLElement, soft?: string[],
+    projectList?: (element: HTMLElement, line: FlowLine, text: string) => void) {
   if (!root.hasAttribute(flowLineAttribute) && !root.querySelector('[' + flowLineAttribute + ']')) return;
   const samples: FlowLine[] = [];
   let total = 0;
   for (const p of root.querySelectorAll<HTMLElement>('[' + flowLineAttribute + ']')) {
     if (
       p.closest('table,[data-column-count],[data-document-textbox],[data-document-note]') ||
-      p.querySelector('img,svg,[data-note-reference],[data-word-deletion]')
+      p.querySelector('img,svg,[data-word-deletion]')
     )
       continue;
     const raw = p.getAttribute(flowLineAttribute);
     const proof = parseFlowLine(raw);
     if (!proof) continue;
     let value = p;
-    if (p.querySelector('br')) {
+    const note = p.querySelector('[data-note-reference]');
+    if (note && (note.getAttribute('data-note-kind') !== 'footnote' || proof[7][1].length ||
+        p.querySelectorAll('[data-note-reference]').length !== 1)) continue;
+    if (note || p.querySelector('br')) {
       value = p.cloneNode(true) as HTMLElement;
       for (const line of value.querySelectorAll('br')) line.replaceWith('\n');
+      value.querySelector('[data-note-reference]')?.replaceWith(flowFootnote);
     }
     const text = (value.textContent ?? '').replace(/[\u00a0\u2007]/g, ' ');
     if (!proof[7][1].length && (text.length !== proof[5] || hwpWrapFingerprint(text) !== proof[7][0])) continue;
@@ -200,6 +210,7 @@ export function captureFlowLines(root: HTMLElement, soft?: string[]) {
       }
     }
     if ((total += raw!.length) > 4 * 1024 * 1024) break;
+    if (p.parentElement?.tagName === 'LI') projectList?.(p,proof,text);
     samples.push(proof);
   }
   return samples.length ? samples : undefined;

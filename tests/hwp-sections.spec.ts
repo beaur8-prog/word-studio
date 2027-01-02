@@ -150,3 +150,31 @@ test('HWP conversion uses the same section margins before preview, after preview
   expect(stages.column).toBe('columnGroup');
   expect(stages.child).toBe('paragraph');
 });
+test('an empty final paragraph with its own break occupies one sheet before a section change', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { HwpReaderSession } = await import('/src/hwp/reader.ts');
+    const { defaultPage } = await import('/src/types.ts');
+    const { default: init, HwpDocument } = await import('/node_modules/@rhwp/core/rhwp.js');
+    await init({ module_or_path: new URL('/node_modules/@rhwp/core/rhwp_bg.wasm', location.origin) });
+    const first = { ...defaultPage, pageNumbers: false };
+    const section = JSON.stringify({...first, orientation: 'landscape'}).replaceAll('"', '&quot;');
+    const data = [];
+    const session = new HwpReaderSession();
+    try {
+      for (const format of ['hwpx','hwp']) for (const hard of [true, false]) {
+        const html = '<p>FIRST</p>' + (hard ? '<div data-page-break="true"></div>' : '') +
+          '<p></p><div data-section-page="' + section + '"></div><p>LAST</p>';
+        const saved = await session.export(html, first, format);
+        const d = new HwpDocument(saved.bytes);
+        try {
+          data.push(Array.from({ length:d.pageCount() },(_,i) => JSON.parse(d.getPageTextLayout(i)).runs
+            .filter(r => !r.headerFooter && r.paraIdx < 1000).map(r=>r.text).join('').trim()));
+        } finally { d.free(); }
+      }
+    } finally { session.close(); }
+    return data;
+  });
+  const withBreak = ['FIRST', '', 'LAST'], plain = ['FIRST', 'LAST'];
+  expect(result).toEqual([withBreak, plain, withBreak, plain]);
+});

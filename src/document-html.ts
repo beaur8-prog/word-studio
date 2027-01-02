@@ -7,6 +7,7 @@ import { hwpInlineTableBottomAttribute, hwpInlineTableTopAttribute } from './tab
 import { hwpRelatedTableLayoutAttribute } from './hwp-related-table-layout';
 import { hwpNestedTableLayoutAttribute } from './hwp-nested-table-layout';
 import { hwpIntactRowAttribute } from './hwp-intact-row';
+import { hwpCellInsetsAttribute } from './hwp-cell-insets';
 import { hwpCenteredCellLabelsAttribute } from './hwp-centered-cell-labels';
 import { hwpCellRasterFillAttribute, parseHwpCellRasterFill } from './hwp-cell-raster-fill';
 import { hwpBoxedDigitAttribute } from './hwp-boxed-digit';
@@ -116,8 +117,8 @@ export function sanitizeImportedHtml(source: string): {
       "data-word-paragraph-bottom-border", "data-paragraph-border-box", wordReflectionAttribute, wordParagraphReflectionAttribute,
       "data-word-table-layout", "data-word-table-width-auto", "data-word-cell-width-auto", "data-word-no-wrap-dxa", "data-cell-tl2br", "data-cell-tr2bl", "data-word-compound-top", "data-word-compound-right", "data-word-compound-bottom", "data-word-compound-left", "data-word-text-alignment",
       "data-exact-line-height",
-      "data-hwp-cell-line", "data-hwp-fit-line", "data-hwp-fit-table", hwpCenteredCellLabelsAttribute, hwpCellRasterFillAttribute, hwpSourceSpacesAttribute, hwpSourceWrapAttribute,
-      "data-hwp-flow-line", "data-hwp-flow-grid", "data-hwp-column-lines", "data-hwp-body-line", "data-hwp-inline-table-spaces", "data-hwp-grid-row", "data-hwp-row-continued", "data-hwp-split-row-minimum", "data-hwp-row-reserve", "data-hwp-row-intact", hwpIntactRowAttribute, "data-hwp-kept-table-page", "data-hwp-table-continuation", hwpInlineTableTopAttribute, hwpInlineTableBottomAttribute, measuredGridAttribute, hwpNativeGridAttribute, hwpLatinFontAttribute, hwpSourceTrackingAttribute, hwpWordSpaceAttribute,
+      "data-hwp-cell-line", "data-hwp-fit-line", "data-hwp-fit-table", hwpCellInsetsAttribute, hwpCenteredCellLabelsAttribute, hwpCellRasterFillAttribute, hwpSourceSpacesAttribute, hwpSourceWrapAttribute,
+      "data-hwp-flow-line", "data-hwp-bullet-gap", "data-hwp-flow-grid", "data-hwp-column-lines", "data-hwp-body-line", "data-hwp-inline-table-spaces", "data-hwp-grid-row", "data-hwp-row-continued", "data-hwp-split-row-minimum", "data-hwp-row-reserve", "data-hwp-row-intact", hwpIntactRowAttribute, "data-hwp-kept-table-page", "data-hwp-table-continuation", hwpInlineTableTopAttribute, hwpInlineTableBottomAttribute, measuredGridAttribute, hwpNativeGridAttribute, hwpLatinFontAttribute, hwpSourceTrackingAttribute, hwpWordSpaceAttribute,
       "data-word-row-rule", "data-word-row-split",
       "data-row-split", "data-cell-split",
       "data-word-overlap", hwpBoxedDigitAttribute,

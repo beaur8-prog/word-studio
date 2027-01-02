@@ -27,6 +27,9 @@ const setup = (async () => {
     ...load(path.join(path.dirname(sourceFile), 'header-stories.ts')),
     ...load(path.join(path.dirname(sourceFile), 'table-position.ts')),
     ...load(path.join(path.dirname(sourceFile), 'export-grid-rows.ts')),
+    ...load(path.join(path.dirname(sourceFile), 'native-flow-grid.ts')),
+    ...load(path.join(path.dirname(sourceFile), 'native-flow-lines.ts')),
+    ...load(path.join(path.dirname(sourceFile), '../hwp-flow-grid.ts')),
     ...load(path.join(path.dirname(sourceFile), 'source-table-continuation.ts')),
     ...load(path.join(path.dirname(sourceFile), 'script-fonts.ts')),
     ...load(path.join(path.dirname(sourceFile), '../hwp-text-advances.ts')) };
@@ -494,7 +497,7 @@ test('authored cell breaks and an intact nested peer require their original meas
   second.w += 10;
   assert.equal(sourceInlinePeerInMiddleFragment(peer, address, middle), false);
 });
-+test('natural HWP page endings use the stored text box only at a proven adjacent boundary', async () => {
+test('HWP page endings use the stored text box only at a proven adjacent boundary', async () => {
   const { sourceTerminalTextAtLineTop } = await setup;
   const positions = new Map([
     ['page:0:3', 0], ['page:0:4', 0], ['page:0:5', 1],
@@ -522,6 +525,20 @@ test('authored cell breaks and an intact nested peer require their original meas
   assert.equal(top(), false);
   line.verticalPosition -= 2;
   model.getParaPropertiesAt = () => JSON.stringify({ pageBreakBefore: true });
+  assert.equal(top(), false);
+  const start = { ...line, verticalPosition: 0 };
+  const getMetrics = model.getParagraphLineMetrics;
+  model.getParagraphLineMetrics = (s, p) => p === 5
+    ? JSON.stringify({ stored: true, controlCount: 0, lines: [start] }) : getMetrics(s, p);
+  assert.equal(top(), true);
+  positions.set('top:0:4', 583.44);
+  assert.equal(top(), false);
+  positions.set('top:0:3', 556.5);
+  assert.equal(top(), true);
+  positions.set('top:0:3', 556.65);
+  assert.equal(top(), false);
+  positions.set('top:0:4', 583.7);
+  start.verticalPosition = 25;
   assert.equal(top(), false);
 });
 
@@ -1111,6 +1128,12 @@ test('large native exports retain tables and exact paragraph boundaries', async 
     assert.deepEqual(actual, expected);
     const sharedPage = inventory(serializeHwp(HwpDocument, padded(first) + padded(second), withoutFurniture, format).bytes);
     assert.deepEqual(sharedPage, inventory(serializeHwp(HwpDocument, first + second, withoutFurniture, format).bytes));
+    // Discard only the redundant measurements from the paste copy.
+    // The table alone exceeds the limit, including a merged cell.
+    const measured = small.replace('<table>',
+      `<table title="${'한'.repeat(658000)}" data-hwp-flow-grid="${'A'.repeat(34000)}">`);
+    assert.ok(Buffer.byteLength(measured) > 2000000);
+    assert.deepEqual(inventory(serializeHwp(HwpDocument, measured, withoutFurniture, format).bytes), expected);
     const indivisible = `<p title="${padding.repeat(2)}">한 문단</p>`;
     assert.throws(() => serializeHwp(HwpDocument, indivisible, withoutFurniture, format), /문서 구조 보존 한도/);
   }
@@ -1774,4 +1797,233 @@ test('an interior merged border and its photo survive native width inference on 
       }
     } finally { restored.free(); }
   } finally { original.free(); }
+});
+
+test('a change of emphasis inside a styled run keeps every character width on both saves', async () => {
+  const { HwpDocument, serializeHwp } = await setup;
+  const html = '<p><span style="--word-character-scale:95;color:#123456">' +
+    '<strong>중요</strong>일반<em>강조</em></span><span style="color:#456789">끝</span></p>';
+  for (const format of ['hwpx', 'hwp']) {
+    let { bytes, warnings } = serializeHwp(HwpDocument, html, { ...paper, header:'', footer:'' }, format);
+    assert.deepEqual(warnings, []);
+    for (let save = 0; save < 2; save++) {
+      const doc = new HwpDocument(bytes);
+      try {
+        assert.equal(doc.getTextRange(0, 0, 0, 0xffffffff), '중요일반강조끝');
+        for (let offset = 0; offset < 7; offset++) {
+          const ch = JSON.parse(doc.getCharPropertiesAt(0, 0, offset));
+          assert.deepEqual(ch.ratios, Array(7).fill(offset < 6 ? 95 : 100));
+          assert.equal(ch.textColor.toLowerCase(), offset < 6 ? '#123456' : '#456789');
+          assert.equal(ch.bold, offset < 2);
+          assert.equal(ch.italic, offset === 4 || offset === 5);
+        }
+        if (!save) bytes = format === 'hwp' ? doc.exportHwp() : doc.exportHwpx();
+      } finally { doc.free(); }
+    }
+  }
+});
+
+test('leading spaces retain their own character width across a script change', async () => {
+  const { HwpDocument, serializeHwp } = await setup;
+  const html = '<p><span style="color:#123456;--word-character-scale:95">   </span>' +
+    '<span style="color:#123456;--word-character-scale:87">abc</span>' +
+    '<span style="color:#456789">한글</span></p>';
+  for (const format of ['hwpx', 'hwp']) {
+    let { bytes, warnings } = serializeHwp(HwpDocument, html, { ...paper, header: '', footer: '' }, format);
+    assert.deepEqual(warnings, []);
+    for (let pass = 0; pass < 2; pass++) {
+      const doc = new HwpDocument(bytes);
+      try {
+        assert.equal(doc.getTextRange(0, 0, 0, 0xffffffff), '   abc한글');
+        for (const offset of [0, 2, 3, 5, 6]) {
+          const ch = JSON.parse(doc.getCharPropertiesAt(0, 0, offset));
+          assert.deepEqual(ch.ratios, Array(7).fill(offset < 3 ? 95 : offset < 6 ? 87 : 100));
+          assert.equal(ch.textColor.toLowerCase(), offset < 6 ? '#123456' : '#456789');
+        }
+        if (!pass) bytes = format === 'hwp' ? doc.exportHwp() : doc.exportHwpx();
+      } finally { doc.free(); }
+    }
+  }
+});
+// Use the existing two-column fixture only as a package and style
+// template. All changes and readbacks are in memory.
+async function editableGridFixture() {
+  const { HwpDocument } = await setup;
+  const { strFromU8, strToU8, zipSync, unzipSync } = require('fflate');
+  const template = new HwpDocument(await fs.readFile(path.join(__dirname, 'fixtures/hwp/landscape-pagination.hwp')));
+  const files = unzipSync(template.exportHwpx());
+  template.free();
+  const section = 'Contents/section0.xml', raw = strFromU8(files[section]);
+  const grid = raw.match(/<hp:tbl\b[\s\S]*?<\/hp:tbl>/)[0];
+  const short = (grid.slice(0, grid.indexOf('</hp:tr>')) + '</hp:tr></hp:tbl>')
+    .replace('rowCnt="25"', 'rowCnt="1"').replace('width="70000"', 'width="38000"')
+    .replaceAll('width="35000"', 'width="19000"').replaceAll('horzsize="34718"', 'horzsize="18718"')
+    .replace('height="156000"', 'height="3000"').replace('treatAsChar="0"', 'treatAsChar="1"')
+    .replace('horzRelTo="COLUMN"', 'horzRelTo="PARA"');
+  const para = (content, height = 1000, y = 1600, hard = 0) =>
+    '<hp:p id="101" paraPrIDRef="0" styleIDRef="0" pageBreak="' + hard +
+    '" columnBreak="0" merged="0"><hp:run charPrIDRef="0">' + content + '</hp:run>' +
+    '<hp:linesegarray><hp:lineseg textpos="0" vertpos="' + y + '" vertsize="' + height +
+    '" textheight="' + height + '" baseline="' + Math.round(.85 * height) +
+    '" spacing="600" horzpos="0" horzsize="72186" flags="393216"/></hp:linesegarray></hp:p>';
+  const make = content => new HwpDocument(zipSync({
+    ...files, [section]: strToU8(raw.replace(grid, '').replace('</hs:sec>', content + '</hs:sec>')),
+  }, { level: 1 }));
+  return { make, para, grid, short };
+}
+
+test('editable inline tables rejoin blank neighbours but reject text, length, break and cell edits', async () => {
+  const { HwpDocument, readFlowGrids, restoreFlowGrids, parseFlowGrid, packFlowGrid } = await setup;
+  const { make, para, short } = await editableGridFixture();
+  const source = make(para('<hp:t>   </hp:t>' + short + '<hp:t>  </hp:t>', 3566));
+  const raw = readFlowGrids(source)(0, 1, 0, 0, true);
+  source.free();
+  const grid = parseFlowGrid(raw);
+  assert.deepEqual(grid?.[7]?.[15], [3, 2]);
+  const html = '<table data-hwp-inline-table-top="0" data-hwp-flow-grid="' + raw + '"></table>';
+  grid[7][15][0] = 0;
+  assert.equal(packFlowGrid(grid), undefined);
+  for (const format of ['hwp', 'hwpx']) {
+    for (const [left, right, content, hard, ok] of [
+      ['   ', '  ', short, 0, true], ['  x', '  ', short, 0, false],
+      ['   ', ' ', short, 0, false], ['   ', '  ', short, 1, false],
+      ['   ', '  ', short.replace('COLUMN-', 'EDIT-'), 0, false],
+    ]) {
+      const current = make(para('<hp:t>' + left + '</hp:t>') + para(content, 3566, 0, hard) +
+        para('<hp:t>' + right + '</hp:t>'));
+      const next = restoreFlowGrids(HwpDocument, current, html, format, { scope: 'single' });
+      try {
+        assert.equal(current !== next, ok, format + ' ' + JSON.stringify([left, right, hard]));
+        if (!ok) continue;
+        const saved = new HwpDocument(format === 'hwp' ? next.exportHwp() : next.exportHwpx());
+        try {
+          assert.equal(saved.getParagraphCount(0), 2);
+          assert.equal(saved.getTextRange(0, 1, 0, 0xffffffff), left + right);
+          assert.equal(JSON.parse(saved.getParagraphLineMetrics(0, 1, '[]')).controlCount, 1);
+          assert.equal(JSON.parse(saved.getTableDimensions(0, 1, 0)).cellCount, 2);
+        } finally { saved.free(); }
+      } finally {
+        if (next !== current) next.free();
+        current.free();
+      }
+    }
+  }
+});
+
+test('crossing horizontal merges keep their individual widths after both native saves', async () => {
+  const { HwpDocument, serializeHwp } = await setup;
+  const cell = (widths, label) => '<td' + (widths.length > 1 ? ' colspan="' + widths.length + '"' : '') +
+    ' colwidth="' + widths.join(',') + '" style="width:' + widths.reduce((a, b) => a + b) + 'px"><p>' + label + '</p></td>';
+  const rows = '<table style="width:256px"><tr>' + cell([90, 24], 'A') + cell([42, 100], 'B') +
+    '</tr><tr>' + cell([90], 'C') + cell([24, 42], 'D') + cell([100], 'E') + '</tr></table>';
+  for (const format of ['hwpx', 'hwp']) {
+    const { bytes } = serializeHwp(HwpDocument, rows, { ...paper, header: '', footer: '' }, format);
+    const doc = new HwpDocument(bytes);
+    try {
+      const table = JSON.parse(doc.getControls()).find(c => c.list === 0 && c.ctrlId === 'tbl');
+      const cells = JSON.parse(doc.getTableCellBboxes(0, table.para, table.controlIndex));
+      assert.deepEqual(cells.map(c => Math.round(c.w)), [114, 142, 90, 66, 100]);
+      assert.equal(doc.pageCount(), 1);
+    } finally { doc.free(); }
+  }
+});
+
+test('restore a repeated heading and paragraph spacing together only after every body line survives', async () => {
+  const { HwpDocument, readFlowGrids, readFlowLines, restoreGridsWithParagraphs } = await setup;
+  const { make, para, grid } = await editableGridFixture();
+  const compact = grid.replace('height="156000"', 'height="99000"')
+    .replaceAll('height="6750"', 'height="4000"').replaceAll('height="6000"', 'height="4000"')
+    .replace('repeatHeader="1"', 'repeatHeader="0"');
+  // The pasted grid takes one fewer page and the body two more. Neither
+  // the taller grid nor the original line pitches alone recover the sheet count.
+  const label = i => 'Independent line ' + i;
+  const content = (table, height) => para(table) + Array.from({ length: 26 }, (_, i) =>
+    para('<hp:t>' + label(i) + '</hp:t>', height,
+      (i % Math.floor(47528 / (height + 600))) * (height + 600), +(i === 0))).join('');
+  const source = make(content(grid, 1000));
+  const raw = readFlowGrids(source)(0, 1, 0);
+  const html = '<table data-export-flow-grid="true" data-hwp-flow-grid="' + raw + '"></table>';
+  const reader = readFlowLines(source);
+  const samples = Array.from({ length: 26 }, (_, i) =>
+    JSON.parse(reader(0, i + 2).split('"')[1].replaceAll('&quot;', '"')));
+  assert.equal(source.pageCount(), 5);
+  source.free();
+  for (const format of ['hwp', 'hwpx']) {
+    for (const [table, changed] of [[compact, false], [compact.replace('COLUMN-1', 'EDITED-1'), true]]) {
+      const pasted = make(content(table, 3600));
+      assert.equal(pasted.pageCount(), 6);
+      const next = restoreGridsWithParagraphs(HwpDocument, pasted, html, samples, format);
+      try {
+        assert.equal(next === pasted, changed);
+        if (changed) continue;
+        const actual = new HwpDocument(format === 'hwp' ? next.exportHwp() : next.exportHwpx());
+        try {
+          assert.equal(actual.pageCount(), 5);
+          assert.equal(JSON.parse(actual.getTableProperties(0, 1, 0)).repeatHeader, true);
+          const headers = JSON.parse(actual.getTableCellBboxes(0, 1, 0)).filter(cell => cell.row === 0);
+          assert.deepEqual(headers.map(c => c.pageIndex).sort(), [0,0,1,1,2,2,3,3]);
+          for (let i = 0; i < 26; i++) assert.equal(actual.getTextRange(0, i + 2, 0, 0xffffffff), label(i));
+        } finally { actual.free(); }
+      } finally {
+        if (next !== pasted) next.free();
+        pasted.free();
+      }
+    }
+  }
+});
+
+test('Word header struts and live page fields keep automatic and physical line pitches independently', async () => {
+  const { HwpDocument, serializeHwp } = await setup;
+  const headerHtml = '<p data-word-line-rule="auto" style="line-height:1"></p>' +
+    '<p data-word-line-rule="auto" style="line-height:1.125;text-align:right">Page <span data-page-number="PAGE">1</span></p>';
+  const footerHtml = '<p data-word-line-rule="exact" style="line-height:12pt">One</p>' +
+    '<p data-word-line-rule="exact" style="line-height:16px">Two</p>';
+  for (const format of ['hwpx', 'hwp']) {
+    const out = serializeHwp(HwpDocument, '<p>Text</p>', { ...paper, headerHtml, footerHtml }, format);
+    const doc = new HwpDocument(out.bytes);
+    try {
+      const zip = await JSZip.loadAsync(doc.exportHwpx());
+      const xml = await zip.file('Contents/section0.xml').async('string');
+      const header = await zip.file('Contents/header.xml').async('string');
+      const shapes = new Map([...header.matchAll(/<hh:paraPr\b[^>]* id="(\d+)"[^>]*>[\s\S]*?<\/hh:paraPr>/g)]
+        .map(([definition, id]) => [id, definition]));
+      const pitch = story => [...story.matchAll(/<hp:p\b[^>]* paraPrIDRef="(\d+)"/g)].map(([, id]) => {
+        const definition = shapes.get(id);
+        return [...definition.matchAll(/<hh:lineSpacing type="(\w+)" value="(\d+)"/g)].at(-1).slice(1);
+      });
+      const story = xml.match(/<hp:header\b[\s\S]*?<\/hp:header>/)[0];
+      assert.match(story, /numType="PAGE"/);
+      assert.deepEqual(pitch(story), [['PERCENT', '100'], ['PERCENT', '113']], format);
+      assert.deepEqual(pitch(xml.match(/<hp:footer\b[\s\S]*?<\/hp:footer>/)[0]), [['FIXED', '1200'], ['FIXED', '1200']], format);
+    } finally { doc.free(); }
+  }
+});
+
+test('a word-break marker cannot inflate a blank nested row or consume a real space', async () => {
+  const { HwpDocument, serializeHwp } = await setup;
+  const marker = '\u2060';
+  const cell = value => '<td colwidth="64" style="vertical-align:middle;padding:0px;width:64px;height:5px">' +
+    '<p style="text-align:center;line-height:160%;font-size:2pt;margin:0;word-break:keep-all">' +
+    '<span style="font-size:2pt;font-family:Arial">' + value + '</span></p></td>';
+  const grid = '<table><tbody><tr>' + cell(marker) + cell(marker) + '</tr><tr>' +
+    cell(' ' + marker) + cell('A') + '</tr></tbody></table>';
+  const html = '<p>Heading</p><table><tbody><tr><td style="padding:0px;width:160px;height:22px">' +
+    grid + '</td></tr></tbody></table>';
+  const plan = { pages: 1, tableLeads: [], continuations: [], pageHeads: [],
+    emptyParagraphs: { text: '\u200b', count: 0, cells: { text: marker, count: 3 } } };
+  for (const format of ['hwpx', 'hwp']) {
+    const out = serializeHwp(HwpDocument, html, { ...paper, header: '', footer: '' }, format, undefined, [], plan);
+    const doc = new HwpDocument(out.bytes);
+    try {
+      const [outer, inside] = JSON.parse(doc.getPageControlLayout(0)).controls.filter(c => c.type === 'table');
+      assert.equal(outer.h, 22);
+      assert.equal(inside.cells.length, 4);
+      assert.ok(Math.abs(inside.cells[0].h - 5) < .1, JSON.stringify(inside.cells[0]));
+      const files = await JSZip.loadAsync(doc.exportHwpx());
+      const xml = await files.file('Contents/section0.xml').async('string');
+      assert.ok(!xml.includes(marker));
+      assert.match(xml, /<hp:t> <\/hp:t>/);
+      assert.match(xml, /<hp:t>A<\/hp:t>/);
+    } finally { doc.free(); }
+  }
 });

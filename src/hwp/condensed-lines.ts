@@ -91,14 +91,59 @@ function read(p: HTMLElement, proof = parseFlowLine(p.dataset.hwpFlowLine)) {
   return { proof, text };
 }
 
+/** Save the extra advance used by a fallback face on a centred title.
+ * The live text, span widths and original one-line measure must all match.
+ * Otherwise the projected tracking is an ordinary edit. */
+export function fitHeadingTracking(p: HTMLElement, spans: HTMLElement[], gap: number, tight: boolean) {
+  const record = read(p);
+  if (!record || record.proof[9] || record.proof[7][2].length !== 1 ||
+      p.style.textAlign !== 'center' || p.closest('td,th') || p.querySelector('br,img,svg,a,sub,sup')) return false;
+  const runs = slots(p);
+  if (!runs || runs.length !== spans.length || runs.some((item, i) => item.span !== spans[i])) return false;
+  const delta = tight ? Math.floor(gap * 15 + .001) : Math.round(gap * 15);
+  if (!(delta > 0) || runs.some(item => item.twips < 0 || item.twips + delta > 240)) return false;
+  record.proof[9] = [delta, signature(runs, delta)];
+  const raw = JSON.stringify(record.proof);
+  if (!parseFlowLine(raw)) return false;
+  p.dataset.hwpFlowLine = raw;
+  for (const item of runs) item.span.style.letterSpacing = (item.twips + delta) / 15 + 'px';
+  return true;
+}
+
 export function restoreCondensedLines(root: HTMLElement) {
   for (const p of root.querySelectorAll<HTMLElement>('p[data-hwp-flow-line]')) {
     const proof = parseFlowLine(p.dataset.hwpFlowLine);
     const right = proof?.[9];
     if (!right || !read(p, proof)) continue;
+    if (proof[7][2].length === 1 && (p.style.textAlign !== 'center' || p.closest('td,th') ||
+        p.querySelector('br,img,svg,a,sub,sup'))) continue;
     const runs = slots(p);
     if (!runs || signature(runs) !== right[1]) continue;
     for (const k of runs) k.span.style.letterSpacing = (k.twips - right[0]) / 15 + 'px';
+  }
+}
+
+// Some Word faces become slightly wider after moving a measured
+// paragraph through native line records. Only tighten a complete, simple
+// Latin story with unchanged advances and a known usable width.
+export function markExpandedLines(root: HTMLElement) {
+  let budget = 24000;
+  for (const p of root.querySelectorAll<HTMLElement>(':scope > p[data-hwp-flow-line]:not([data-hwp-source-wrap],[data-hwp-fit-line])')) {
+    if (budget <= 0) break;
+    if (p.style.textAlign !== 'justify' || !p.style.lineHeight.endsWith('px') ||
+        p.querySelector('br,a,sub,sup,img,svg,[data-hwp-source-tracking],[style*="letter-spacing"]')) continue;
+    const record = read(p);
+    if (!record || record.proof[9] || record.text.length < 70 ||
+        !/\p{Script=Latin}{3}/u.test(record.text) ||
+        /[^\p{Script=Latin}\p{M}\p{Script=Common}\p{N}]/u.test(record.text)) continue;
+    const {proof,text} = record;
+    const [indent,left,right] = proof[8], lines=proof[7][2];
+    if (indent || left < 0 || right < 0 || lines.length < 2 || lines.length > 10 ||
+        lines.some(l=>l[6]!==left || l[7]!==proof[0]-left-right) ||
+        Math.abs((parseFloat(p.style.marginLeft)||0)-left/75)>.1 ||
+        Math.abs((parseFloat(p.style.marginRight)||0)-right/75)>.1) continue;
+    p.dataset.hwpFitLine = [lines[0][7]/75,lines.length,'expanded'].join(' ');
+    budget -= text.length;
   }
 }
 
@@ -111,6 +156,7 @@ export function fitCondensedLines(
   probe: HTMLElement,
   width: number,
   count: number,
+  expanded = false,
 ) {
   if (
     !(count >= 2 && count <= 10 && Number.isInteger(count)) ||
@@ -128,7 +174,7 @@ export function fitCondensedLines(
   const { proof, text } = record,
     lines = proof[7][2];
   if (
-    !src.some((q) => q.twips < 0) ||
+    (!expanded && !src.some((q) => q.twips < 0)) ||
     lines.length !== count ||
     lines[0][0] !== 0 ||
     lines.some(
@@ -144,7 +190,7 @@ export function fitCondensedLines(
     'px';
   for (const el of copy.querySelectorAll<HTMLElement>('span')) el.style.lineHeight = '64px';
   probe.replaceChildren(copy);
-  if (copy.offsetHeight > count * 64 + 10) return;
+  if (!expanded && copy.offsetHeight > count * 64 + 10) return;
   const compact = copy.offsetHeight <= (count - 1) * 64 + 10;
   const nodes: { node: Node; offset: number }[] = [];
   let total = 0;
@@ -163,13 +209,16 @@ export function fitCondensedLines(
     range.setEnd(pos.node, i - pos.offset + 1);
     return range.getBoundingClientRect().top;
   };
-  const cap = Math.min(24, Math.floor(parseFloat(getComputedStyle(copy).fontSize) * 1.6));
+  const em = parseFloat(getComputedStyle(copy).fontSize);
+  const cap = expanded ? Math.min(8,Math.floor(em*.55)) : Math.min(24,Math.floor(em*1.6));
   let best = Infinity,
     delta = 0;
-  for (let step = 0; step <= cap; step++) {
+  for (let i = 0; i <= cap; i++) {
+    const step = expanded ? -i : i;
     for (const k of dst) k.span.style.letterSpacing = (k.twips + step) / 15 + 'px';
     const size = copy.offsetHeight;
-    if (size > count * 64 + 10) break;
+    if (expanded && size > count * 64 + 10) continue;
+    if (size > count * 64 + 10 || expanded && size < count * 64) break;
     if (size < count * 64) continue;
     const y = top(0);
     const number = (offset: number) => Math.round((top(offset) - y) / 64);
@@ -197,7 +246,7 @@ export function fitCondensedLines(
   }
   // When the existing line count already fits, require every cut to
   // match. Otherwise cap deviations around word boundaries.
-  if (!delta || (!compact && best !== 0) || best > (count - 1) * 17) return;
+  if (!delta || ((expanded || !compact) && best !== 0) || best > (count - 1) * 17) return;
   proof[9] = [delta, signature(src, delta)];
   const raw = JSON.stringify(proof);
   if (!parseFlowLine(raw)) return;

@@ -87,3 +87,23 @@ test('paper lettering treats floating decorations as view content and declines c
   expect(result).toEqual({ confirmed: true, pitches: ['30px', '21px'],
     realBreak: false, resized: false, widened: false, edited: false });
 });
+test('a restored inline banner needs a full measured line at the top of one column', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { sourceTightInlinePicture } = await import('/src/hwp/paragraph-layout.ts');
+    const picture = { page: 0, x: 40, y: 52, w: 480, h: 60 };
+    const pageInfo = { marginTop: 40, marginHeader: 12, footerArea: { y: 770 }, columns: [{ x: 40, width: 481 }] };
+    function measured(position = picture, baseline = 30, stored = true) {
+      return sourceTightInlinePicture({
+        getPageInfo: () => JSON.stringify(pageInfo),
+        getPictureProperties: () => JSON.stringify({ treatAsChar: true, textWrap: 'TopAndBottom',
+          restrictInPage: true, width: position.w * 75, height: position.h * 75 }),
+        getParagraphLineMetrics: () => JSON.stringify({ controlCount: 1, stored,
+          lines: [{ textStart: 0, width: position.w, height: 60, textHeight: 60, baseline, verticalPosition: 0, spacing: 8 }] }),
+      }, 0, 2, 0, position);
+    }
+    return [measured(), measured({ ...picture, w: 450 }), measured({ ...picture, y: 59 }),
+      measured(picture, 48), measured(picture, 30, false)];
+  });
+  expect(result).toEqual([true, false, false, false, false]);
+});

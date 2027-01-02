@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { HwpDocument } from '@rhwp/core';
 import { sourceAlignedHeaderEnds, sourceEmptyMergeCuts, sourceStandaloneTail } from '../src/hwp/source-table-continuation';
 
-function fixture() {
+function fixture(cellText = 'first second') {
   const cell = (index: number, row: number, col: number, rowSpan: number) =>
     ({ index, row, col, rowSpan, colSpan: 1, textDirection: 0, diagonalSlash: 0, diagonalBackSlash: 0 });
   const owner = cell(0, 2, 0, 4);
@@ -23,7 +23,7 @@ function fixture() {
   const doc = {
     getCellParagraphCount: () => 1,
     getTextInCellByPath: (_section: number, _paragraph: number, path: string) =>
-      JSON.parse(path)[0].cellIndex ? 'first second' : ownerText,
+      JSON.parse(path)[0].cellIndex ? cellText : ownerText,
     getParagraphLineMetrics: () => JSON.stringify({ stored: true, controlCount: 0,
       lines: [{ textStart: 0 }, { textStart: 6 }] }),
   } as unknown as HwpDocument;
@@ -34,6 +34,18 @@ function fixture() {
 
 test('paired source row cuts are recognized beside an empty merge on three sheets', () => {
   expect(fixture().prove()).toEqual([2, 4]);
+});
+
+test('ink beside a split merge may skip plain spaces but never another line, a control, or ink', () => {
+  function cuts(value: string, start: number) {
+    const { painted, prove } = fixture(value);
+    painted.get('0:0:0:1:0')![0].charStart = start;
+    return prove();
+  }
+  expect(cuts('  one second', 2)).toEqual([2, 4]);
+  expect(cuts('x one second', 2)).toEqual([]);
+  expect(cuts('\t one second', 2)).toEqual([]);
+  expect(cuts('      second', 6)).toEqual([]);
 });
 
 test('extended native row cuts require the complete header at the source body edge', () => {
@@ -93,6 +105,18 @@ test('a long ordinary row is attested while its blank neighbour continues', () =
   const prove = () => sourceEmptyMergeCuts(doc, [0, 0, 0], owner, rows, boxes, body, painted);
 
   expect(prove()).toEqual([2]);
+  // A blank merge may end a little below the adjacent printed row
+  // only when independent neighbours confirm the same physical cuts.
+  const padded = { ...owner, paddingBottom: 375 };
+  const peers = [[rows[0][0], { ...cell(4, 2), col: 2 }], ...rows.slice(1)];
+  const extended = boxes.map(box => box.cellIdx === 1 && box.pageIndex < 3 ? { ...box, h: box.h - 4 } : box);
+  const extra = extended.filter(box => box.cellIdx === 1).map(box => ({ ...box, cellIdx: 4 }));
+  const check = (margin: number, copies = extra) => sourceEmptyMergeCuts(doc, [0, 0, 0],
+    { ...padded, paddingBottom: margin }, peers, [...extended, ...copies], body, painted);
+  expect(check(375)).toEqual([2]);
+  expect(check(225)).toEqual([]);
+  expect(check(375, [])).toEqual([]);
+  expect(check(375, extra.map((box, i) => i === 1 ? { ...box, h: box.h - 2 } : box))).toEqual([]);
   literals[1] = 'A second';
   expect(prove()).toEqual([]);
   literals[1] = '  second';

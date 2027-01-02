@@ -1,4 +1,5 @@
 import { editorPaperRects } from './editor-visible-pages';
+import { editorFlowSpacing, flowHyphen } from './hwp-flow-spacing';
 import { dispatchLayoutDecorations } from './editor-layout-decorations';
 import { editorLayoutResume, editorLayoutSuspended } from './editor-layout-task';
 import { Extension } from '@tiptap/core';
@@ -935,6 +936,7 @@ export const HwpBodyLineMetrics = Extension.create({
     props: { decorations: state => hwpBodyLineMetricsKey.getState(state) },
     view(view) {
       let frame = 0, signature = '', lastDocument = view.state.doc;
+      let flowSpacing = editorFlowSpacing();
       let bodyBreaks = new WeakMap<ModelNode, EditorBodyBreaks>();
       let sourceColumns = new WeakMap<ModelNode, CachedColumn>();
       let columnPitches = new WeakMap<ModelNode, ColumnPitch>();
@@ -966,12 +968,35 @@ export const HwpBodyLineMetrics = Extension.create({
               return br;
             }, { side: -1, key: 'hwp-body-' + offset, hwpBreakOwner: node }));
           };
+          let flowBudget = 48000;
           let papers: DOMRect[] | undefined;
           view.state.doc.descendants((node, pos) => {
             if (node.type.name === 'paragraph' && node.attrs.hwpInlineTableSpaces && /^ +$/.test(node.textContent)) {
               decorations.push(Decoration.node(pos, pos + node.nodeSize, { 'data-hwp-inline-table-spaces-layout': 'true' }));
               values.push(`${pos}:table-spaces`);
               return;
+            }
+            if (node.attrs.hwpFlowLine && node.type.name === 'paragraph' && flowBudget > 0 && node.nodeSize <= 1202) {
+              const p = view.nodeDOM(pos);
+              if (p instanceof HTMLParagraphElement) {
+                flowBudget -= node.nodeSize;
+                const fit = flowSpacing(node, p);
+                if (fit && (!fit.runs || node.content.content.every(child => child.isText))) {
+                  const { mode, runs, hyphens } = fit;
+                  for (const offset of hyphens || []) {
+                    decorations.push(Decoration.widget(pos + 1 + offset, flowHyphen, {
+                      side: -1, key: 'hwp-flow-hyphen-' + offset, hwpBreakOwner: node,
+                    }));
+                  }
+                  for (const run of runs || []) {
+                    decorations.push(Decoration.inline(pos + 1 + run.from, pos + 1 + run.to, {
+                      nodeName: 'span', 'data-hwp-flow-space-run': '', style: `word-spacing:${run.spacing}px`,
+                    }, { hwpBreakOwner: node }));
+                  }
+                  decorations.push(Decoration.node(pos, pos + node.nodeSize, { 'data-hwp-flow-spacing': mode }, { mixedPitchNode: node }));
+                  values.push(pos + ':flow:' + mode + JSON.stringify([runs, hyphens]));
+                }
+              }
             }
             // Nodes without a body policy can include an entire table or
             // section. Avoid serializing those descendants just to reject it.
@@ -1088,6 +1113,7 @@ export const HwpBodyLineMetrics = Extension.create({
         });
       };
       const fontsChanged = () => {
+        flowSpacing = editorFlowSpacing();
         probes.clear(); missingFaces.clear();
         bodyBreaks = new WeakMap(); sourceColumns = new WeakMap(); columnPitches = new WeakMap(); schedule();
       };

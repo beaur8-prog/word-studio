@@ -9,7 +9,7 @@ import { documentMetadata } from './document-history';
 import { wordFontMetricsChanged } from './word-font-fallbacks';
 import { applyFloatingBottomBorder, clearFloatingBottomBorders, floatingBottomBorderDimensions, floatingBottomBorderPaint, wordBottomBorderEnd } from './word-paragraph-border-layout';
 import { measuredBodySpaceAdjustment } from './word-line-metrics';
-import { justifiedLine, wordJustification, type WordSpaceRun } from './word-justification';
+import { applySpaceRuns, justifiedLine, wordJustification, type WordSpaceRun } from './word-justification';
 import { isOrdinaryWordBodyParagraph } from './word-trailing-spaces';
 import { tableAnchor } from './table-anchor-data';
 import { Extension } from "@tiptap/core";
@@ -297,29 +297,7 @@ function clearWordSpacing(root: HTMLElement) {
 
 function applyWordSpacing(p: HTMLElement, runs: WordSpaceRun[]) {
   p.dataset.wordSpacingFit = 'true';
-  if (!runs.length) return;
-  const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
-  const nodes: Text[] = [];
-  while (walker.nextNode()) nodes.push(walker.currentNode as Text);
-  let offset = 0;
-  for (const node of nodes) {
-    const end = offset + node.length;
-    // Work from the right so each remaining offset still addresses the
-    // original text node. Keep the enclosing italic and other source marks.
-    for (let i = runs.length - 1; i >= 0; i--) {
-      const run = runs[i];
-      if (run.from >= end) continue;
-      if (run.to <= offset) break;
-      if (run.to < end) node.splitText(run.to - offset);
-      const target = run.from > offset ? node.splitText(run.from - offset) : node;
-      const span = document.createElement('span');
-      span.dataset.wordSpaceRun = '';
-      span.style.wordSpacing = String(run.spacing) + 'px';
-      target.replaceWith(span);
-      span.append(target);
-    }
-    offset = end;
-  }
+  applySpaceRuns(p, runs, 'wordSpaceRun');
 }
 
 // A single interval beside an image and a full-width line use the same
@@ -557,6 +535,24 @@ function imagePosition(
     horizontal.offset === 0 && vertical.offset === 0 && !Object.values(g.margins || {}).some(n => n) &&
     Math.abs(paper.width - sheet.clientWidth) <= 1 && Math.abs(paper.height - ph) <= 1 &&
     Math.abs(paper.width - width) <= 1 && Math.abs(paper.height - height) <= 1);
+  // A page-relative picture can fill a measured HWP row. If the row is
+  // already tall enough, wrapping its own empty anchor around it creates
+  // a second spacer and even clears text in neighboring cells.
+  let contained = false;
+  if (cell && !offPage && !g.drawingGroup && !g.behindDocument && g.wrap?.type === 3 &&
+      !Object.values(g.margins || {}).some(n => n) && g.layoutInCell === false &&
+      horizontal.relative === 'page' && vertical.relative === 'page' &&
+      !horizontal.align && !vertical.align && cell.closest('tr')?.dataset.hwpGridRow === 'true') {
+    const row = cell.closest('tr')!;
+    const box = cell.getBoundingClientRect();
+    const rowHeight = parseFloat(row.style.height);
+    // Rounding the origin can consume part of the bottom inset. Restrict
+    // that allowance to the empty padding and its collapsed grid stroke.
+    const inset = Math.min(4, parseFloat(cellStyle!.paddingBottom) + parseFloat(cellStyle!.borderBottomWidth));
+    contained = row.style.height.endsWith('px') && !cell.hasAttribute('rowspan') && height <= rowHeight &&
+      y >= box.top - .5 && y + height <= box.top + rowHeight + inset + .5 &&
+      hwpPictureFitsCell(img, cell, width, left - column);
+  }
   const cellScan = cell && !offPage && !g.drawingGroup && !g.behindDocument && g.wrap?.type === 1 &&
     width > p.clientWidth + .5 && (Math.abs(left - column) <= 1.5 ||
       (horizontal.relative === 'column' && !horizontal.align && left < column)) &&
@@ -587,8 +583,8 @@ function imagePosition(
     // A page-positioned HWP scan can start at the top border of its cell.
     // Rounding that edge into the preceding line must not wrap the caption
     // above the table and push the table away from its own picture.
-    wrapCell: g.layoutInCell !== false || cellScan ? cell : null,
-    cellRelative: !!cellFrame,
+    wrapCell: g.layoutInCell !== false || cellScan || contained ? cell : null,
+    cellRelative: !!cellFrame || contained,
     offPage,
     left,
     top: y,

@@ -21,8 +21,28 @@ function opaqueColor(value: string): string | undefined {
     return '#' + channels.map(value => value.toString(16).padStart(2, '0')).join('');
 }
 
-type CharacterStyle = { color: string; ratio?: number; latin?: string; text: string[] };
+type CharacterStyle = { color: string; ratio?: number; latin?: string; text: string[]; spaces: boolean };
 const literal = (markup: string) => entities(markup.replace(/&nbsp;/gi, ' ')).replace(/\s/gu, '');
+
+// One style span can cover bold text followed by ordinary text. The
+// paste engine splits it into runs which inherit the same marker. Only
+// accept balanced, nonempty marks without attributes. The caller checks
+// the complete pasted text before restoring the color and width.
+function filledMarks(content: string) {
+  const stack: { name: string; start: number }[] = [];
+  let count = 0;
+  for (const [part] of content.matchAll(/<[^>]+>|[^<]+/g)) {
+    if (!part.startsWith('<')) count += literal(part).length;
+    else if (part.startsWith('</')) {
+      const open = stack.pop();
+      if (!open || open.name !== part.slice(2, -1).toLowerCase() || open.start === count) return false;
+    } else {
+      if (stack.length >= 32) return false;
+      stack.push({ name: part.slice(1, -1).toLowerCase(), start: count });
+    }
+  }
+  return stack.length === 0;
+}
 
 function pasteTexts(files: Record<string, Uint8Array>, refs: ReadonlyMap<string, string>) {
   const text = new Map<string, string[]>();
@@ -71,11 +91,13 @@ export function stageHwpCharacterStyles(html: string, includeLatin = true) {
     staged = html.replace(/<span\b([^>]*)>((?:[^<>]|<\/?(?:strong|em|b|i|s|u|sub|sup)>)+)(?:<span>(?:\s|&nbsp;)+<\/span>)?<\/span>/gi, (whole, attributes: string, content: string) => {
       const css = /(?:^|\s)style="([^"]*)"/i.exec(attributes);
       if (!css) return whole;
-      // Only one fully wrapped run has a single native style. Empty
-      // marks followed by plain text, or adjacent marks, are ambiguous.
-      if (content.includes('<') && !/^(?:<\w+>)+[^<>]+(?:<\/\w+>)+$/.test(content)) return whole;
+      if (content.includes('<') && !filledMarks(content)) return whole;
       const text = literal(content.replace(/<[^>]*>/g, ''));
-      if (!text) return whole;
+      // A script switch can leave the leading spaces in a run of
+      // their own. Dropping their width changes every hanging line.
+      // Give literal spaces a separate marker from visible characters.
+      const spaces = !text && /^ {1,256}$/.test(content);
+      if (!text && !spaces) return whole;
       const width = [...css[1].matchAll(widthDeclaration)].at(-1);
       const declaredRatio = parseCharacterScale(width?.[1]);
       const ratio = declaredRatio !== null && declaredRatio !== 100 && declaredRatio >= 50 && declaredRatio <= 200
@@ -83,12 +105,12 @@ export function stageHwpCharacterStyles(html: string, includeLatin = true) {
       const declaredLatin = canPreserveLatin ? latinAttribute.exec(attributes)?.[1] : undefined;
       const latin = declaredLatin && activeHwpLatinFont(entities(declaredLatin),
         [...css[1].matchAll(fontFamilyDeclaration)].at(-1)?.[1]);
-      if (ratio === undefined && !latin) return whole;
+      if (ratio === undefined && (!latin || spaces)) return whole;
       const last = [...css[1].matchAll(colorDeclaration)].at(-1);
       const color = last ? opaqueColor(last[1]) : undefined;
       if (!last || !color) return whole;
       hasSourceFonts ||= !!latin;
-      const key = JSON.stringify([color, ratio, latin]);
+      const key = JSON.stringify([color, ratio, latin, spaces]);
       let marker = palettes.get(key);
       if (!marker) {
         do {
@@ -97,7 +119,7 @@ export function stageHwpCharacterStyles(html: string, includeLatin = true) {
         } while (taken.has(marker));
         taken.add(marker);
         palettes.set(key, marker);
-        styles.set(marker, { color, ratio, ...(latin ? { latin } : {}), text: [] });
+        styles.set(marker, { color, ratio, ...(latin ? { latin } : {}), text: [], spaces });
       }
       styles.get(marker)!.text.push(text);
       const at = last.index! + last[0].lastIndexOf(last[1]);
@@ -134,7 +156,10 @@ export function stageHwpCharacterStyles(html: string, includeLatin = true) {
     }
     const text = pasteTexts(files, refs);
     for (const [marker, style] of styles) {
-      if (text.get(marker)?.join('') !== style.text.join('')) return null;
+      // A trimmed blank may have no run. The palette must never
+      // apply the blank's properties to visible pasted characters.
+      const pasted = text.get(marker)?.join('');
+      if (style.spaces ? !!pasted : pasted !== style.text.join('')) return null;
     }
     let xml = original;
     for (const { shape, marker, source } of shapes.reverse()) {

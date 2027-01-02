@@ -375,3 +375,72 @@ test('a continued grid must not be squeezed into the height of its first fragmen
   });
   expect(results).toEqual(['710 inline', '']);
 });
+
+test('a measured grid may use the trailing leading of its last caption across an explicit page break', async ({ page }) => {
+  await page.goto('/');
+  const values = await page.evaluate(async () => {
+    const { fitMeasuredEnd, overflowFits, applyOverflowFits } = await import('/src/hwp/measured-flow');
+    return ['good', 'noGrid', 'unrelated', 'twoLines', 'clipped', 'differentPage', 'changed'].map(mode => {
+      const t = document.createElement('template');
+      t.innerHTML = '<table><tr><td>표</td></tr></table><p style="line-height:26px">한 줄 설명</p>' +
+        '<div data-page-break="true"></div><p>다음 장</p>';
+      const blocks = [...t.content.children] as HTMLElement[];
+      if (mode !== 'noGrid') blocks[0].dataset.hwpFlowGrid = 'measured';
+      const row = { page: 5, top: 70, bottom: 960, y: 660, height: 275, lines: 0, body: 600, width: 598 };
+      const caption = { ...row, y: 942, lines: mode === 'twoLines' ? 2 : 1, height: mode === 'clipped' ? 20 : 16 };
+      const next = { ...row, page: mode === 'unrelated' ? 7 : 6, y: 72, height: 18, lines: 1 };
+      if (mode === 'differentPage') row.page = 4;
+      const pending = new Map();
+      fitMeasuredEnd(blocks, [row, caption, undefined, next], 1, pending);
+      const fits = overflowFits(t.content, pending);
+      if (mode === 'changed') blocks[1].textContent += ' 수정';
+      const result = applyOverflowFits(t.innerHTML, fits);
+      if (!result) return 'invalid';
+      t.innerHTML = result;
+      return t.content.querySelector('p')!.style.lineHeight;
+    });
+  });
+  expect(values).toEqual(['17px', '26px', '26px', '26px', '26px', '26px', 'invalid']);
+});
+test('reimported contents entries reserve only the remaining leading and never inset an adjusted tab twice', async ({page}) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { applyHwpFlow } = await import('/src/hwp/import-flow');
+    return [[600, 560], [569.5, 546], [521, 546], [569.5, 575]].map(([tab, width]) => {
+      const root = document.createElement('template');
+      root.innerHTML = '<p data-hwp-guide="2 860 18 ' + width + ' 1 40 600" data-hwp-body-bottom="900" ' +
+        'style="line-height:56px;margin:0 30px 0 10px;text-indent:0">제목\t 42</p>';
+      const p = root.content.querySelector('p')!;
+      p.dataset.tabStops = JSON.stringify([{ position: tab, type:'right', leader:'dot' }]);
+      applyHwpFlow(root.content, false);
+      return [JSON.parse(p.dataset.tabStops!)[0].position, p.style.lineHeight];
+    });
+  });
+  // The first save rounds down to Word twips. An existing stop, even
+  // one half a twip away, must remain exactly where it was.
+  expect(result).toEqual([[8542 / 15, '39px'], [569.5, '39px'], [521, '56px'], [569.5, '56px']]);
+});
+
+test('a measured inline table can retain a small illustration only with a matching caption baseline', async ({page}) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { fitMeasuredGrid } = await import('/src/hwp/measured-flow');
+    return ['small', 'floating', 'tall', 'different-page', 'no-baseline'].map(mode => {
+      const table = document.createElement('table');
+      table.dataset.hwpInlineTableTop = '142';
+      table.innerHTML = '<tbody>' + '<tr data-hwp-grid-row="1" style="height:80px"><td>text</td></tr>'.repeat(10) + '</tbody>';
+      const img = document.createElement('img');
+      img.width = 70;
+      img.height = mode === 'tall' ? 50 : 14;
+      img.dataset.inlineImage = 'true';
+      if (mode === 'floating') img.dataset.imageFloating = '1';
+      table.rows[0].cells[0].prepend(img);
+      const caption = document.createElement('p');
+      const box = { page: 1, y: 40, top: 40, bottom: 990, height:800, width:600, body:600, lines:0 };
+      const next = { ...box, page: mode === 'different-page' ? 2 : 1, y: mode === 'no-baseline' ? 915 : 850, lines:1, height:14 };
+      fitMeasuredGrid(table, box, [table, caption], [box, next], 0);
+      return table.dataset.hwpFitTable ?? '';
+    });
+  });
+  expect(result).toEqual(['797 inline', '', '', '', '']);
+});

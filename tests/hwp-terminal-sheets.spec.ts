@@ -82,7 +82,8 @@ test('only a lone spilled spacer and a matching automatic guide can release a re
     await init({ module_or_path: new URL('/node_modules/@rhwp/core/rhwp_bg.wasm', location.origin) });
     const { hwpWrapFingerprint } = await import('/src/hwp-text-advances.ts');
     const { reclaimTerminalSheets } = await import('/src/hwp/export-terminal-sheets.ts');
-    const make = (n: number, label = '') => {
+    const { unzipSync, zipSync, strFromU8, strToU8 } = await import('/node_modules/.vite/deps/fflate.js');
+    const make = (n: number, label = '', space = '') => {
       const doc = HwpDocument.createEmpty();
       doc.createBlankDocument();
       const p = (s: string) => '<p style="font-size:10pt;line-height:20px;margin:0">' + s + '</p>';
@@ -93,23 +94,29 @@ test('only a lone spilled spacer and a matching automatic guide can release a re
           i,
           JSON.stringify({ lineSpacingType: 'Fixed', lineSpacing: 3000, pageBreakBefore: i === n + 1 }),
         );
-      const saved = new HwpDocument(doc.exportHwpx());
+      const bytes = doc.exportHwpx();
       doc.free();
-      return saved;
+      if (!space) return new HwpDocument(bytes);
+      const files = unzipSync(bytes);
+      const path = 'Contents/section0.xml';
+      files[path] = strToU8(strFromU8(files[path]).replace('After', 'Af<hp:' + space + '/>ter'));
+      return new HwpDocument(zipSync(files));
     };
     const lead = make(66);
     const limit = JSON.parse(lead.getPageTextLayout(0)).runs.filter((r: any) => r.paraIdx < 10000).length;
     lead.free();
-    const key = hwpWrapFingerprint('After');
-    return ['guide', 'explicit', 'changed', 'duplicate', 'ink', 'no-extra'].map((mode) => {
-      const doc = make(limit, mode === 'ink' ? 'content' : '');
+    return ['guide', 'explicit', 'changed', 'duplicate', 'ink', 'no-extra', 'fwSpace', 'nbSpace', 'edited'].map((mode) => {
+      const space = mode === 'edited' ? 'fwSpace' : mode.endsWith('Space') ? mode : '';
+      const after = mode === 'fwSpace' ? 'Af\u2005ter' : mode === 'nbSpace' ? 'Af ter' : 'After';
+      const key = hwpWrapFingerprint(after);
+      const doc = make(limit, mode === 'ink' ? 'content' : '', space);
       const proof = [
         42520,
         65762,
         2,
         0,
         limit + 1,
-        5,
+        after.length,
         1,
         [key, [], [[0, 0, 1000, 1000, 850, 600, 0, 42520, 393216]]],
         [0, 0, 0, 0, 0, 0, 160],
@@ -131,7 +138,8 @@ test('only a lone spilled spacer and a matching automatic guide can release a re
           doc.pageCount(),
           saved.pageCount(),
           doc.getParagraphCount(0) === saved.getParagraphCount(0),
-          saved.getTextRange(0, limit + 1, 0, 5),
+          saved.getTextRange(0, limit + 1, 0, space ? 6 : 5) === doc.getTextRange(0, limit + 1, 0, space ? 6 : 5),
+          !space || strFromU8(unzipSync(saved.exportHwpx())['Contents/section0.xml']).includes('<hp:' + space),
         ];
       } finally {
         saved.free();
@@ -140,5 +148,11 @@ test('only a lone spilled spacer and a matching automatic guide can release a re
       }
     });
   });
-  expect(result).toEqual([[3, 2, true, 'After'], ...Array(5).fill([3, 3, true, 'After'])]);
+  expect(result).toEqual([
+    [3, 2, true, true, true],
+    ...Array(5).fill([3, 3, true, true, true]),
+    [3, 2, true, true, true],
+    [3, 2, true, true, true],
+    [3, 3, true, true, true],
+  ]);
 });
