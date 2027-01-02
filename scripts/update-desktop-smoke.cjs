@@ -34,8 +34,8 @@ async function run() {
     const version = '99.0.0';
     const filename = process.platform === 'win32' ? 'Word-Studio-' + version + '-windows-x64-setup.exe'
       : 'Word-Studio-' + version + '-mac-' + process.arch + '.zip';
-    const url = 'https://github.com/beaur8-prog/word-studio/releases/download/v' + version + '/' + filename;
-    const release = { tag_name: 'v' + version, assets: [{ name: filename, state: 'uploaded', size: payload.length,
+    const url = 'https://github.com/beaur8-prog/office-studio-downloads/releases/download/' + (process.platform === 'darwin' ? 'mac-v' : 'v') + version + '/' + filename;
+    const release = { body: 'Word Studio ' + version, tag_name: (process.platform === 'darwin' ? 'mac-v' : 'v') + version, assets: [{ name: filename, state: 'uploaded', size: payload.length,
       digest: 'sha256:' + createHash('sha256').update(payload).digest('hex'), browser_download_url: url }] };
     globalThis.updateTest = { requests: [], dialogs: [], opened: [], fail: false };
     dialog.showMessageBox = async (...args) => { globalThis.updateTest.dialogs.push(args.at(-1)); return { response: 1 }; };
@@ -43,9 +43,9 @@ async function run() {
     shell.showItemInFolder = file => { globalThis.updateTest.opened.push(file); };
     globalThis.fetch = async (request, options) => {
       globalThis.updateTest.requests.push(request);
-      if (request.startsWith('https://api.github.com/repos/beaur8-prog/word-studio/releases')) {
+      if (request.startsWith('https://api.github.com/repos/beaur8-prog/office-studio-downloads/releases')) {
         if (globalThis.updateTest.fail) return new Response('', { status: 503 });
-        return Response.json(process.platform === 'darwin' ? [release] : release);
+        return Response.json([release]);
       }
       if (request !== url) throw new Error('Unexpected network request: ' + request);
       return new Response(new ReadableStream({ start(stream) {
@@ -159,7 +159,7 @@ async function run() {
       assert.equal(await application.evaluate(() => globalThis.updateTest.requests.length), 0);
     }
     await dialog.getByRole('button', { name: '다운로드 페이지 열기', exact: true }).click();
-    assert.deepEqual(await application.evaluate(() => globalThis.updateTest.opened), ['https://github.com/beaur8-prog/word-studio/releases/latest']);
+    assert.deepEqual(await application.evaluate(() => globalThis.updateTest.opened), ['https://beaur8-prog.github.io/office-studio-downloads/' + (process.platform === 'darwin' ? 'mac/' : '')]);
     await dialog.getByRole('button', { name: '업데이트 창 닫기', exact: true }).click();
     assert.equal(await editor.innerText(), before);
     // The real Windows caption buttons sit above DOM hit testing. Verify both

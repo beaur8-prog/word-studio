@@ -23,10 +23,27 @@ function newer(candidate, current) {
   for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i];
   return false;
 }
-function selectRelease(release, { id, currentVersion, platform, arch }) {
+// The suite tag identifies the download directory. Each app has its own version.
+function selectSuiteRelease(releases, options) {
+  if (!Array.isArray(releases) || releases.length > 20) throw new Error('Invalid release list');
+  const pattern = options.platform === 'darwin' ? /^mac-v\d+\.\d+\.\d+$/ : /^v\d+\.\d+\.\d+$/;
+  let best = null;
+  for (const item of releases) {
+    if (!item || item.draft || item.prerelease || !pattern.test(item.tag_name)) continue;
+    const prefix = PRODUCTS[options.id] + ' ';
+    const entries = (item.body || '').split(/\r?\n/, 1)[0].split(' · ').filter(value => value.startsWith(prefix));
+    if (entries.length !== 1) throw new Error('Missing or ambiguous app version');
+    const version = entries[0].slice(prefix.length);
+    if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Invalid app version');
+    const candidate = selectRelease(item, options, version);
+    if (candidate && (!best || newer(candidate.version, best.version))) best = candidate;
+  }
+  return best;
+}
+function selectRelease(release, { id, currentVersion, platform, arch }, suiteVersion) {
   if (!Object.hasOwn(PRODUCTS, id)) throw new Error('알 수 없는 Studio 앱입니다.');
   if (release.draft || release.prerelease) return null;
-  const version = versionParts(release.tag_name).join('.');
+  const version = versionParts(suiteVersion || release.tag_name).join('.');
   if (!newer(version, currentVersion)) return null;
   if (!['darwin', 'win32'].includes(platform) || !['arm64', 'x64'].includes(arch) || platform === 'win32' && arch !== 'x64') return null;
   const names = platform === 'win32'
@@ -36,7 +53,7 @@ function selectRelease(release, { id, currentVersion, platform, arch }) {
   if (matches.length !== 1) throw new Error('이 기기에 맞는 업데이트 파일을 찾을 수 없습니다.');
   const asset = matches[0];
   if (!Number.isSafeInteger(asset.size) || asset.size <= 0 || asset.size > MAX_DOWNLOAD || !/^sha256:[a-f0-9]{64}$/.test(asset.digest || '')) throw new Error('업데이트 파일의 무결성 정보를 확인할 수 없습니다.');
-  const expected = `https://github.com/beaur8-prog/${id}-studio/releases/download/${release.tag_name}/${asset.name}`;
+  const expected = `https://github.com/beaur8-prog/${suiteVersion ? 'office-studio-downloads' : id + '-studio'}/releases/download/${release.tag_name}/${asset.name}`;
   if (asset.browser_download_url !== expected) throw new Error('허용되지 않는 업데이트 주소입니다.');
   return { version, filename: asset.name, bytes: asset.size, sha256: asset.digest.slice(7), url: expected };
 }
@@ -120,7 +137,7 @@ function createStudioUpdater({ app, dialog, shell, Notification, id, getWindow, 
   fetchImpl = globalThis.fetch, launch = spawn, executable = process.execPath, pid = process.pid, logger = console, helperReadyTimeout = 15_000 }) {
   if (!Object.hasOwn(PRODUCTS, id)) throw new Error('Unknown Studio app');
   const product = PRODUCTS[id];
-  const releasePage = `https://github.com/beaur8-prog/${id}-studio/releases/latest`;
+  const releasePage = 'https://beaur8-prog.github.io/office-studio-downloads/' + (platform === 'darwin' ? 'mac/' : '');
   const cache = path.join(app.getPath('userData'), 'updates');
   const settingsFile = path.join(cache, 'settings.json');
   let enabled = true, busy = null, ready = null, available = null, pendingJob = null, controller = null;
@@ -221,15 +238,15 @@ function createStudioUpdater({ app, dialog, shell, Notification, id, getWindow, 
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30 * 60 * 1000)]);
     try {
       update({ phase: 'checking', percent: 0, error: null, result: null });
-      const endpoint = platform === 'darwin' ? 'releases?per_page=20' : 'releases/latest';
-      const response = await fetchImpl(`https://api.github.com/repos/beaur8-prog/${id}-studio/${endpoint}`, {
+      const endpoint = 'releases?per_page=20';
+      const response = await fetchImpl(`https://api.github.com/repos/beaur8-prog/office-studio-downloads/${endpoint}`, {
         headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': product.replaceAll(' ', '-') + '-Updater' },
         signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
       });
       const release = await readJSON(response);
       signal.throwIfAborted();
       const options = { id, currentVersion: app.getVersion(), platform, arch };
-      const asset = platform === 'darwin' ? selectMacRelease(release, options) : selectRelease(release, options);
+      const asset = selectSuiteRelease(release, options);
       available = asset;
       if (!asset) {
         ready = null;
@@ -375,4 +392,4 @@ function createStudioUpdater({ app, dialog, shell, Notification, id, getWindow, 
     getState: () => ({ ...state, automatic: enabled, currentVersion: app.getVersion(), platform, packaged: app.isPackaged, supported }), dispose };
 }
 
-module.exports = { createStudioUpdater, selectRelease, selectMacRelease, newer, readJSON, download, verifyFile, powershellCommand };
+module.exports = { selectSuiteRelease, createStudioUpdater, selectRelease, selectMacRelease, newer, readJSON, download, verifyFile, powershellCommand };

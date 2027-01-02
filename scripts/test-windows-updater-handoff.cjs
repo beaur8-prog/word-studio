@@ -41,7 +41,7 @@ async function exists(file) { return fs.access(file).then(() => true, () => fals
     app.setPath('userData', path.join(folder, 'profile'));
     const bytes = fs.readFileSync(path.join(folder, 'installer.exe')), digest = crypto.createHash('sha256').update(bytes).digest('hex');
     const filename = {sheet:'Sheet-Studio-1.0.0-Windows-x64-Setup.exe',slide:'Slide-Studio-Setup-x64.exe',word:'Word-Studio-1.0.0-windows-x64-setup.exe'}[id];
-    const item = {tag_name:'v1.0.0',draft:false,prerelease:false,assets:[{name:filename,state:'uploaded',size:bytes.length,digest:'sha256:'+digest,browser_download_url:'https://github.com/beaur8-prog/'+id+'-studio/releases/download/v1.0.0/'+filename}]};
+    const item = {tag_name:'v1.0.0',body:id[0].toUpperCase()+id.slice(1)+' Studio 1.0.0',draft:false,prerelease:false,assets:[{name:filename,state:'uploaded',size:bytes.length,digest:'sha256:'+digest,browser_download_url:'https://github.com/beaur8-prog/office-studio-downloads/releases/download/v1.0.0/'+filename}]};
     let win, updater, canceled = false;
     const write = (name, value) => fs.writeFileSync(path.join(folder, name), JSON.stringify(value));
     app.on('window-all-closed', () => app.quit());
@@ -53,7 +53,7 @@ async function exists(file) { return fs.access(file).then(() => true, () => fals
       updater = createStudioUpdater({app,id,getWindow:()=>win,executable:process.env.STUDIO_HANDOFF_TARGET_EXE,
         dialog:{showMessageBox:async(...args)=>{ const d=args.at(-1); if(d.type==='warning'){write('failure.json',{message:d.message,buttons:d.buttons,editorStillOpen:!win.isDestroyed()});return{response:1};}return{response:0};}},
         shell:{showItemInFolder:()=>{},openExternal:async()=>{}},
-        fetchImpl:async url=>url.includes('api.github.com')?Response.json(item):new Response(bytes),
+        fetchImpl:async url=>url.includes('api.github.com')?Response.json([item]):new Response(bytes),
         launch:(exe,args,options)=>{
           const command=Buffer.from(/-EncodedCommand ([A-Za-z0-9+/=]+)$/.exec(args.at(-1))[1],'base64').toString('utf16le');
           write('launch.json',{exe,commandLength:command.length,jobFile:command.slice(command.lastIndexOf('-JobFile '))});
